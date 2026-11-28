@@ -455,16 +455,40 @@ def compute_niche_outlier_shorts(
     }
 
 
+def _cohort_metadata_values(
+    row: dict[str, Any], preserved: dict[str, tuple[str, str]]
+) -> tuple[str | None, str | None]:
+    old_theme, old_format = preserved.get(str(row.get("video_id") or ""), ("", ""))
+    return (
+        row.get("theme_label") or old_theme or None,
+        row.get("format_label") or old_format or None,
+    )
+
+
 def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
     conn = get_db()
     try:
         if not table_columns(conn, "niche_outlier_shorts"):
             raise NicheOutlierError("niche_outlier_shorts migration has not been applied")
+        preserved_metadata = {
+            str(row[0]): (str(row[1] or ""), str(row[2] or ""))
+            for row in conn.execute(
+                """SELECT video_id,theme_label,format_label FROM (
+                       SELECT video_id,theme_label,format_label,
+                              ROW_NUMBER() OVER (PARTITION BY video_id ORDER BY as_of DESC) AS row_number
+                       FROM niche_outlier_shorts
+                       WHERE niche_id=? AND signal_type='weekly'
+                         AND TRIM(COALESCE(theme_label,''))<>''
+                   ) labeled WHERE row_number=1""",
+                [result["niche_id"]],
+            ).fetchall()
+        }
         conn.execute(
             "DELETE FROM niche_outlier_shorts WHERE niche_id = ? AND as_of = ?",
             [result["niche_id"], result["as_of"]],
         )
         for row in result.get("rows") or []:
+            theme_label, format_label = _cohort_metadata_values(row, preserved_metadata)
             conn.execute(
                 """
                 INSERT INTO niche_outlier_shorts (
@@ -482,7 +506,7 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
                     row["baseline_engagement"],
                     row.get("signal_type", "weekly"), row.get("cohort_start"),
                     row.get("age_days"), row.get("speed_ratio"),
-                    row.get("theme_label"), row.get("format_label"),
+                    theme_label, format_label,
                 ],
             )
         conn.commit()

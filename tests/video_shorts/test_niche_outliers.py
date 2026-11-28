@@ -109,6 +109,18 @@ def test_daily_early_refresh_runs_once_after_four_pacific():
     assert not niche_outliers.daily_early_refresh_due(due, "2026-11-28T12:01:00Z")
 
 
+def test_daily_refresh_preserves_weekly_theme_metadata():
+    row = {"video_id": "short-1", "theme_label": "", "format_label": None}
+
+    assert niche_outliers._cohort_metadata_values(
+        row, {"short-1": ("dua", "story")}
+    ) == ("dua", "story")
+    assert niche_outliers._cohort_metadata_values(
+        {**row, "theme_label": "zikir", "format_label": "tip"},
+        {"short-1": ("dua", "story")},
+    ) == ("zikir", "tip")
+
+
 def test_pattern_generation_uses_customer_top_six_and_builds_sentence(monkeypatch):
     monkeypatch.setattr(niche_outliers, "OPENAI_MODEL", "gpt-4.1-mini")
     calls = []
