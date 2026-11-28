@@ -45,7 +45,8 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
 def test_compact_number():
     assert customer_niche.compact_number(28_800) == "28.8K"
     assert customer_niche.compact_number(1_200_000) == "1.2M"
-    assert customer_niche.compact_number(720_473) == "720K"
+    assert customer_niche.compact_number(720_473) == "720.5K"
+    assert customer_niche.compact_number(7_000) == "7.0K"
     assert customer_niche.compact_number(999) == "999"
 
 
@@ -119,7 +120,7 @@ def test_top_outlier_cards_filters_promoted_and_caps_channels():
     assert all(card["channel_name"] == "You" for card in cards)
 
 
-def test_condensed_ladder_includes_milestone_neighbors_and_gaps():
+def test_condensed_ladder_includes_nearby_future_and_dot_gaps():
     rows = [{
         "rank": rank,
         "channel_name": f"Channel {rank}",
@@ -133,9 +134,7 @@ def test_condensed_ladder_includes_milestone_neighbors_and_gaps():
     named = [row for row in ladder if not row.get("is_divider")]
     dividers = [row["hidden_channels"] for row in ladder if row.get("is_divider")]
 
-    assert [row["rank"] for row in named] == [1, 5, 13, 14, 15, 16, 17, 25]
-    assert named[0]["ladder_label"] == "Top of niche"
-    assert named[1]["ladder_label"] == "Next milestone"
-    assert named[1]["subscriber_gap"] == "+10,000 subscribers"
-    assert dividers == [3, 7, 7]
-    assert len(named) == 8
+    assert [row["rank"] for row in named] == [1, 13, 14, 15, 16, 17, 25]
+    assert dividers == [11, 7]
+    assert [row["dot_count"] for row in ladder if row.get("is_divider")] == [11, 7]
+    assert len(named) == 7

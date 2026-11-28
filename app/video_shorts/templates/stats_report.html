@@ -146,13 +146,21 @@
     .site-link { color:#D5DAE3; font-size:10px; }
     .niche-page { gap:22px; }
     .niche-place { padding:18px; border:1px solid var(--line); border-radius:14px; background:#fff; }
-    .niche-rank { font:700 30px/1 "Space Grotesk",sans-serif; }
+    .niche-place-head { display:flex; align-items:baseline; gap:9px; }
+    .niche-place-head h3 { font-size:16px; }
+    .niche-rank { color:var(--teal-dark); font:700 34px/1 "Space Grotesk",sans-serif; }
+    .niche-rank-total { color:var(--grey); font-size:11px; }
     .niche-ladder { margin-top:12px; border-top:1px solid var(--line); }
-    .niche-ladder-row { min-height:38px; display:grid; grid-template-columns:44px 1fr 92px 130px; gap:8px; align-items:center; border-bottom:1px solid var(--line); font-size:10px; }
-    .niche-ladder-row.is-you { color:var(--teal-dark); font-weight:700; }
-    .niche-ladder-divider { position:relative; height:22px; display:flex; align-items:center; justify-content:center; }
-    .niche-ladder-divider::before { content:""; position:absolute; left:0; right:0; top:50%; border-top:1px dashed #C9C3B8; }
-    .niche-ladder-divider span { position:relative; padding:2px 9px; border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--grey); font-size:8px; }
+    .niche-ladder-head,.niche-ladder-row { min-height:29px; display:grid; grid-template-columns:38px 1fr 72px 72px 64px; gap:7px; align-items:center; border-bottom:1px solid var(--line); font-size:9px; }
+    .niche-ladder-head { min-height:25px; color:var(--grey); font-size:7px; font-weight:700; text-transform:uppercase; }
+    .niche-ladder-row > :nth-child(n+3),.niche-ladder-head > :nth-child(n+3) { text-align:right; font-variant-numeric:tabular-nums; }
+    .niche-ladder-row.is-you { background:var(--teal-soft); box-shadow:inset 3px 0 var(--teal-dark); color:var(--ink); }
+    .niche-ladder-row.is-you > :first-child,.niche-ladder-row.is-you > :nth-child(3) { font-weight:800; }
+    .niche-you-pill { margin-left:5px; padding:2px 5px; border-radius:8px; background:#C8EAE1; color:var(--teal-dark); font-size:7px; font-weight:800; }
+    .niche-ladder-divider { min-height:17px; display:grid; grid-template-columns:38px 1fr; gap:7px; align-items:center; color:#9AA4B2; }
+    .niche-gap-dots { display:flex; flex-wrap:wrap; gap:3px; }
+    .niche-gap-dot { width:4px; height:4px; border-radius:50%; background:#AAB2BC; }
+    .niche-place-foot { margin-top:8px; color:var(--grey); font-size:8px; }
     .niche-winners { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
     .niche-winner { min-height:142px; padding:12px; border:1px solid var(--line); border-radius:12px; background:#fff; }
     .niche-winner-head { display:grid; grid-template-columns:40px 1fr; gap:9px; align-items:start; }
@@ -218,8 +226,8 @@
   <div class="page-body niche-page">
     <div><div class="eyebrow caps" style="font-size:10px">Your niche</div><h2>{{ niche_report.niche_name }}</h2></div>
     <div class="niche-place">
-      <div class="section-head"><div><h3>Your place</h3>{% if niche_report.place %}<div class="niche-rank num" style="margin-top:8px">#{{ niche_report.place.rank }} of {{ niche_report.place.total }}</div>{% endif %}</div>{% if niche_report.place %}<div class="muted" style="font-size:9px;text-align:right">{% if niche_report.place.change_label %}{{ niche_report.place.change_label }} vs previous report{% endif %}{% if niche_report.place.as_of_label %}{% if niche_report.place.change_label %}<br>{% endif %}{{ niche_report.place.as_of_label }}{% endif %}</div>{% endif %}</div>
-      {% if niche_report.place %}<div class="niche-ladder">{% for row in niche_report.place.rows %}{% if row.is_divider %}<div class="niche-ladder-divider"><span>⋯ {{ row.hidden_channels }} channels</span></div>{% else %}<div class="niche-ladder-row{% if row.is_you %} is-you{% endif %}"><strong>#{{ row.rank }}</strong><span>{{ row.name }}{% if row.is_you %} · You{% endif %}{% if row.is_milestone %} · Next milestone{% endif %}</span><span class="num">{{ row.subscribers }}</span><span>{% if row.is_milestone %}{{ row.gap }}{% endif %}</span></div>{% endif %}{% endfor %}</div>{% else %}<div class="muted" style="margin-top:8px;font-size:11px">Your channel is not in this niche snapshot yet.</div>{% endif %}
+      <div class="section-head"><div class="niche-place-head"><h3>Your place</h3>{% if niche_report.place %}<div class="niche-rank num">#{{ niche_report.place.rank }}</div><div class="niche-rank-total">of {{ niche_report.place.total }}</div>{% endif %}</div>{% if niche_report.place %}<div class="muted" style="font-size:9px;text-align:right">{% if niche_report.place.change_label %}{{ niche_report.place.change_label }} vs previous report · {% endif %}{{ niche_report.place.as_of_label }}</div>{% endif %}</div>
+      {% if niche_report.place %}<div class="niche-ladder"><div class="niche-ladder-head"><span>Rank</span><span>Creator</span><span>Subscribers</span><span>Views (90d)</span><span>Views / sub.</span></div>{% for row in niche_report.place.rows %}{% if row.is_divider %}<div class="niche-ladder-divider"><span>⋮</span><div class="niche-gap-dots">{% for _ in range(row.dot_count) %}<span class="niche-gap-dot"></span>{% endfor %}</div></div>{% else %}<div class="niche-ladder-row{% if row.is_you %} is-you{% endif %}"><span>#{{ row.rank }}</span><span>{{ row.name }}{% if row.is_you %}<span class="niche-you-pill">You</span>{% endif %}</span><span>{{ row.subscribers }}</span><span>{{ row.views }}</span><span>{{ row.views_per_subscriber }}</span></div>{% endif %}{% endfor %}</div><div class="niche-place-foot">Views (90d) = views on videos posted in the last 90 days</div>{% else %}<div class="muted" style="margin-top:8px;font-size:11px">Your channel is not in this niche snapshot yet.</div>{% endif %}
     </div>
     <div><div class="section-head"><h3>Winners in your niche</h3><span class="muted" style="font-size:9px">Posted {{ niche_report.period_label }}</span></div>
       {% if niche_report.winners %}<div class="niche-winners">{% for row in niche_report.winners %}<div class="niche-winner"><div class="niche-winner-head"><img class="niche-thumb" src="{{ row.thumbnail_url }}" alt=""><div><div class="niche-ratio num">{{ row.ratio_display }}</div><div class="muted num" style="font-size:9px;margin-top:5px">{{ row.views_display }} views</div></div></div><div class="niche-title">{{ row.title }}</div><div class="niche-meta">{{ row.channel_name }}</div></div>{% endfor %}</div>{% else %}<div class="meaning">Monthly niche winners are still being measured.</div>{% endif %}

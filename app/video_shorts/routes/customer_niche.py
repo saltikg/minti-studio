@@ -1,12 +1,17 @@
 from __future__ import annotations
 
-from flask import abort, g, render_template, request, session, url_for
+from flask import abort, g, jsonify, render_template, request, session, url_for
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.services.admin_operation_scope import request_admin_operation_scope
 from app.video_shorts.services.brands import load_brand_context
 from app.video_shorts.services.customer_niche import load_customer_niche_page
 from app.video_shorts.services.db import get_db_readonly, table_columns
+from app.video_shorts.services.niche_channel_suggestions import (
+    SuggestionError,
+    decision_notifications,
+    submit_channel_suggestion,
+)
 
 
 def _resolve_customer_niche_tenant(conn) -> tuple[str, str, bool]:
@@ -42,6 +47,7 @@ def inject_customer_niche_navigation():
     if not brand_id or not owner_user_id:
         return {"vs_niche_available": False, "vs_niche_url": ""}
     conn = get_db_readonly()
+    notifications = []
     try:
         if "niche_id" not in table_columns(conn, "shorts_brands"):
             return {"vs_niche_available": False, "vs_niche_url": ""}
@@ -55,6 +61,13 @@ def inject_customer_niche_navigation():
             """,
             [brand_id, owner_user_id],
         ).fetchone()
+        if row and not scope:
+            try:
+                notifications = decision_notifications(
+                    conn, brand_id=brand_id, user_id=owner_user_id
+                )
+            except Exception:
+                notifications = []
     finally:
         conn.close()
     if not row:
@@ -68,6 +81,7 @@ def inject_customer_niche_navigation():
     return {
         "vs_niche_available": True,
         "vs_niche_url": url_for("video_shorts_bp.customer_niche_page", **values),
+        "vs_niche_notifications": notifications,
     }
 
 
@@ -91,3 +105,25 @@ def customer_niche_page():
         niche_page=page,
         niche_admin_operation=is_admin_operation,
     )
+
+
+@video_shorts_bp.route("/niche/suggestions", methods=["POST"])
+def customer_niche_suggestion_submit():
+    conn = get_db_readonly()
+    try:
+        owner_user_id, brand_id, is_admin_operation = _resolve_customer_niche_tenant(conn)
+    finally:
+        conn.close()
+    if is_admin_operation:
+        return jsonify(ok=False, message="Suggestions must be submitted by the customer."), 403
+    data = request.get_json(silent=True) or request.form
+    try:
+        result = submit_channel_suggestion(
+            owner_user_id=owner_user_id,
+            brand_id=brand_id,
+            channel_input=data.get("channel"),
+            note=data.get("note"),
+        )
+    except SuggestionError as exc:
+        return jsonify(ok=False, message=str(exc)), 400
+    return jsonify(ok=True, message="Thanks! Our editors will review it.", suggestion=result)

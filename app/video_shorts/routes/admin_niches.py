@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from flask import abort, flash, redirect, render_template, request, url_for
+from flask import abort, flash, g, redirect, render_template, request, url_for
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes.auth import require_admin
@@ -29,6 +29,11 @@ from app.video_shorts.services.niches import (
     pool_kpis,
 )
 from app.video_shorts.services.niche_admin_seeds import add_niche_channels
+from app.video_shorts.services.niche_channel_suggestions import (
+    SuggestionError,
+    decide_channel_suggestion,
+    list_niche_suggestions,
+)
 
 
 @video_shorts_bp.route("/admin/niches", methods=["GET"])
@@ -82,7 +87,7 @@ def admin_niches():
 
     tab = str(request.args.get("tab") or "pool").strip().lower()
     channel_type_enabled = bool(selected and selected.get("channel_type_options") is not None)
-    if tab not in {"pool", "top_shorts", "weekly_ideas", "excluded", "near_misses", "faceless_story"}:
+    if tab not in {"pool", "top_shorts", "weekly_ideas", "suggestions", "excluded", "near_misses", "faceless_story"}:
         tab = "pool"
     if tab == "faceless_story" and not channel_type_enabled:
         tab = "pool"
@@ -172,7 +177,9 @@ def admin_niches():
     for rank, outlier in enumerate(outlier_rows, start=1):
         outlier["rank"] = rank
 
-    if tab in {"top_shorts", "weekly_ideas"}:
+    suggestions = list_niche_suggestions(conn, selected["id"]) if selected else []
+    suggestion_pending_count = sum(row.get("status") == "pending" for row in suggestions)
+    if tab in {"top_shorts", "weekly_ideas", "suggestions"}:
         tab_rows = []
     elif tab == "faceless_story":
         tab_rows = [row for row in rows if row.get("channel_type") == "faceless_story"]
@@ -236,7 +243,30 @@ def admin_niches():
         short_view=short_view,
         ideas_as_of=ideas_as_of,
         weekly_ideas=weekly_ideas,
+        suggestions=suggestions,
+        suggestion_pending_count=suggestion_pending_count,
     )
+
+
+@video_shorts_bp.route("/admin/niches/suggestions/<suggestion_id>/decision", methods=["POST"])
+@require_admin
+def admin_niche_suggestion_decision(suggestion_id: str):
+    niche_slug = str(request.form.get("niche") or "").strip()
+    action = str(request.form.get("action") or "").strip().lower()
+    reason = str(request.form.get("reason") or "").strip()
+    if action not in {"include", "reject"} or not niche_slug:
+        abort(400)
+    admin_user_id = str((getattr(g, "vs_current_user", None) or {}).get("id") or "").strip()
+    try:
+        decide_channel_suggestion(
+            suggestion_id, approve=action == "include", reason=reason,
+            admin_user_id=admin_user_id,
+        )
+    except SuggestionError as exc:
+        flash(str(exc), "warning")
+    else:
+        flash("Suggestion approved and added." if action == "include" else "Suggestion rejected.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug, tab="suggestions"))
 
 
 @video_shorts_bp.route("/admin/niches/definition", methods=["POST"])

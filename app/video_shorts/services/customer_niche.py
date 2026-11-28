@@ -28,12 +28,7 @@ def compact_number(value: Any) -> str:
     number = int(value or 0)
     for divisor, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
         if abs(number) >= divisor:
-            compact = number / divisor
-            precision = 0 if compact >= 100 else 1
-            rendered = f"{compact:.{precision}f}"
-            if precision:
-                rendered = rendered.rstrip("0").rstrip(".")
-            return rendered + suffix
+            return f"{number / divisor:.1f}{suffix}"
     return f"{number:,}"
 
 
@@ -56,10 +51,13 @@ def _display_rank_row(row: dict[str, Any], rank: int, own_channel_ids: set[str])
         "youtube_channel_id": channel_id,
         "channel_name": str(row.get("title") or "Untitled channel"),
         "subscribers": subscribers,
-        "subscribers_display": compact_number(row.get("subscriber_count")),
+        "subscribers_display": compact_number(subscribers) if subscribers > 0 else "—",
         "views_90d": views_90d,
         "views_90d_display": compact_number(views_90d) if views_90d > 0 else "—",
         "views_per_subscriber": (views_90d / subscribers) if subscribers > 0 and views_90d > 0 else None,
+        "views_per_subscriber_display": (
+            f"{views_90d / subscribers:.1f}" if subscribers > 0 and views_90d > 0 else "—"
+        ),
         "best_views_per_subscriber": False,
         "is_you": channel_id in own_channel_ids,
     }
@@ -68,48 +66,22 @@ def _display_rank_row(row: dict[str, Any], rank: int, own_channel_ids: set[str])
 def _condensed_ladder(ranked_rows: list[dict[str, Any]], own_index: int) -> list[dict[str, Any]]:
     own_rank = own_index + 1
     total = len(ranked_rows)
-    milestone_rank = own_rank - 10 if own_rank - 10 >= 1 else None
     named_ranks = {1, own_rank + 10, *(range(own_rank - 2, own_rank + 3))}
-    if milestone_rank:
-        named_ranks.add(milestone_rank)
-    named_ranks = sorted(rank for rank in named_ranks if 1 <= rank <= total)[:8]
-    own_subscribers = int(ranked_rows[own_index].get("subscribers") or 0)
-    named = []
-    for rank in named_ranks:
-        row = dict(ranked_rows[rank - 1])
-        if rank == 1:
-            row["ladder_block"] = "top"
-        elif rank == milestone_rank:
-            row["ladder_block"] = "milestone"
-        elif own_rank - 2 <= rank <= own_rank + 2:
-            row["ladder_block"] = "nearby"
-        else:
-            row["ladder_block"] = "future"
-        labels = []
-        if rank == 1:
-            labels.append("Top of niche")
-        if rank == milestone_rank:
-            labels.append("Next milestone")
-            gap = max(0, int(row.get("subscribers") or 0) - own_subscribers)
-            row["subscriber_gap"] = f"+{gap:,} subscribers"
-        row["ladder_label"] = " · ".join(labels)
-        named.append(row)
-    ratios = [row["views_per_subscriber"] for row in named if row["views_per_subscriber"] is not None]
-    if ratios:
-        best_ratio = max(ratios)
-        for row in named:
-            row["best_views_per_subscriber"] = row["views_per_subscriber"] == best_ratio
+    named_ranks = sorted(rank for rank in named_ranks if 1 <= rank <= total)
+    named = [dict(ranked_rows[rank - 1]) for rank in named_ranks]
     ladder = []
     previous_rank = None
     for row in named:
         rank = int(row["rank"])
-        row["starts_block"] = bool(
-            previous_rank is not None
-            and rank - previous_rank == 1
-            and row.get("ladder_block") != ladder[-1].get("ladder_block")
-        )
         if previous_rank is not None and rank - previous_rank > 1:
-            ladder.append({"is_divider": True, "hidden_channels": rank - previous_rank - 1})
+            hidden = rank - previous_rank - 1
+            ladder.append({
+                "is_divider": True,
+                "hidden_channels": hidden,
+                "hidden_start": previous_rank + 1,
+                "hidden_end": rank - 1,
+                "dot_count": min(hidden, 60),
+            })
         ladder.append(row)
         previous_rank = rank
     return ladder

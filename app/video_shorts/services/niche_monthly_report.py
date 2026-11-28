@@ -52,8 +52,7 @@ def _compact(value: Any) -> str:
     number = int(value or 0)
     for divisor, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
         if abs(number) >= divisor:
-            rendered = f"{number / divisor:.1f}".rstrip("0").rstrip(".")
-            return rendered + suffix
+            return f"{number / divisor:.1f}{suffix}"
     return f"{number:,}"
 
 
@@ -510,21 +509,26 @@ def load_monthly_niche_report(
     place = None
     if own_index is not None:
         own_rank = own_index + 1
-        ranks = sorted({1, max(1, own_rank - 10), own_rank - 1, own_rank, own_rank + 1})
+        ranks = sorted({1, own_rank + 10, *range(own_rank - 2, own_rank + 3)})
         named_rows = []
         for rank in ranks:
-            if not 1 <= rank <= len(pool) or len(named_rows) >= 4:
+            if not 1 <= rank <= len(pool):
                 continue
             row = pool[rank - 1]
-            gap = max(0, int(row.get("subscriber_count") or 0) - int(pool[own_index].get("subscriber_count") or 0))
-            named_rows.append({"rank": rank, "name": str(row.get("title") or "Untitled channel"),
-                         "subscribers": _compact(row.get("subscriber_count")), "is_you": rank == own_rank,
-                         "is_milestone": rank == max(1, own_rank - 10) and rank != own_rank,
-                         "gap": f"+{gap:,} subscribers"})
+            subscribers = int(row.get("subscriber_count") or 0)
+            views = int(row.get("views_90d") or 0)
+            named_rows.append({
+                "rank": rank, "name": str(row.get("title") or "Untitled channel"),
+                "subscribers": _compact(subscribers) if subscribers > 0 else "—",
+                "views": _compact(views) if views > 0 else "—",
+                "views_per_subscriber": f"{views / subscribers:.1f}" if views > 0 and subscribers > 0 else "—",
+                "is_you": rank == own_rank,
+            })
         rows = []
         for index, row in enumerate(named_rows):
             if index and row["rank"] - named_rows[index - 1]["rank"] > 1:
-                rows.append({"is_divider": True, "hidden_channels": row["rank"] - named_rows[index - 1]["rank"] - 1})
+                hidden = row["rank"] - named_rows[index - 1]["rank"] - 1
+                rows.append({"is_divider": True, "dot_count": min(hidden, 60)})
             rows.append(row)
         prior_rank = _previous_report_rank(conn, brand_id, period_start)
         change = None if prior_rank is None else prior_rank - own_rank

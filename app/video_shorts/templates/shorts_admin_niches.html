@@ -127,12 +127,13 @@
     <a class="niche-tab {% if tab == 'pool' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niches', niche=selected.slug, snapshot=selected.snapshot_date, tab='pool') }}">Pool ({{ pool_size }})</a>
     <a class="niche-tab {% if tab == 'top_shorts' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niches', niche=selected.slug, snapshot=selected.snapshot_date, tab='top_shorts') }}">Top Shorts</a>
     <a class="niche-tab {% if tab == 'weekly_ideas' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niches', niche=selected.slug, snapshot=selected.snapshot_date, tab='weekly_ideas') }}">Weekly ideas</a>
+    <a class="niche-tab {% if tab == 'suggestions' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niches', niche=selected.slug, snapshot=selected.snapshot_date, tab='suggestions') }}">Suggestions ({{ suggestion_pending_count }})</a>
     <a class="niche-tab {% if tab == 'near_misses' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niches', niche=selected.slug, snapshot=selected.snapshot_date, tab='near_misses') }}">Near misses ({{ near_miss_count }})</a>
     {% if channel_type_enabled %}<a class="niche-tab {% if tab == 'faceless_story' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niches', niche=selected.slug, snapshot=selected.snapshot_date, tab='faceless_story') }}">Faceless story ({{ faceless_story_count }})</a>{% endif %}
     <a class="niche-tab {% if tab == 'excluded' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niches', niche=selected.slug, snapshot=selected.snapshot_date, tab='excluded') }}">Excluded ({{ excluded_count }})</a>
   </div>
 
-  {% if tab not in ['top_shorts', 'weekly_ideas'] %}
+  {% if tab not in ['top_shorts', 'weekly_ideas', 'suggestions'] %}
   <form class="niche-filters" method="get">
     <input type="hidden" name="niche" value="{{ selected.slug }}"><input type="hidden" name="snapshot" value="{{ selected.snapshot_date }}">
     <input type="hidden" name="tab" value="{{ tab }}">
@@ -192,6 +193,12 @@
     <td class="is-left">{% for window in (idea.audit.archive.candidates or []) %}<div class="niche-subtext">#{{ window.candidate_index }} · {{ window.title }} · {{ '%0.2f'|format(window.similarity) }} · {{ window.start_seconds }}s</div>{% else %}—{% endfor %}{% if idea.audit.archive.verdict %}<details><summary>LLM verdicts</summary><pre style="white-space:pre-wrap">{{ idea.audit.archive.verdict | tojson(indent=2) }}</pre></details>{% endif %}</td>
   </tr>{% endfor %}
   </tbody></table></div>{% else %}<div class="niche-empty">No weekly ideas have been computed for this niche yet.</div>{% endif %}
+  </section>
+  {% elif tab == 'suggestions' %}
+  <section class="niche-panel"><div class="niche-panel-head"><div><h2>{{ selected.name }} · Suggestions</h2><div class="niche-muted" style="margin-top:4px">Customer suggestions are classified automatically but only editors can include them.</div></div></div>
+  {% if suggestions %}<div class="niche-table-wrap"><table class="niche-table is-shorts"><thead><tr><th class="is-left">Channel</th><th>Subscribers</th><th class="is-left">Suggested by</th><th class="is-left">Note</th><th class="is-left">Auto verdict</th><th>Status</th><th class="is-left">Decision</th></tr></thead><tbody>
+  {% for row in suggestions %}<tr><td class="is-left"><a class="niche-channel" href="https://youtube.com/channel/{{ row.channel_id }}" target="_blank" rel="noopener">{{ row.channel_title or row.channel_id }}</a><div class="niche-subtext">{{ row.channel_id }}</div></td><td>{{ '{:,}'.format(row.subscriber_count | int) if row.subscriber_count is not none else '—' }}</td><td class="is-left">{{ row.brand_name or 'Unknown brand' }}</td><td class="is-left">{{ row.note or '—' }}</td><td class="is-left"><span class="niche-badge {{ 'customer' if row.auto_verdict == 'fits' else 'possibly_promoted' }}">{{ row.auto_verdict | replace('_',' ') }}</span><div class="niche-subtext">{{ row.auto_reason or '—' }}</div></td><td>{{ row.status }}</td><td class="is-left">{% if row.status == 'pending' %}<form class="niche-override" method="post" action="{{ url_for('video_shorts_bp.admin_niche_suggestion_decision', suggestion_id=row.id) }}"><input type="hidden" name="niche" value="{{ selected.slug }}"><input class="niche-reason" name="reason" maxlength="1000" placeholder="Reason required to reject"><div class="niche-override-actions"><button class="niche-button include" name="action" value="include" type="submit">Include</button><button class="niche-button exclude" name="action" value="reject" type="submit">Reject</button></div></form>{% else %}<div class="niche-subtext">{{ row.reason or '—' }}</div>{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>{% else %}<div class="niche-empty">No channel suggestions yet.</div>{% endif %}
   </section>
   {% else %}
   <section class="niche-panel"><div class="niche-panel-head">
