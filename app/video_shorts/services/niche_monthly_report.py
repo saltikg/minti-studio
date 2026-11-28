@@ -208,8 +208,17 @@ def run_month_end_snapshot_if_due(*, today: date | None = None) -> dict[str, Any
 def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date | None = None) -> dict[str, Any]:
     month = _month_start(report_month)
     measured = as_of or datetime.now(PACIFIC).date()
-    refresh = refresh_niche_outlier_cache(niche_slug, measured)
-    manifest = _load_manifest(niche_slug, measured)
+    try:
+        manifest = _load_manifest(niche_slug, measured)
+        cached_quota = manifest.get("quota") or {}
+        refresh = {
+            "niche": niche_slug, "as_of": measured.isoformat(), "units_used": 0,
+            "calls": {}, "cache_hit": True,
+            "original_units_used": int(cached_quota.get("units_used") or 0),
+        }
+    except Exception:
+        refresh = refresh_niche_outlier_cache(niche_slug, measured)
+        manifest = _load_manifest(niche_slug, measured)
     read_conn = get_db_readonly()
     try:
         niche, pool = _ranked_pool(read_conn, niche_slug)
@@ -275,14 +284,14 @@ def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date
     conn = get_db()
     try:
         ensure_schema(conn)
-        conn.execute(f"DELETE FROM {WINNERS_TABLE} WHERE niche_id=? AND report_month=?", [niche["id"], month])
+        conn.execute(f"DELETE FROM {WINNERS_TABLE} WHERE niche_id=? AND report_month=?", [str(niche["id"]), month])
         for row in winners:
             conn.execute(
                 f"""INSERT INTO {WINNERS_TABLE}
                     (niche_id,report_month,youtube_channel_id,channel_name,video_id,title,published_at,
                      duration_s,views,baseline,ratio,in_category,possibly_promoted,computed_at)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,TRUE,FALSE,CURRENT_TIMESTAMP)""",
-                [niche["id"], month, row["channel_id"], row["channel_name"], row["video_id"],
+                [str(niche["id"]), month, row["channel_id"], row["channel_name"], row["video_id"],
                  row["title"], row["published_at"], row["duration"], row["views"], row["baseline"], row["ratio"]],
             )
         conn.commit()
