@@ -71,6 +71,11 @@ def _words(value: Any) -> list[str]:
     return re.findall(r"[\w'’-]+", str(value or "").casefold(), flags=re.UNICODE)
 
 
+def _truncate_words(value: Any, limit: int) -> str:
+    words = str(value or "").split()
+    return " ".join(words[:limit])
+
+
 def _has_verbatim_phrase(value: Any, transcript: str, length: int = 7) -> bool:
     candidate = _words(value)
     source = _words(transcript)
@@ -110,12 +115,16 @@ def _validate_generated_idea(
     beats = [" ".join(str(item or "").split()) for item in (version.get("beats") or [])]
     ideal_length = _normalize_length_range(version.get("ideal_length"))
     format_tag = " ".join(str(payload.get("format") or "").split())
-    if not why or len(_words(why)) > 35:
-        raise NicheShortIdeasError("why_it_worked must contain 1–35 words")
+    if not why or len(_words(why)) > 20:
+        raise NicheShortIdeasError("why_it_worked must contain 1–20 words")
     if niche_language != "en" and not _looks_english(why):
         raise NicheShortIdeasError("why_it_worked must be English")
     if not title or not first_line or len(beats) != 3 or not all(beats) or not ideal_length:
         raise NicheShortIdeasError("your_version is incomplete")
+    if len(_words(title)) > 8:
+        raise NicheShortIdeasError("your_version title must contain at most 8 words")
+    if any(len(_words(beat)) > 12 for beat in beats):
+        raise NicheShortIdeasError("each your_version beat must contain at most 12 words")
     if format_tag not in FORMAT_TAGS:
         raise NicheShortIdeasError("idea format is invalid")
     for value in (title, first_line, *beats):
@@ -334,10 +343,11 @@ def _generate_idea(
         "new teaching, or invented claim. Respect brand.content_identity exactly. Otherwise, beats are three "
         "concrete content points, never plot "
         "devices. Match the brand's subject and voice using its channel profile and recent titles. "
-        "Return JSON only with why_it_worked (English, unchanged analysis rules: 1–2 sentences, <=35 words, "
+        "Return JSON only with why_it_worked (English, 1–2 sentences, <=20 words, "
         "about hook/structure/format), format (Story, Q&A, Tip, or Motivation), topic_check containing "
         "same_topic and fits_niche booleans plus reason, and your_version containing title, first_line, exactly "
-        "three beats, and ideal_length as a lower–upper seconds range. title/first_line/beats use the niche "
+        "three beats, and ideal_length as a lower–upper seconds range. The title is <=8 words and every beat "
+        "is <=12 words. title/first_line/beats use the niche "
         "language. Never copy seven consecutive transcript words."
     )
     request_data = {
@@ -532,6 +542,9 @@ def load_niche_short_ideas(
     for row in rows:
         row["beats"] = _decode_json(row.pop("beats_json", []), [])
         row["ideal_length"] = _normalize_length_range(row.get("ideal_length"))
+        row["why_it_worked"] = _truncate_words(row.get("why_it_worked"), 20)
+        row["idea_title"] = _truncate_words(row.get("idea_title"), 8)
+        row["beats"] = [_truncate_words(beat, 12) for beat in row["beats"][:3]]
     return as_of, rows
 
 

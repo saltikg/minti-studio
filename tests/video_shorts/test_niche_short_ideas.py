@@ -30,6 +30,31 @@ def test_validate_generated_idea_enforces_shape_and_original_wording():
         )
 
 
+def test_validate_generated_idea_enforces_customer_text_limits():
+    payload = {
+        "why_it_worked": " ".join(f"word{index}" for index in range(21)),
+        "format": "Tip",
+        "your_version": {
+            "title": "Short useful title",
+            "first_line": "A fresh opening line",
+            "beats": ["First point", "Second point", "Third point"],
+            "ideal_length": "30–40 seconds",
+        },
+    }
+    with pytest.raises(niche_short_ideas.NicheShortIdeasError, match="1–20 words"):
+        niche_short_ideas._validate_generated_idea(payload, "unrelated transcript")
+
+    payload["why_it_worked"] = "A concise hook and structure make the useful message easy to follow."
+    payload["your_version"]["title"] = "one two three four five six seven eight nine"
+    with pytest.raises(niche_short_ideas.NicheShortIdeasError, match="at most 8 words"):
+        niche_short_ideas._validate_generated_idea(payload, "unrelated transcript")
+
+    payload["your_version"]["title"] = "Short useful title"
+    payload["your_version"]["beats"][0] = "one two three four five six seven eight nine ten eleven twelve thirteen"
+    with pytest.raises(niche_short_ideas.NicheShortIdeasError, match="at most 12 words"):
+        niche_short_ideas._validate_generated_idea(payload, "unrelated transcript")
+
+
 def test_generate_idea_uses_one_gpt_41_call_and_niche_language():
     calls = []
 

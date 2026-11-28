@@ -135,18 +135,26 @@ def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> di
     recent.sort(key=lambda row: (row["published_at"], row["views"]), reverse=True)
     scored = [row for row in recent if row.get("status") == "scored"]
     measuring = [row for row in recent if row.get("status") == "measuring"]
+    scored_by_score = sorted(
+        scored,
+        key=lambda row: (int(row["score"]), int(row["views"]), row["published_at"]),
+        reverse=True,
+    )
+    display_rows = scored_by_score + measuring
     return {
         "platform": platform,
         "platform_name": "YouTube" if platform == "youtube" else "Instagram",
         "enough": enough,
         "reference_count": len(reference),
         "rows": recent,
+        "display_rows": display_rows,
+        "default_row_count": min(3, len(scored_by_score)),
+        "display_row_count": len(display_rows),
         "scored_count": len(scored),
         "measuring_count": len(measuring),
         "avg_score": int(round(sum(row["score"] for row in scored) / len(scored))) if scored else None,
         "top_performers": sum(int(row["score"]) >= 80 for row in scored),
         "strong_engagement_count": sum(bool(row.get("strong_engagement")) for row in scored),
-        "trend_count": sum(bool(row.get("trend_match")) for row in scored),
     }
 
 
@@ -277,34 +285,6 @@ def _current_themes(conn: Any, niche_id: Any) -> tuple[str, list[str]]:
 
 def load_brand_minti_scores(conn: Any, brand_id: str, niche_id: Any) -> dict[str, Any]:
     as_of, rows = _metric_rows(conn, brand_id)
-    cohort_start, _themes = _current_themes(conn, niche_id)
-    matches = {}
-    if cohort_start and table_columns(conn, MATCH_TABLE):
-        match_columns = table_columns(conn, MATCH_TABLE)
-        detail_sql = (
-            ",confidence,reason,evidence"
-            if {"confidence", "reason", "evidence"}.issubset(match_columns)
-            else ",NULL,NULL,NULL"
-        )
-        for platform, video_id, matched, theme, confidence, reason, evidence in conn.execute(
-            f"""SELECT platform,video_id,matched,theme_label{detail_sql} FROM {MATCH_TABLE}
-                WHERE CAST(brand_id AS VARCHAR)=CAST(? AS VARCHAR) AND niche_id=? AND cohort_start=?""",
-            [brand_id, niche_id, cohort_start],
-        ).fetchall():
-            valid_theme = str(theme or "") in _themes
-            matches[(str(platform), str(video_id))] = (
-                bool(matched) and valid_theme, str(theme or "") if valid_theme else "",
-                confidence, str(reason or ""), str(evidence or ""),
-            )
-    for row in rows:
-        matched, theme, confidence, reason, evidence = matches.get(
-            (row["platform"], row["video_id"]), (False, "", None, "", "")
-        )
-        row["trend_match"] = matched
-        row["trend_theme"] = theme
-        row["trend_confidence"] = confidence
-        row["trend_reason"] = reason
-        row["trend_evidence"] = evidence
     effective_date = as_of or date.today()
     platforms = [
         score_platform([row for row in rows if row["platform"] == platform], effective_date, platform)

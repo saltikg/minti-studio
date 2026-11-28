@@ -58,8 +58,8 @@ def _display_rank_row(row: dict[str, Any], rank: int, own_channel_ids: set[str])
         "subscribers": subscribers,
         "subscribers_display": compact_number(row.get("subscriber_count")),
         "views_90d": views_90d,
-        "views_90d_display": compact_number(row.get("views_90d")),
-        "views_per_subscriber": (views_90d / subscribers) if subscribers > 0 else None,
+        "views_90d_display": compact_number(views_90d) if views_90d > 0 else "—",
+        "views_per_subscriber": (views_90d / subscribers) if subscribers > 0 and views_90d > 0 else None,
         "best_views_per_subscriber": False,
         "is_you": channel_id in own_channel_ids,
     }
@@ -77,6 +77,14 @@ def _condensed_ladder(ranked_rows: list[dict[str, Any]], own_index: int) -> list
     named = []
     for rank in named_ranks:
         row = dict(ranked_rows[rank - 1])
+        if rank == 1:
+            row["ladder_block"] = "top"
+        elif rank == milestone_rank:
+            row["ladder_block"] = "milestone"
+        elif own_rank - 2 <= rank <= own_rank + 2:
+            row["ladder_block"] = "nearby"
+        else:
+            row["ladder_block"] = "future"
         labels = []
         if rank == 1:
             labels.append("Top of niche")
@@ -95,6 +103,11 @@ def _condensed_ladder(ranked_rows: list[dict[str, Any]], own_index: int) -> list
     previous_rank = None
     for row in named:
         rank = int(row["rank"])
+        row["starts_block"] = bool(
+            previous_rank is not None
+            and rank - previous_rank == 1
+            and row.get("ladder_block") != ladder[-1].get("ladder_block")
+        )
         if previous_rank is not None and rank - previous_rank > 1:
             ladder.append({"is_divider": True, "hidden_channels": rank - previous_rank - 1})
         ladder.append(row)

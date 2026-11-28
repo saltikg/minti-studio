@@ -49,6 +49,16 @@ def test_compact_number():
     assert customer_niche.compact_number(999) == "999"
 
 
+def test_rank_row_uses_dash_for_zero_views_and_ratio():
+    row = customer_niche._display_rank_row({
+        "youtube_channel_id": "UC-ZERO", "title": "Zero Views",
+        "subscriber_count": 1000, "views_90d": 0,
+    }, 4, set())
+
+    assert row["views_90d_display"] == "—"
+    assert row["views_per_subscriber"] is None
+
+
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():
     assert customer_niche.display_short_title("Estrogen facts #menopause #HRT!!!") == "Estrogen facts"
     assert customer_niche.display_short_title("A secret #faith#prayer") == "A secret"

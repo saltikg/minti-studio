@@ -40,8 +40,12 @@ def test_score_platform_uses_own_7_to_90_day_reference_and_lists_measuring():
     assert by_id["middle"]["score_label"] == "Solid"
     assert by_id["young"]["score_label"] == "Measuring…"
     assert result["avg_score"] == 25
-    assert result["trend_count"] == 1
     assert result["strong_engagement_count"] == 0
+    assert [row["video_id"] for row in result["display_rows"]] == [
+        "middle", "middle-low", "low", "young",
+    ]
+    assert result["default_row_count"] == 3
+    assert result["display_row_count"] == 4
 
 
 def test_score_platform_reports_not_enough_with_fewer_than_five_mature_shorts():

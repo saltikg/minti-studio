@@ -23,7 +23,10 @@
   .customer-niche-page .customer-niche-best-ratio { color: #5EEAD4 !important; font-weight: 800; }
   .customer-niche-page .customer-niche-ladder-label { color:#A9B4C0; font-size:.72rem; font-weight:650; }
   .customer-niche-page .customer-niche-subscriber-gap { color:#5EEAD4; font-size:.72rem; font-weight:800; }
-  .customer-niche-page .customer-niche-divider td { border-bottom:0; border-top:0; color:#64748B !important; font-size:.72rem; padding:.2rem .75rem; text-align:center; }
+  .customer-niche-page .customer-niche-divider td { border:0; padding:16px .75rem; position:relative; text-align:center; }
+  .customer-niche-page .customer-niche-divider td::before { border-top:1px dashed rgba(148,163,184,.3); content:""; left:.75rem; position:absolute; right:.75rem; top:50%; }
+  .customer-niche-page .customer-niche-divider-pill { background:#172033; border:1px solid rgba(148,163,184,.2); border-radius:999px; color:#94A3B8; display:inline-block; font-size:.7rem; line-height:1; padding:4px 9px; position:relative; }
+  .customer-niche-page .customer-niche-ladder-block-start td { border-top:16px solid transparent; }
   .customer-niche-page .customer-niche-cards { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .customer-niche-page .customer-niche-short { align-items:stretch; background:rgba(255,255,255,.025); border:1px solid rgba(255,255,255,.14); border-radius:14px; color:#E8EDF2; display:flex; flex-direction:row; gap:12px; height:130px; overflow:hidden; padding:14px; text-decoration:none; transition:transform .15s ease, border-color .15s ease; }
   .customer-niche-page .customer-niche-short:hover { border-color: rgba(125,211,252,.7); color: #E8EDF2; transform: translateY(-2px); }
@@ -43,14 +46,15 @@
   .customer-niche-page .customer-niche-tab.is-active { border-bottom-color:#2dd4bf; color:#E8EDF2; }
   .customer-niche-page .customer-niche-panel[hidden] { display:none; }
   .customer-niche-page .customer-niche-idea-grid { display:grid; gap:16px; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .customer-niche-page .customer-niche-idea { background:rgba(255,255,255,.025); border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:20px; }
+  .customer-niche-page .customer-niche-idea { background:rgba(255,255,255,.025); border:1px solid rgba(255,255,255,.14); border-radius:16px; color:#E8EDF2; padding:20px; }
   .customer-niche-page .customer-niche-idea-title { color:#E8EDF2; font-size:1.08rem; font-weight:800; line-height:1.3; }
   .customer-niche-page .customer-niche-idea-ratio { color:#5EEAD4; font-size:1.05rem; font-weight:850; white-space:nowrap; }
   .customer-niche-page .customer-niche-format { background:rgba(56,189,248,.13); border:1px solid rgba(56,189,248,.3); border-radius:999px; color:#BAE6FD; font-size:.7rem; font-weight:750; padding:4px 8px; }
-  .customer-niche-page .customer-niche-version { background:rgba(34,197,94,.09); border:1px solid rgba(74,222,128,.25); border-radius:12px; padding:14px; }
-  .customer-niche-page .customer-niche-version-label { color:#86EFAC; font-size:.7rem; font-weight:850; letter-spacing:.08em; }
+  .customer-niche-page .customer-niche-idea-analysis-label, .customer-niche-page .customer-niche-version-title, .customer-niche-page .customer-niche-first-line { color:#E8EDF2; }
+  .customer-niche-page .customer-niche-version { background:rgba(34,197,94,.09); border:1px solid rgba(74,222,128,.25); border-radius:12px; color:#E8EDF2; padding:14px; }
+  .customer-niche-page .customer-niche-version-label { color:#E8EDF2; font-size:.7rem; font-weight:850; letter-spacing:.08em; }
   .customer-niche-page .customer-niche-version ol { color:#D1FAE5; margin-bottom:0; padding-left:1.25rem; }
-  .customer-niche-page .minti-score-stats { display:grid; gap:12px; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .customer-niche-page .minti-score-stats { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .customer-niche-page .minti-score-stat { background:rgba(255,255,255,.035); border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:14px; }
   .customer-niche-page .minti-score-stat-value { color:#E8EDF2; font-size:1.45rem; font-weight:850; }
   .customer-niche-page .minti-score-stat-label { color:#A9B4C0; font-size:.72rem; }
@@ -88,7 +92,7 @@
         <div class="table-responsive mb-3">
           <table class="table customer-niche-table">
             <thead><tr><th>Rank</th><th>Channel</th><th class="text-end">Subscribers</th><th class="text-end">Views on videos posted in the last 90 days</th><th class="text-end" title="Views on videos posted in the last 90 days, divided by subscribers">Views / subscriber</th></tr></thead>
-            <tbody>{% for row in niche_page.place.neighbors %}{% if row.is_divider %}<tr class="customer-niche-divider"><td colspan="5">⋯ {{ row.hidden_channels }} channels</td></tr>{% else %}<tr class="{% if row.is_you %}is-you{% endif %}"><td>#{{ row.rank }}</td><td>{{ row.channel_name }}{% if row.is_you %} <span class="badge text-bg-info ms-1">You</span>{% endif %}{% if row.ladder_label %} <span class="customer-niche-ladder-label ms-1">{{ row.ladder_label }}</span>{% endif %}{% if row.subscriber_gap %}<div class="customer-niche-subscriber-gap">{{ row.subscriber_gap }}</div>{% endif %}</td><td class="text-end">{{ row.subscribers_display }}</td><td class="text-end">{{ row.views_90d_display }}</td><td class="text-end {% if row.best_views_per_subscriber %}customer-niche-best-ratio{% endif %}">{{ '%.1f'|format(row.views_per_subscriber) if row.views_per_subscriber is not none else '—' }}</td></tr>{% endif %}{% endfor %}</tbody>
+            <tbody>{% for row in niche_page.place.neighbors %}{% if row.is_divider %}<tr class="customer-niche-divider"><td colspan="5"><span class="customer-niche-divider-pill">⋮ {{ row.hidden_channels }} channels</span></td></tr>{% else %}<tr class="{% if row.is_you %}is-you {% endif %}{% if row.starts_block %}customer-niche-ladder-block-start{% endif %}"><td>#{{ row.rank }}</td><td>{{ row.channel_name }}{% if row.is_you %} <span class="badge text-bg-info ms-1">You</span>{% endif %}{% if row.ladder_label %} <span class="customer-niche-ladder-label ms-1">{{ row.ladder_label }}</span>{% endif %}{% if row.subscriber_gap %}<div class="customer-niche-subscriber-gap">{{ row.subscriber_gap }}</div>{% endif %}</td><td class="text-end">{{ row.subscribers_display }}</td><td class="text-end">{{ row.views_90d_display }}</td><td class="text-end {% if row.best_views_per_subscriber %}customer-niche-best-ratio{% endif %}">{{ '%.1f'|format(row.views_per_subscriber) if row.views_per_subscriber is not none else '—' }}</td></tr>{% endif %}{% endfor %}</tbody>
           </table>
         </div>
       {% elif not niche_page.publishing_channel_id %}
@@ -136,7 +140,7 @@
   <section class="card shadow-sm vs-card mb-4">
     <div class="card-body p-4">
       <h2 class="customer-niche-section-title mb-2">Short ideas for you</h2>
-      <p class="customer-niche-muted mb-4">We studied last week's 2 biggest winners in your niche — what they say and how they're built. Here's why they worked and how you could make your own version.</p>
+      <p class="customer-niche-muted mb-4">What worked last week, and how to make your own version.</p>
       {% if niche_page.short_ideas %}
         <div class="customer-niche-idea-grid">
           {% for idea in niche_page.short_ideas %}
@@ -146,12 +150,12 @@
                 <div class="customer-niche-idea-ratio">{{ '%.1f'|format(idea.source_ratio) }}× usual</div>
               </div>
               <div class="d-flex flex-wrap align-items-center gap-2 customer-niche-muted small mb-3"><span class="customer-niche-format">{{ idea.format_tag }}</span><span>{{ idea.source_channel_title }} · {{ idea.source_duration_s }}s · <a href="{{ idea.source_url }}" target="_blank" rel="noopener noreferrer">Watch ↗</a></span></div>
-              <div class="small fw-bold mb-1">Why it worked</div>
+              <div class="customer-niche-idea-analysis-label small fw-bold mb-1">Why it worked</div>
               <p class="customer-niche-muted small mb-3">{{ idea.why_it_worked }}</p>
               <div class="customer-niche-version">
                 <div class="customer-niche-version-label mb-2">YOUR VERSION</div>
-                <div class="fw-bold mb-2">{{ idea.idea_title }}</div>
-                <div class="small mb-2"><strong>First line:</strong> “{{ idea.first_line }}”</div>
+                <div class="customer-niche-version-title fw-bold mb-2">{{ idea.idea_title }}</div>
+                <div class="customer-niche-first-line small mb-2"><strong>First line:</strong> “{{ idea.first_line }}”</div>
                 <ol class="small">{% for beat in idea.beats %}<li>{{ beat }}</li>{% endfor %}</ol>
                 <div class="customer-niche-muted small mt-2"><strong>Ideal length:</strong> {{ idea.ideal_length }}</div>
               </div>
@@ -161,10 +165,6 @@
       {% else %}
         <p class="customer-niche-muted mb-0">Your ideas are being prepared.</p>
       {% endif %}
-      <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 border-top border-secondary-subtle mt-4 pt-3">
-        <p class="customer-niche-muted small mb-0">No video on these yet? Use them as a guide for your next recording. The more videos you add to Minti, the smarter these ideas get.</p>
-        <a class="btn btn-sm btn-info" href="{{ url_for('video_shorts_bp.my_videos_page') }}#mv-coachmark-upload-anchor">Add videos</a>
-      </div>
     </div>
   </section>
 
@@ -180,20 +180,20 @@
         {% if not platform.enough %}
           <p class="customer-niche-muted mb-2">Not enough Shorts yet on {{ platform.platform_name }}.</p>
           <p class="customer-niche-muted small mb-3">Minti needs at least 5 Shorts that are 7–90 days old. {{ platform.measuring_count }} currently measuring.</p>
-          {% if platform.measuring_count %}<div class="table-responsive"><table class="table customer-niche-table"><thead><tr><th>Short</th><th>Posted</th><th class="text-end">Views</th><th>Score</th></tr></thead><tbody>{% for short in platform.rows if short.status == 'measuring' %}<tr><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+          {% if platform.measuring_count %}<div class="table-responsive"><table class="table customer-niche-table"><thead><tr><th>Short</th><th>Posted</th><th class="text-end">Views</th><th>Score</th></tr></thead><tbody>{% for short in platform.rows if short.status == 'measuring' %}<tr data-score-extra hidden><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</td></tr>{% endfor %}</tbody></table></div><button class="btn btn-sm btn-outline-secondary mt-3" type="button" data-score-expand data-total="{{ platform.measuring_count }}" aria-expanded="false">Show all ({{ platform.measuring_count }})</button>{% endif %}
         {% else %}
           <div class="minti-score-stats mb-4">
             <div class="minti-score-stat"><div class="minti-score-stat-value">{{ platform.avg_score if platform.avg_score is not none else '—' }}</div><div class="minti-score-stat-label">Avg score · last 30 days</div></div>
             <div class="minti-score-stat"><div class="minti-score-stat-value">{{ platform.top_performers }} of {{ platform.scored_count }}</div><div class="minti-score-stat-label">Top performers</div></div>
-            <div class="minti-score-stat"><div class="minti-score-stat-value">{{ platform.trend_count }}</div><div class="minti-score-stat-label">Matched a niche trend</div></div>
           </div>
           {% if platform.rows %}
           <div class="table-responsive">
             <table class="table customer-niche-table">
               <thead><tr><th>Short</th><th>Posted</th><th class="text-end">Views</th><th class="text-end">Engagement</th><th>Score</th><th>Result</th></tr></thead>
-              <tbody>{% for short in platform.rows %}<tr><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}{% if short.trend_match %}<div class="mt-1"><span class="minti-score-trend">Trending in your niche</span></div>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="text-end">{{ short.engagement_display }}</td><td>{% if short.status == 'scored' %}<span class="minti-score-pill {{ short.score_class }}">{{ short.score }}</span>{% else %}<span class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</span>{% endif %}</td><td>{{ short.score_label if short.status == 'scored' else '—' }}{% if short.strong_engagement %}<div class="mt-1"><span class="minti-score-trend">Strong engagement</span></div>{% endif %}</td></tr>{% endfor %}</tbody>
+              <tbody>{% for short in platform.display_rows %}<tr {% if short.status == 'measuring' or loop.index > platform.default_row_count %}data-score-extra hidden{% endif %}><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="text-end">{{ short.engagement_display }}</td><td>{% if short.status == 'scored' %}<span class="minti-score-pill {{ short.score_class }}">{{ short.score }}</span>{% else %}<span class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</span>{% endif %}</td><td>{{ short.score_label if short.status == 'scored' else '—' }}{% if short.strong_engagement %}<div class="mt-1"><span class="minti-score-trend">Strong engagement</span></div>{% endif %}</td></tr>{% endfor %}</tbody>
             </table>
           </div>
+          {% if platform.display_row_count > platform.default_row_count %}<button class="btn btn-sm btn-outline-secondary mt-3" type="button" data-score-expand data-total="{{ platform.display_row_count }}" aria-expanded="false">Show all ({{ platform.display_row_count }})</button>{% endif %}
           {% else %}<p class="customer-niche-muted mb-0">No Shorts were posted in the last 30 days.</p>{% endif %}
         {% endif %}
       </div>
@@ -214,5 +214,6 @@
 <script>
 document.querySelectorAll('[data-niche-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-niche-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-niche-panel]').forEach(function(panel){panel.hidden=panel.dataset.nichePanel!==button.dataset.nicheTab})})});
 document.querySelectorAll('[data-score-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-score-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-score-panel]').forEach(function(panel){panel.hidden=panel.dataset.scorePanel!==button.dataset.scoreTab})})});
+document.querySelectorAll('[data-score-expand]').forEach(function(button){button.addEventListener('click',function(){var panel=button.closest('[data-score-panel]');var expanded=button.getAttribute('aria-expanded')==='true';panel.querySelectorAll('[data-score-extra]').forEach(function(row){row.hidden=expanded});button.setAttribute('aria-expanded',String(!expanded));button.textContent=expanded?'Show all ('+button.dataset.total+')':'Show less'})});
 </script>
 {% endblock %}
