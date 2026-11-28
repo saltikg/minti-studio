@@ -39,3 +39,21 @@ def test_snapshot_closest_to_report_end_prefers_earlier_on_tie():
             return Result()
 
     assert monthly._snapshot_closest_to(Connection(), "niche-1", date(2026, 11, 28)) == "2026-11-26"
+
+
+def test_previous_report_rank_requires_a_stored_prior_period(monkeypatch):
+    class Result:
+        def fetchone(self):
+            return (36,)
+
+    class Connection:
+        def execute(self, sql, params):
+            assert "period_end <" in sql
+            assert params == ["brand-1", date(2026, 10, 30)]
+            return Result()
+
+    monkeypatch.setattr(monthly, "table_columns", lambda *_args: {"brand_id", "period_end", "rank"})
+    assert monthly._previous_report_rank(Connection(), "brand-1", date(2026, 10, 30)) == 36
+
+    monkeypatch.setattr(monthly, "table_columns", lambda *_args: set())
+    assert monthly._previous_report_rank(Connection(), "brand-1", date(2026, 10, 30)) is None

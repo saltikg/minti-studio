@@ -185,6 +185,19 @@ def _snapshot_closest_to(conn: Any, niche_id: Any, target: date) -> str:
     return min(dates, key=lambda value: (abs((value - target).days), value > target, value)).isoformat()
 
 
+def _previous_report_rank(conn: Any, brand_id: str, period_start: date) -> int | None:
+    if not table_columns(conn, PERIOD_SNAPSHOT_TABLE):
+        return None
+    row = conn.execute(
+        f"""SELECT rank FROM {PERIOD_SNAPSHOT_TABLE}
+            WHERE CAST(brand_id AS VARCHAR)=CAST(? AS VARCHAR)
+              AND period_end < ? AND rank IS NOT NULL
+            ORDER BY period_end DESC, created_at DESC LIMIT 1""",
+        [brand_id, period_start],
+    ).fetchone()
+    return int(row[0]) if row and row[0] is not None else None
+
+
 def _score_averages(conn: Any, brand_id: str, report_month: date) -> dict[str, int | None]:
     _latest, rows = _metric_rows(conn, brand_id)
     as_of = _month_end(report_month)
@@ -493,9 +506,6 @@ def load_monthly_niche_report(
     selected_date = _snapshot_closest_to(conn, niche_id, period_end)
     _niche, pool = _ranked_pool(conn, niche_slug, selected_date)
     own_channel = brand_publishing_channel_id(conn, owner_user_id, brand_id)
-    period_days = (period_end - period_start).days + 1
-    previous_end = period_start - timedelta(days=1)
-    previous_start = previous_end - timedelta(days=period_days - 1)
     own_index = next((i for i, row in enumerate(pool) if str(row.get("youtube_channel_id") or "") == own_channel), None)
     place = None
     if own_index is not None:
@@ -516,15 +526,7 @@ def load_monthly_niche_report(
             if index and row["rank"] - named_rows[index - 1]["rank"] > 1:
                 rows.append({"is_divider": True, "hidden_channels": row["rank"] - named_rows[index - 1]["rank"] - 1})
             rows.append(row)
-        previous_date = _snapshot_closest_to(conn, niche_id, previous_end)
-        prior_rank = None
-        if previous_date:
-            _previous_niche, previous_pool = _ranked_pool(conn, niche_slug, previous_date)
-            previous_index = next(
-                (i for i, row in enumerate(previous_pool) if str(row.get("youtube_channel_id") or "") == own_channel),
-                None,
-            )
-            prior_rank = previous_index + 1 if previous_index is not None else None
+        prior_rank = _previous_report_rank(conn, brand_id, period_start)
         change = None if prior_rank is None else prior_rank - own_rank
         change_label = "" if change is None else ("no change" if change == 0 else (f"▲{change}" if change > 0 else f"▼{abs(change)}"))
         place = {"rank": own_rank, "total": len(pool), "rows": rows, "snapshot_date": selected_date,
@@ -550,11 +552,6 @@ def load_monthly_niche_report(
                     "ratio_display": f"{float(row['ratio']):.1f}× usual",
                     "thumbnail_url": f"https://i.ytimg.com/vi/{row['video_id']}/hqdefault.jpg"})
     best = _load_best_shorts(conn, brand_id, period_start, period_end)
-    prior_best = _load_best_shorts(conn, brand_id, previous_start, previous_end)
-    prior_avgs = {item["name"]: item["average"] for item in prior_best["platforms"]}
-    for platform in best["platforms"]:
-        prior = prior_avgs.get(platform["name"])
-        platform["change"] = platform["average"] - int(prior) if platform["average"] is not None and prior is not None else None
     return {
         "niche_name": niche_name, "place": place, "winners": winners, "best": best,
         "period_start": period_start, "period_end": period_end,
