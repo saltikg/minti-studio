@@ -189,7 +189,8 @@ def decide_channel_suggestion(
     try:
         row = conn.execute(
             f"""SELECT s.channel_id,s.status,n.slug,b.name
-                FROM {TABLE} s JOIN niches n ON n.id=s.niche_id
+                FROM {TABLE} s JOIN niches n
+                  ON CAST(n.id AS VARCHAR)=CAST(s.niche_id AS VARCHAR)
                 LEFT JOIN shorts_brands b ON CAST(b.id AS VARCHAR)=CAST(s.brand_id AS VARCHAR)
                 WHERE CAST(s.id AS VARCHAR)=CAST(? AS VARCHAR) LIMIT 1""",
             [suggestion_id],
