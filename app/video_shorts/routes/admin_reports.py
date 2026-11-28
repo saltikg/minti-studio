@@ -30,6 +30,7 @@ from app.video_shorts.services.autopilot_monthly_reports import (
 from app.video_shorts.services.dashboard_metrics import load_monthly_report_metrics
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.stats_report import issue_report_grant, render_report_pdf
+from app.video_shorts.services.niche_monthly_report import seed_report_period_snapshot
 from app.video_shorts.services.storage import get_media_storage
 
 
@@ -49,6 +50,22 @@ def _month_or_400(raw: object):
         return parse_report_month(raw)
     except ValueError as exc:
         abort(400, description=str(exc))
+
+
+def _generation_range(report_month):
+    data = request.get_json(silent=True) or {}
+    raw_start = str(data.get("start") or request.args.get("start") or "").strip()
+    raw_end = str(data.get("end") or request.args.get("end") or "").strip()
+    if not raw_start and not raw_end:
+        return month_range(report_month)
+    try:
+        start_date = datetime.strptime(raw_start, "%Y-%m-%d").date()
+        end_date = datetime.strptime(raw_end, "%Y-%m-%d").date()
+    except ValueError:
+        abort(400, description="Report range must use YYYY-MM-DD.")
+    if start_date > end_date or (end_date - start_date).days > 62:
+        abort(400, description="Choose a report range of 63 days or less.")
+    return start_date, end_date
 
 
 def _scope_or_403(conn, brand_id: str) -> dict[str, str]:
@@ -115,7 +132,7 @@ def admin_monthly_reports():
 @require_reports_admin
 def admin_generate_monthly_report(brand_id: str, month: str):
     report_month = _month_or_400(month)
-    start_date, end_date = month_range(report_month)
+    start_date, end_date = _generation_range(report_month)
     conn = get_db_readonly()
     try:
         scope = _scope_or_403(conn, brand_id)
@@ -171,8 +188,8 @@ def admin_generate_monthly_report(brand_id: str, month: str):
             INSERT INTO autopilot_monthly_reports (
                 id, owner_user_id, brand_id, month, status, s3_key, recipient,
                 headline, generated_at, sent_at, provider_message_id, error,
-                tracking_token, first_clicked_at, click_count
-            ) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, CURRENT_TIMESTAMP, NULL, NULL, NULL, ?, NULL, 0)
+                tracking_token, first_clicked_at, click_count, period_start, period_end
+            ) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, CURRENT_TIMESTAMP, NULL, NULL, NULL, ?, NULL, 0, ?, ?)
             ON CONFLICT (owner_user_id, brand_id, month) DO UPDATE SET
                 s3_key = excluded.s3_key,
                 recipient = excluded.recipient,
@@ -181,7 +198,9 @@ def admin_generate_monthly_report(brand_id: str, month: str):
                 error = NULL,
                 tracking_token = excluded.tracking_token,
                 first_clicked_at = NULL,
-                click_count = 0
+                click_count = 0,
+                period_start = excluded.period_start,
+                period_end = excluded.period_end
             WHERE autopilot_monthly_reports.status = 'draft'
             RETURNING id
             """,
@@ -194,6 +213,8 @@ def admin_generate_monthly_report(brand_id: str, month: str):
                 scope["recipient"],
                 headline,
                 click_token,
+                start_date,
+                end_date,
             ],
         ).fetchone()
         if not saved:
@@ -225,6 +246,10 @@ def admin_generate_monthly_report(brand_id: str, month: str):
         "admin_monthly_report_generated owner=%s brand=%s month=%s bytes=%s seconds=%.3f",
         scope["owner_user_id"], scope["brand_id"], month_value(report_month), len(pdf_bytes), elapsed,
     )
+    try:
+        seed_report_period_snapshot(scope["brand_id"], start_date, end_date)
+    except Exception:
+        current_app.logger.exception("Could not seed report-period niche snapshot brand_id=%s", brand_id)
     return jsonify(ok=True, message="Draft generated.")
 
 
@@ -262,7 +287,6 @@ def admin_preview_monthly_report(brand_id: str, month: str):
 @require_reports_admin
 def admin_send_monthly_report(brand_id: str, month: str):
     report_month = _month_or_400(month)
-    start_date, end_date = month_range(report_month)
     data = request.get_json(silent=True) or {}
     conn = get_db_readonly()
     try:
@@ -270,6 +294,8 @@ def admin_send_monthly_report(brand_id: str, month: str):
         record = _record_or_403(conn, scope, report_month)
     finally:
         conn.close()
+    start_date = record.get("period_start") or month_range(report_month)[0]
+    end_date = record.get("period_end") or month_range(report_month)[1]
     if not scope.get("recipient") or "@" not in scope["recipient"]:
         return jsonify(ok=False, message="The customer account does not have a valid email address."), 409
     is_resend = str(record.get("status") or "").lower() == "sent"
@@ -362,7 +388,7 @@ def monthly_report_click(token: str):
     try:
         row = conn.execute(
             """
-            SELECT month FROM autopilot_monthly_reports
+            SELECT month, period_start, period_end FROM autopilot_monthly_reports
             WHERE tracking_token = ? AND status = 'sent'
             LIMIT 1
             """,
@@ -380,7 +406,8 @@ def monthly_report_click(token: str):
             )
             conn.commit()
             report_month = row[0]
-            start_date, end_date = month_range(report_month)
+            start_date = (row[1] if len(row) > 1 else None) or month_range(report_month)[0]
+            end_date = (row[2] if len(row) > 2 else None) or month_range(report_month)[1]
             target = url_for(
                 "video_shorts_bp.video_stats_page",
                 start=start_date.isoformat(),

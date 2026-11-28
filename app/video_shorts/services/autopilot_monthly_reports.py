@@ -264,7 +264,7 @@ def load_report_record(conn, *, owner_user_id: str, brand_id: str, month: date) 
         """
         SELECT id, owner_user_id, brand_id, month, status, s3_key, recipient,
                headline, generated_at, sent_at, provider_message_id, error,
-               tracking_token, first_clicked_at, click_count
+               tracking_token, first_clicked_at, click_count, period_start, period_end
         FROM autopilot_monthly_reports
         WHERE CAST(owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)
           AND CAST(brand_id AS VARCHAR) = CAST(? AS VARCHAR)
@@ -278,7 +278,7 @@ def load_report_record(conn, *, owner_user_id: str, brand_id: str, month: date) 
     keys = (
         "id", "owner_user_id", "brand_id", "month", "status", "s3_key", "recipient",
         "headline", "generated_at", "sent_at", "provider_message_id", "error",
-        "tracking_token", "first_clicked_at", "click_count",
+        "tracking_token", "first_clicked_at", "click_count", "period_start", "period_end",
     )
     return dict(zip(keys, row))
 

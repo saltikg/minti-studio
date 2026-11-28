@@ -118,6 +118,12 @@ def _publish_loop(app, stop_event: threading.Event, worker_id: str) -> None:
 def _maintenance_loop(app, stop_event: threading.Event) -> None:
     while not stop_event.is_set():
         try:
+            period_result = niche_monthly_report.run_report_period_snapshots_if_due()
+            if period_result:
+                app.logger.info(
+                    "Report-period niche snapshots complete period_end=%s brands=%s",
+                    period_result.get("period_end"), period_result.get("brands"),
+                )
             result = niche_monthly_report.run_month_end_snapshot_if_due()
             if result:
                 app.logger.info(

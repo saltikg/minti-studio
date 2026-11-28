@@ -122,6 +122,30 @@ def test_generate_draft_through_real_route(app, monkeypatch, brand_id):
     assert insert[1][1:4] == ["owner-1", brand_id, date(2026, 11, 1)]
 
 
+def test_generate_uses_explicit_report_period(app, monkeypatch):
+    test_app, _actor = app
+    observed = {}
+    monkeypatch.setattr(admin_reports, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(admin_reports, "resolve_converted_customer", lambda _conn, *, brand_id: _scope(brand_id))
+    monkeypatch.setattr(admin_reports, "load_report_record", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(admin_reports, "load_monthly_report_metrics", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(admin_reports, "issue_report_grant", lambda **kwargs: observed.update(grant=kwargs) or "grant")
+    monkeypatch.setattr(admin_reports, "render_report_pdf", lambda **kwargs: observed.update(render=kwargs) or (b"%PDF", 0.1))
+    monkeypatch.setattr(admin_reports, "get_media_storage", lambda: _Storage())
+    monkeypatch.setattr(admin_reports, "get_db", lambda: _WriteConnection())
+    monkeypatch.setattr(admin_reports, "seed_report_period_snapshot", lambda *args: observed.update(snapshot=args))
+
+    response = test_app.test_client().post(
+        "/video_shorts/admin/reports/brand-1/2026-11/generate",
+        json={"start": "2026-10-30", "end": "2026-11-28"},
+    )
+
+    assert response.status_code == 200
+    assert observed["grant"]["start_date"] == date(2026, 10, 30)
+    assert observed["render"]["end_date"] == date(2026, 11, 28)
+    assert observed["snapshot"] == ("brand-1", date(2026, 10, 30), date(2026, 11, 28))
+
+
 def test_preview_returns_frozen_pdf_and_brand_mismatch_is_403(app, monkeypatch):
     test_app, _actor = app
     storage = _Storage()

@@ -25,6 +25,7 @@ from app.video_shorts.services.niches import final_niche_pool, load_niche_snapsh
 PACIFIC = ZoneInfo("America/Los_Angeles")
 SNAPSHOT_TABLE = "niche_month_end_snapshots"
 WINNERS_TABLE = "niche_monthly_winners"
+PERIOD_SNAPSHOT_TABLE = "niche_report_period_snapshots"
 TOPIC_MODEL = "gpt-4.1-mini"
 
 
@@ -134,6 +135,17 @@ def ensure_schema(conn: Any) -> None:
             PRIMARY KEY (niche_id, report_month, video_id)
         )"""
     )
+    conn.execute(
+        f"""CREATE TABLE IF NOT EXISTS {PERIOD_SNAPSHOT_TABLE} (
+            brand_id VARCHAR NOT NULL, period_start DATE NOT NULL, period_end DATE NOT NULL,
+            snapshot_date DATE NOT NULL, niche_id VARCHAR NOT NULL, rank INTEGER,
+            pool_size INTEGER NOT NULL DEFAULT 0, subscribers BIGINT,
+            next_milestone_rank INTEGER, next_milestone_subscribers BIGINT,
+            next_milestone_gap BIGINT, youtube_avg_score INTEGER,
+            instagram_avg_score INTEGER, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (brand_id, period_start, period_end)
+        )"""
+    )
 
 
 def _ranked_pool(conn: Any, niche_slug: str, snapshot_date: str = "") -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -160,6 +172,17 @@ def _snapshot_for_month(conn: Any, niche_id: Any, report_month: date) -> str:
         [niche_id, end],
     ).fetchone()
     return str(row[0]) if row and row[0] else ""
+
+
+def _snapshot_closest_to(conn: Any, niche_id: Any, target: date) -> str:
+    rows = conn.execute(
+        "SELECT DISTINCT snapshot_date FROM niche_channels WHERE CAST(niche_id AS VARCHAR)=?",
+        [str(niche_id)],
+    ).fetchall()
+    dates = [date.fromisoformat(str(row[0])[:10]) for row in rows if row and row[0]]
+    if not dates:
+        return ""
+    return min(dates, key=lambda value: (abs((value - target).days), value > target, value)).isoformat()
 
 
 def _score_averages(conn: Any, brand_id: str, report_month: date) -> dict[str, int | None]:
@@ -253,6 +276,82 @@ def run_month_end_snapshot_if_due(*, today: date | None = None) -> dict[str, Any
     finally:
         conn.close()
     return None if exists else seed_month_end_snapshots(month, as_of=current)
+
+
+def seed_report_period_snapshot(brand_id: str, period_start: date, period_end: date) -> dict[str, Any] | None:
+    read_conn = get_db_readonly()
+    try:
+        brand = read_conn.execute(
+            """SELECT CAST(b.niche_id AS VARCHAR),n.slug,CAST(b.owner_user_id AS VARCHAR)
+               FROM shorts_brands b JOIN niches n ON CAST(n.id AS VARCHAR)=CAST(b.niche_id AS VARCHAR)
+               WHERE CAST(b.id AS VARCHAR)=? AND b.niche_id IS NOT NULL LIMIT 1""",
+            [brand_id],
+        ).fetchone()
+        if not brand:
+            return None
+        niche_id, niche_slug, owner_user_id = str(brand[0]), str(brand[1]), str(brand[2])
+        selected_date = _snapshot_closest_to(read_conn, niche_id, period_end)
+        _niche, pool = _ranked_pool(read_conn, niche_slug, selected_date)
+        own_channel = brand_publishing_channel_id(read_conn, owner_user_id, brand_id)
+        own_index = next((i for i, row in enumerate(pool) if str(row.get("youtube_channel_id") or "") == own_channel), None)
+        rank = own_index + 1 if own_index is not None else None
+        subscribers = int(pool[own_index].get("subscriber_count") or 0) if own_index is not None else None
+        milestone_rank = rank - 10 if rank and rank > 10 else None
+        milestone_subscribers = int(pool[milestone_rank - 1].get("subscriber_count") or 0) if milestone_rank else None
+        scores = _load_best_shorts(read_conn, brand_id, period_start, period_end)
+        averages = {item["name"]: item["average"] for item in scores["platforms"]}
+    finally:
+        read_conn.close()
+    write_conn = get_db()
+    try:
+        ensure_schema(write_conn)
+        write_conn.execute(
+            f"""INSERT INTO {PERIOD_SNAPSHOT_TABLE}
+                (brand_id,period_start,period_end,snapshot_date,niche_id,rank,pool_size,subscribers,
+                 next_milestone_rank,next_milestone_subscribers,next_milestone_gap,
+                 youtube_avg_score,instagram_avg_score,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+                ON CONFLICT (brand_id,period_start,period_end) DO UPDATE SET
+                 snapshot_date=excluded.snapshot_date,niche_id=excluded.niche_id,rank=excluded.rank,
+                 pool_size=excluded.pool_size,subscribers=excluded.subscribers,
+                 next_milestone_rank=excluded.next_milestone_rank,
+                 next_milestone_subscribers=excluded.next_milestone_subscribers,
+                 next_milestone_gap=excluded.next_milestone_gap,
+                 youtube_avg_score=excluded.youtube_avg_score,
+                 instagram_avg_score=excluded.instagram_avg_score,created_at=CURRENT_TIMESTAMP""",
+            [brand_id, period_start, period_end, selected_date or period_end, niche_id, rank, len(pool),
+             subscribers, milestone_rank, milestone_subscribers,
+             max(0, (milestone_subscribers or 0) - (subscribers or 0)) if milestone_rank else None,
+             averages.get("YouTube"), averages.get("Instagram")],
+        )
+        write_conn.commit()
+    finally:
+        write_conn.close()
+    return {"brand_id": brand_id, "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(), "snapshot_date": selected_date}
+
+
+def run_report_period_snapshots_if_due(*, today: date | None = None) -> dict[str, Any] | None:
+    current = today or datetime.now(PACIFIC).date()
+    conn = get_db_readonly()
+    try:
+        columns = table_columns(conn, "autopilot_monthly_reports")
+        if not {"period_start", "period_end"}.issubset(columns):
+            return None
+        has_snapshots = bool(table_columns(conn, PERIOD_SNAPSHOT_TABLE))
+        query = """SELECT CAST(r.brand_id AS VARCHAR),r.period_start,r.period_end
+                   FROM autopilot_monthly_reports r WHERE r.period_end=?"""
+        if has_snapshots:
+            query += f""" AND NOT EXISTS (
+                SELECT 1 FROM {PERIOD_SNAPSHOT_TABLE} s
+                WHERE CAST(s.brand_id AS VARCHAR)=CAST(r.brand_id AS VARCHAR)
+                  AND s.period_start=r.period_start AND s.period_end=r.period_end
+            )"""
+        rows = conn.execute(query, [current]).fetchall()
+    finally:
+        conn.close()
+    seeded = [seed_report_period_snapshot(str(row[0]), row[1], row[2]) for row in rows]
+    return {"period_end": current.isoformat(), "brands": len([item for item in seeded if item])} if rows else None
 
 
 def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date | None = None) -> dict[str, Any]:
@@ -357,13 +456,16 @@ def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date
             "topic_classification": topic_usage}
 
 
-def _load_best_shorts(conn: Any, brand_id: str, report_month: date) -> dict[str, Any]:
+def _load_best_shorts(conn: Any, brand_id: str, period_start: date, period_end: date) -> dict[str, Any]:
     _latest, rows = _metric_rows(conn, brand_id)
-    as_of = _month_end(report_month)
+    as_of = period_end
     platforms = []
     for platform in ("youtube", "instagram"):
         scored = score_platform([row for row in rows if row["platform"] == platform], as_of, platform)
-        month_rows = [row for row in scored["rows"] if _month_start(row["published_at"]) == report_month and row.get("status") == "scored"]
+        month_rows = [
+            row for row in scored["rows"]
+            if period_start <= row["published_at"] <= period_end and row.get("status") == "scored"
+        ]
         month_rows.sort(key=lambda row: (int(row["score"]), int(row["views"])), reverse=True)
         platforms.append({
             "name": scored["platform_name"], "count": len(month_rows),
@@ -376,8 +478,9 @@ def _load_best_shorts(conn: Any, brand_id: str, report_month: date) -> dict[str,
     return {"enough": scorable >= 2, "platforms": platforms, "best": best[0] if best else None, "best_platform": best[1] if best else ""}
 
 
-def load_monthly_niche_report(conn: Any, brand_id: str, report_month: date) -> dict[str, Any] | None:
-    month = _month_start(report_month)
+def load_monthly_niche_report(
+    conn: Any, brand_id: str, period_start: date, period_end: date
+) -> dict[str, Any] | None:
     brand = conn.execute(
         """SELECT CAST(b.niche_id AS VARCHAR),n.slug,n.name,CAST(b.owner_user_id AS VARCHAR)
            FROM shorts_brands b JOIN niches n ON CAST(n.id AS VARCHAR)=CAST(b.niche_id AS VARCHAR)
@@ -387,58 +490,74 @@ def load_monthly_niche_report(conn: Any, brand_id: str, report_month: date) -> d
     if not brand:
         return None
     niche_id, niche_slug, niche_name, owner_user_id = str(brand[0]), str(brand[1]), str(brand[2]), str(brand[3])
-    selected_date = _snapshot_for_month(conn, niche_id, month)
-    niche, pool = _ranked_pool(conn, niche_slug, selected_date)
+    selected_date = _snapshot_closest_to(conn, niche_id, period_end)
+    _niche, pool = _ranked_pool(conn, niche_slug, selected_date)
     own_channel = brand_publishing_channel_id(conn, owner_user_id, brand_id)
+    period_days = (period_end - period_start).days + 1
+    previous_end = period_start - timedelta(days=1)
+    previous_start = previous_end - timedelta(days=period_days - 1)
     own_index = next((i for i, row in enumerate(pool) if str(row.get("youtube_channel_id") or "") == own_channel), None)
     place = None
     if own_index is not None:
         own_rank = own_index + 1
         ranks = sorted({1, max(1, own_rank - 10), own_rank - 1, own_rank, own_rank + 1})
-        rows = []
+        named_rows = []
         for rank in ranks:
-            if not 1 <= rank <= len(pool) or len(rows) >= 4:
+            if not 1 <= rank <= len(pool) or len(named_rows) >= 4:
                 continue
             row = pool[rank - 1]
             gap = max(0, int(row.get("subscriber_count") or 0) - int(pool[own_index].get("subscriber_count") or 0))
-            rows.append({"rank": rank, "name": str(row.get("title") or "Untitled channel"),
+            named_rows.append({"rank": rank, "name": str(row.get("title") or "Untitled channel"),
                          "subscribers": _compact(row.get("subscriber_count")), "is_you": rank == own_rank,
                          "is_milestone": rank == max(1, own_rank - 10) and rank != own_rank,
                          "gap": f"+{gap:,} subscribers"})
-        previous = None
-        if table_columns(conn, SNAPSHOT_TABLE):
-            previous = conn.execute(
-                f"SELECT rank FROM {SNAPSHOT_TABLE} WHERE CAST(brand_id AS VARCHAR)=? AND report_month=?",
-                [brand_id, _previous_month(month)],
-            ).fetchone()
-        change = None if not previous or previous[0] is None else int(previous[0]) - own_rank
+        rows = []
+        for index, row in enumerate(named_rows):
+            if index and row["rank"] - named_rows[index - 1]["rank"] > 1:
+                rows.append({"is_divider": True, "hidden_channels": row["rank"] - named_rows[index - 1]["rank"] - 1})
+            rows.append(row)
+        previous_date = _snapshot_closest_to(conn, niche_id, previous_end)
+        prior_rank = None
+        if previous_date:
+            _previous_niche, previous_pool = _ranked_pool(conn, niche_slug, previous_date)
+            previous_index = next(
+                (i for i, row in enumerate(previous_pool) if str(row.get("youtube_channel_id") or "") == own_channel),
+                None,
+            )
+            prior_rank = previous_index + 1 if previous_index is not None else None
+        change = None if prior_rank is None else prior_rank - own_rank
         change_label = "" if change is None else ("no change" if change == 0 else (f"▲{change}" if change > 0 else f"▼{abs(change)}"))
         place = {"rank": own_rank, "total": len(pool), "rows": rows, "snapshot_date": selected_date,
-                 "as_of_label": f"as of {date.fromisoformat(selected_date):%b %-d, %Y}" if selected_date and selected_date > _month_end(month).isoformat() else "",
+                 "as_of_label": f"as of {date.fromisoformat(selected_date):%b %-d, %Y}" if selected_date else "",
                  "change": change, "change_label": change_label}
     winners = []
     if table_columns(conn, WINNERS_TABLE):
         winners = _dict_rows(conn.execute(
-            f"""SELECT video_id,title,channel_name,views,ratio FROM {WINNERS_TABLE}
-                WHERE CAST(niche_id AS VARCHAR)=? AND report_month=? AND in_category=TRUE
-                  AND possibly_promoted=FALSE ORDER BY ratio DESC,views DESC LIMIT 3""",
-            [niche_id, month],
+            f"""SELECT video_id,title,channel_name,views,ratio FROM (
+                    SELECT video_id,title,channel_name,views,ratio,youtube_channel_id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY youtube_channel_id ORDER BY ratio DESC,views DESC
+                           ) AS channel_rank
+                    FROM {WINNERS_TABLE}
+                    WHERE CAST(niche_id AS VARCHAR)=? AND CAST(published_at AS DATE) BETWEEN ? AND ?
+                      AND in_category=TRUE AND possibly_promoted=FALSE
+                ) ranked
+                WHERE channel_rank=1 ORDER BY ratio DESC,views DESC LIMIT 3""",
+            [niche_id, period_start, period_end],
         ))
     for row in winners:
         row.update({"title": _display_title(row["title"]), "views_display": _compact(row["views"]),
                     "ratio_display": f"{float(row['ratio']):.1f}× usual",
                     "thumbnail_url": f"https://i.ytimg.com/vi/{row['video_id']}/hqdefault.jpg"})
-    best = _load_best_shorts(conn, brand_id, month)
-    prior_avgs = {}
-    if table_columns(conn, SNAPSHOT_TABLE):
-        prior = conn.execute(
-            f"SELECT youtube_avg_score,instagram_avg_score FROM {SNAPSHOT_TABLE} WHERE CAST(brand_id AS VARCHAR)=? AND report_month=?",
-            [brand_id, _previous_month(month)],
-        ).fetchone()
-        if prior:
-            prior_avgs = {"YouTube": prior[0], "Instagram": prior[1]}
+    best = _load_best_shorts(conn, brand_id, period_start, period_end)
+    prior_best = _load_best_shorts(conn, brand_id, previous_start, previous_end)
+    prior_avgs = {item["name"]: item["average"] for item in prior_best["platforms"]}
     for platform in best["platforms"]:
         prior = prior_avgs.get(platform["name"])
         platform["change"] = platform["average"] - int(prior) if platform["average"] is not None and prior is not None else None
-    return {"niche_name": niche_name, "place": place, "winners": winners, "best": best,
-            "month_name": month.strftime("%B"), "snapshot_date": selected_date}
+    return {
+        "niche_name": niche_name, "place": place, "winners": winners, "best": best,
+        "period_start": period_start, "period_end": period_end,
+        "period_label": f"{period_start:%b %-d} – {period_end:%b %-d, %Y}",
+        "snapshot_date": selected_date,
+    }

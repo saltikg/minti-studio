@@ -1484,7 +1484,7 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
                 4 if report.get("facebook_unavailable_message") else 6
             ),
             "report_generated_at": datetime.now(ZoneInfo(DEFAULT_TIME_ZONE)),
-            "niche_report": load_monthly_niche_report(conn, brand_id, start_date.replace(day=1)),
+            "niche_report": load_monthly_niche_report(conn, brand_id, start_date, end_date),
         }
     )
     return report

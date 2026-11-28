@@ -27,3 +27,15 @@ def test_scheduler_only_runs_after_five_on_first(monkeypatch):
 
 def test_title_display_strips_hashtags():
     assert monthly._display_title("HRT safety explained #menopause #doctor") == "HRT safety explained"
+
+
+def test_snapshot_closest_to_report_end_prefers_earlier_on_tie():
+    class Result:
+        def fetchall(self):
+            return [(date(2026, 11, 26),), (date(2026, 11, 30),), (date(2026, 11, 20),)]
+
+    class Connection:
+        def execute(self, *_args, **_kwargs):
+            return Result()
+
+    assert monthly._snapshot_closest_to(Connection(), "niche-1", date(2026, 11, 28)) == "2026-11-26"
