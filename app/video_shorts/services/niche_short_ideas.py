@@ -23,6 +23,11 @@ WHISPER_USD_PER_MINUTE = 0.006
 CHAT_INPUT_PER_MILLION = 2.0
 CHAT_OUTPUT_PER_MILLION = 8.0
 FORMAT_TAGS = {"Story", "Q&A", "Tip", "Motivation"}
+NUMBER_WORDS = {
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "hundred", "thousand", "iki", "üç", "dört", "beş", "altı",
+    "yedi", "sekiz", "dokuz", "on", "yüz", "bin",
+}
 
 
 class NicheShortIdeasError(RuntimeError):
@@ -88,6 +93,16 @@ def _has_verbatim_phrase(value: Any, transcript: str, length: int = 7) -> bool:
     )
 
 
+def _unsupported_number_tokens(values: list[Any], transcript: str) -> list[str]:
+    candidate = " ".join(str(value or "") for value in values).casefold()
+    source = str(transcript or "").casefold()
+    candidate_digits = set(re.findall(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)", candidate))
+    source_digits = set(re.findall(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)", source))
+    candidate_words = set(_words(candidate)) & NUMBER_WORDS
+    source_words = set(_words(source)) & NUMBER_WORDS
+    return sorted((candidate_digits - source_digits) | (candidate_words - source_words))
+
+
 def _normalize_length_range(value: Any) -> str:
     text = " ".join(str(value or "").split())
     numbers = [int(item) for item in re.findall(r"\d+", text)]
@@ -145,14 +160,27 @@ def _clip_beats_are_source_segments(beats: list[str]) -> bool:
     return all(any(marker in beat.casefold() for marker in markers) for beat in beats)
 
 
-def _mark_clip_source_segments(beats: Any, language: str) -> list[str]:
+def _mark_clip_source_segments(
+    beats: Any, language: str, *, required_prompt_prefix: bool = False
+) -> list[str]:
     if not isinstance(beats, list):
         return []
-    prefix = "Sohbet kesiti:" if language.casefold().startswith("tr") else "Source segment:"
+    turkish = language.casefold().startswith("tr")
+    prefix = (
+        "Bir kesit bul:" if turkish else "Find a segment where"
+    ) if required_prompt_prefix else (
+        "Sohbet kesiti:" if turkish else "Source segment:"
+    )
+    known_prefixes = ("sohbet kesiti:", "source segment:", "bir kesit bul:", "find a segment where")
     marked = []
     for beat in beats:
         text = " ".join(str(beat or "").split())
-        if text and not text.casefold().startswith(("sohbet kesiti:", "source segment:")):
+        folded = text.casefold()
+        for known in known_prefixes:
+            if folded.startswith(known):
+                text = text[len(known):].lstrip(" :–—-")
+                break
+        if text:
             text = f"{prefix} {text}"
         marked.append(_truncate_words(text, 12))
     return marked
@@ -208,7 +236,16 @@ def _brand_profiles(niche_id: Any) -> list[dict[str, Any]]:
                     break
             identity_text = f"{brand_name or ''} {channel_name}".casefold()
             is_hocaefendi_clips = "hocaefendi" in identity_text
-            is_clip_channel = is_hocaefendi_clips or any(
+            channel_type = ""
+            if publishing_channel_id and "channel_type" in table_columns(conn, "niche_channels"):
+                type_row = conn.execute(
+                    """SELECT channel_type FROM niche_channels
+                       WHERE niche_id=? AND youtube_channel_id=?
+                       ORDER BY snapshot_date DESC LIMIT 1""",
+                    [niche_id, publishing_channel_id],
+                ).fetchone()
+                channel_type = str((type_row[0] if type_row else "") or "").strip()
+            is_clip_channel = channel_type == "clip_compilation" or is_hocaefendi_clips or any(
                 marker in f"{identity_text} {description.casefold()}"
                 for marker in ("clip channel", "clips channel", "sohbet kesit", "video kesit")
             )
@@ -218,6 +255,7 @@ def _brand_profiles(niche_id: Any) -> list[dict[str, Any]]:
                 "channel_name": channel_name,
                 "channel_description": description,
                 "recent_short_titles": deduped,
+                "channel_type": channel_type or ("clip_compilation" if is_clip_channel else ""),
                 "is_clip_channel": is_clip_channel,
                 "content_identity": (
                     "M. Fethullah Gülen sohbet clips"
@@ -351,15 +389,20 @@ def _generate_idea(
         "the wording and presentation voice. Do not replace the premise with an analogous story, generic "
         "habit, or adjacent topic. For example, a specific dua/zikir and its benefit must remain a dua/zikir "
         "with that benefit and hook→practice→call structure. The version must fit the supplied niche definition. "
-        "When brand.is_clip_channel is true, EVERY beat must describe a concrete source segment to locate "
-        "in that speaker's existing recordings (for example, 'a sohbet segment where …'), not a script, "
-        "and each beat must begin with 'Sohbet kesiti:' for Turkish or 'Source segment:' otherwise. "
-        "new teaching, or invented claim. Respect brand.content_identity exactly. Otherwise, beats are three "
+        "Every factual detail in your_version must be grounded in the SOURCE TRANSCRIPT, not merely the title. "
+        "Never invent or infer numbers, counts, frequency, dosage, timing, hadith/verse references, medical "
+        "claims, benefits, risks, or practices. Include such a detail only when the transcript states it; if "
+        "unsure, stay general. When brand.channel_type is clip_compilation, EVERY beat must describe what the "
+        "speaker should be saying in a concrete source segment to locate, not a script, new teaching, or invented "
+        "claim. Each Turkish beat must begin exactly 'Bir kesit bul:'; otherwise it must begin exactly "
+        "'Find a segment where'. Respect brand.content_identity exactly. Otherwise, beats are three "
         "concrete content points, never plot "
         "devices. Match the brand's subject and voice using its channel profile and recent titles. "
         "Return JSON only with why_it_worked (English, 1–2 sentences, <=20 words, "
         "about hook/structure/format), format (Story, Q&A, Tip, or Motivation), topic_check containing "
-        "same_topic and fits_niche booleans plus reason, and your_version containing title, first_line, exactly "
+        "same_topic, fits_niche, and no_invented_facts booleans, unsupported_details as an array, plus reason. "
+        "Set no_invented_facts true only after checking every detail against the transcript. Also return "
+        "your_version containing title, first_line, exactly "
         "three beats, and ideal_length as a lower–upper seconds range. The title is <=8 words and every beat "
         "is <=12 words. title/first_line/beats use the niche "
         "language. Never copy seven consecutive transcript words."
@@ -386,6 +429,7 @@ def _generate_idea(
             payload["correction"] = (
                 "The previous draft failed validation. Regenerate once, keeping the source's exact subject, "
                 "message, and structure, and follow every language, length, format, and originality rule. "
+                "Remove every detail not explicitly supported by the transcript; when unsure, stay general. "
                 "why_it_worked must be English. " + last_reason
             )
         response = client.chat.completions.create(
@@ -402,18 +446,22 @@ def _generate_idea(
         parsed = _json_response(response)
         version = parsed.get("your_version") if isinstance(parsed.get("your_version"), dict) else None
         if version is not None and brand.get("is_clip_channel"):
-            version["beats"] = _mark_clip_source_segments(version.get("beats"), language)
+            version["beats"] = _mark_clip_source_segments(
+                version.get("beats"), language, required_prompt_prefix=True
+            )
         if version is not None and len(re.findall(r"\d+", str(version.get("ideal_length") or ""))) < 2:
             duration = max(20, min(170, int(source.get("duration_s") or 45)))
             version["ideal_length"] = f"{max(10, duration - 10)}–{min(180, duration + 10)} seconds"
         topic_check = parsed.get("topic_check") if isinstance(parsed.get("topic_check"), dict) else {}
         same_topic = topic_check.get("same_topic") is True
         fits_niche = topic_check.get("fits_niche") is True
+        no_invented_facts = topic_check.get("no_invented_facts") is not False
+        unsupported_details = topic_check.get("unsupported_details") or []
         last_reason = " ".join(str(topic_check.get("reason") or "").split())
-        if not same_topic or not fits_niche:
+        if not same_topic or not fits_niche or not no_invented_facts or unsupported_details:
             if attempt == 0:
                 continue
-            raise NicheShortIdeasError("brand idea failed topic/niche validation after regeneration")
+            raise NicheShortIdeasError("brand idea failed topic/niche/grounding validation after regeneration")
         try:
             generated = _validate_generated_idea(
                 parsed, transcript["transcript"], niche_language=language
@@ -423,6 +471,15 @@ def _generate_idea(
                 last_reason = str(exc)
                 continue
             raise
+        unsupported_numbers = _unsupported_number_tokens(
+            [generated["idea_title"], generated["first_line"], *generated["beats"]],
+            transcript["transcript"],
+        )
+        if unsupported_numbers:
+            last_reason = "Unsupported number or count: " + ", ".join(unsupported_numbers)
+            if attempt == 0:
+                continue
+            raise NicheShortIdeasError(last_reason)
         if brand.get("is_clip_channel") and not _clip_beats_are_source_segments(generated["beats"]):
             last_reason = "Every beat for this clip channel must identify a concrete source recording segment."
             if attempt == 0:
