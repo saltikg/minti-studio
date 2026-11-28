@@ -37985,8 +37985,11 @@ def regenerate_clip_video(video_pk: int, plan_index: int):
                 return jsonify(success=False, message="Publishing soon — editing is locked."), 409
     if any(_publish_time_within_lock_window(value) for value in pending_times):
         return jsonify(success=False, message="Publishing soon — editing is locked."), 409
-    if not stored_hash:
-        return jsonify(success=False, message="This Short needs one fresh render before it can be regenerated."), 409
+    # Legacy clips (and clips whose generated row was removed while their media
+    # remained available) have no trustworthy render hash.  They must not reuse
+    # a completed render, but that is a reason to force a full current-plan
+    # render—not a user-facing dead end.
+    fresh_render_required = not stored_hash
     current_hash_aliases = _compute_render_settings_hash_aliases_for_plan_entry(
         video_pk=video_pk,
         video=video,
@@ -38062,7 +38065,7 @@ def regenerate_clip_video(video_pk: int, plan_index: int):
         user_id=str(target_owner_user_id),
         payload=payload,
         input_hash=input_hash,
-        reuse_completed=not force_regenerate,
+        reuse_completed=not (force_regenerate or fresh_render_required),
     )
     kind = enqueue_result.get("kind")
     job = enqueue_result.get("job") or {}
@@ -38107,11 +38110,12 @@ def regenerate_clip_video(video_pk: int, plan_index: int):
     )
     return jsonify(
         success=True,
-        message="Regenerate job queued.",
+        message="Fresh render job queued." if fresh_render_required else "Regenerate job queued.",
         job_id=job.get("id"),
         status=job.get("status") or ("done" if kind == "cached" else "queued"),
         queue_position=job.get("queue_position"),
         cached=kind == "cached",
+        fresh_render=fresh_render_required,
     ), 202
 
 

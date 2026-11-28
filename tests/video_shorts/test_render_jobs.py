@@ -1431,10 +1431,20 @@ def test_regenerate_route_and_ui_wire_force_and_cached_semantics():
     enqueue_source = template[enqueue_start:enqueue_end]
 
     assert "stored_hash in current_hash_aliases and not force_regenerate" in route_source
-    assert "reuse_completed=not force_regenerate" in route_source
+    assert "reuse_completed=not (force_regenerate or fresh_render_required)" in route_source
     assert 'cached=kind == "cached"' in route_source
     assert "if (payload.cached)" in enqueue_source
     assert enqueue_source.index("if (payload.cached)") < enqueue_source.index("pollClipJobUntilDone")
+
+
+def test_regenerate_without_a_trusted_hash_forces_a_fresh_render_instead_of_blocking():
+    route_source = inspect.getsource(generation.regenerate_clip_video)
+
+    assert "fresh_render_required = not stored_hash" in route_source
+    assert "reuse_completed=not (force_regenerate or fresh_render_required)" in route_source
+    assert 'message="Fresh render job queued." if fresh_render_required' in route_source
+    assert "fresh_render=fresh_render_required" in route_source
+    assert "This Short needs one fresh render before it can be regenerated." not in route_source
 
 
 def test_regenerate_loads_custom_caption_render_fields():
