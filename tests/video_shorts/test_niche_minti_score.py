@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from app.video_shorts.services.niche_minti_score import score_platform
+from app.video_shorts.services.niche_minti_score import _classified_theme, score_platform
 
 
 def _row(as_of, age, views, engagement, *, video_id, trend=False):
@@ -57,3 +57,11 @@ def test_score_platform_reports_not_enough_with_fewer_than_five_mature_shorts():
     assert result["scored_count"] == 0
     assert result["measuring_count"] == 1
     assert next(row for row in result["rows"] if row["video_id"] == "young")["status"] == "measuring"
+
+
+def test_compact_trend_response_resolves_only_valid_theme_indexes():
+    themes = ["dua", "ölüm ve ahiret"]
+
+    assert _classified_theme({"theme_index": 1}, themes) == "ölüm ve ahiret"
+    assert _classified_theme({"theme_index": -1}, themes) == ""
+    assert _classified_theme({"theme_index": 9}, themes) == ""

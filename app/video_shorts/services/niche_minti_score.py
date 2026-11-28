@@ -247,6 +247,14 @@ def _usage_cost(response: Any) -> tuple[int, int, float]:
     return input_tokens, output_tokens, (input_tokens * 0.40 + output_tokens * 1.60) / 1_000_000
 
 
+def _classified_theme(item: dict[str, Any], themes: list[str]) -> str:
+    try:
+        index = int(item.get("theme_index", -1))
+    except (TypeError, ValueError):
+        return ""
+    return themes[index] if 0 <= index < len(themes) else ""
+
+
 def refresh_niche_trend_matches(*, client: Any = None, force: bool = False) -> dict[str, Any]:
     selected_client = client or _openai_client
     if selected_client is None:
@@ -284,32 +292,43 @@ def refresh_niche_trend_matches(*, client: Any = None, force: bool = False) -> d
         conn.close()
     if not payload_items:
         return {"items": 0, "skipped": "no recent videos or cohort themes"}
+    niche_themes = {}
+    compact_items = []
+    for index, item in enumerate(payload_items):
+        niche_themes[item["niche_id"]] = item["themes"]
+        compact_items.append({"i": index, "niche": item["niche_id"], "title": item["title"]})
     response = selected_client.chat.completions.create(
         model=MATCH_MODEL,
         temperature=0,
-        max_tokens=max(300, len(payload_items) * 24),
+        max_tokens=max(300, len(payload_items) * 20),
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": (
-                "For every item, decide whether the Short title clearly matches one of its supplied current "
-                "niche themes. Be conservative. Return JSON only as {\"items\":[{\"item_id\":\"...\","
-                "\"matched\":true|false,\"theme\":\"exact supplied theme or empty\"}]} with every item once."
+                "For every indexed Short title, decide whether it clearly matches one current theme for its "
+                "niche. Be conservative. Return compact JSON only as "
+                "{\"items\":[{\"i\":0,\"theme_index\":2}]}. Use -1 when there is no clear match. "
+                "Return every item index exactly once; theme_index is the zero-based index in that niche's list."
             )},
-            {"role": "user", "content": json.dumps({"items": payload_items}, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(
+                {"themes_by_niche": niche_themes, "items": compact_items}, ensure_ascii=False
+            )},
         ],
     )
     content = response.choices[0].message.content if response.choices else ""
     parsed = json.loads(str(content or "{}"))
-    classified = {
-        str(item.get("item_id") or ""): item
-        for item in (parsed.get("items") or []) if isinstance(item, dict)
-    }
+    classified = {}
+    for item in (parsed.get("items") or []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            classified[int(item.get("i"))] = item
+        except (TypeError, ValueError):
+            continue
     conn = get_db()
     try:
-        for source in payload_items:
-            item = classified.get(source["item_id"]) or {}
-            theme = str(item.get("theme") or "").strip()
-            matched = item.get("matched") is True and theme in source["themes"]
+        for index, source in enumerate(payload_items):
+            theme = _classified_theme(classified.get(index) or {}, source["themes"])
+            matched = bool(theme)
             conn.execute(
                 f"""INSERT INTO {MATCH_TABLE}
                     (brand_id,niche_id,cohort_start,platform,video_id,matched,theme_label,computed_at)
