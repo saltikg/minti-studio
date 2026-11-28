@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import calendar
+import json
 import re
 from datetime import date, datetime, time, timedelta, timezone
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.video_shorts.config import _openai_client
 from app.video_shorts.services.brand_niches import brand_publishing_channel_id
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
+from app.video_shorts.services.niche_definitions import definition_prompt, load_niche_definition
 from app.video_shorts.services.niche_minti_score import _metric_rows, score_platform
 from app.video_shorts.services.niche_outliers import (
     _is_excluded_short,
@@ -22,6 +25,7 @@ from app.video_shorts.services.niches import final_niche_pool, load_niche_snapsh
 PACIFIC = ZoneInfo("America/Los_Angeles")
 SNAPSHOT_TABLE = "niche_month_end_snapshots"
 WINNERS_TABLE = "niche_monthly_winners"
+TOPIC_MODEL = "gpt-4.1-mini"
 
 
 def _month_start(value: date) -> date:
@@ -56,6 +60,52 @@ def _display_title(value: Any) -> str:
     original = " ".join(str(value or "").split())
     cleaned = re.sub(r"#[\w-]+", " ", original, flags=re.UNICODE)
     return " ".join(cleaned.split()).rstrip(" .,:;!?-–—|/") or original
+
+
+def _classify_candidates(niche_id: Any, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    if not candidates:
+        return {"input_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0.0}
+    if _openai_client is None:
+        raise RuntimeError("OpenAI client is required to classify monthly niche winners")
+    conn = get_db_readonly()
+    try:
+        definition = load_niche_definition(conn, niche_id=niche_id)
+    finally:
+        conn.close()
+    if not definition:
+        raise RuntimeError("Stored niche definition is required for monthly winners")
+    response = _openai_client.chat.completions.create(
+        model=TOPIC_MODEL,
+        temperature=0,
+        max_tokens=max(120, len(candidates) * 16),
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": (
+                "Classify every Short title against the supplied niche definition. Core and adjacent topics "
+                "count; unrelated lifestyle or entertainment does not. Return JSON only as "
+                "{\"items\":[{\"video_id\":\"id\",\"in_category\":true}]}. Return every video_id once."
+            )},
+            {"role": "user", "content": json.dumps({
+                "definition": definition_prompt(definition),
+                "shorts": [{"video_id": row["video_id"], "title": row["title"]} for row in candidates],
+            }, ensure_ascii=False)},
+        ],
+    )
+    raw = response.choices[0].message.content if response.choices else "{}"
+    parsed = json.loads(raw or "{}")
+    decisions = {
+        str(item.get("video_id") or ""): item.get("in_category") is True
+        for item in (parsed.get("items") or []) if isinstance(item, dict)
+    }
+    if set(decisions) != {str(row["video_id"]) for row in candidates}:
+        raise RuntimeError("Monthly winner topic classifier returned an incomplete result")
+    for row in candidates:
+        row["in_category"] = decisions[row["video_id"]]
+    usage = getattr(response, "usage", None)
+    input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+    output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens,
+            "estimated_cost_usd": (input_tokens * .40 + output_tokens * 1.60) / 1_000_000}
 
 
 def ensure_schema(conn: Any) -> None:
@@ -275,8 +325,11 @@ def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date
                 "views": views, "baseline": usual, "ratio": ratio,
             })
     candidates.sort(key=lambda row: (-row["ratio"], -row["views"], row["video_id"]))
+    topic_usage = _classify_candidates(niche["id"], candidates)
     winners, seen = [], set()
     for row in candidates:
+        if not row.get("in_category"):
+            continue
         if row["channel_id"] in seen:
             continue
         seen.add(row["channel_id"])
@@ -297,7 +350,8 @@ def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date
         conn.commit()
     finally:
         conn.close()
-    return {**refresh, "winners": len(winners), "report_month": month.isoformat()}
+    return {**refresh, "winners": len(winners), "report_month": month.isoformat(),
+            "topic_classification": topic_usage}
 
 
 def _load_best_shorts(conn: Any, brand_id: str, report_month: date) -> dict[str, Any]:
@@ -355,9 +409,10 @@ def load_monthly_niche_report(conn: Any, brand_id: str, report_month: date) -> d
                 [brand_id, _previous_month(month)],
             ).fetchone()
         change = None if not previous or previous[0] is None else int(previous[0]) - own_rank
+        change_label = "" if change is None else ("no change" if change == 0 else (f"▲{change}" if change > 0 else f"▼{abs(change)}"))
         place = {"rank": own_rank, "total": len(pool), "rows": rows, "snapshot_date": selected_date,
                  "as_of_label": f"as of {date.fromisoformat(selected_date):%b %-d, %Y}" if selected_date and selected_date > _month_end(month).isoformat() else "",
-                 "change": change, "change_label": "no change" if change == 0 else (f"▲{change}" if change and change > 0 else f"▼{abs(change or 0)}")}
+                 "change": change, "change_label": change_label}
     winners = []
     if table_columns(conn, WINNERS_TABLE):
         winners = _dict_rows(conn.execute(
