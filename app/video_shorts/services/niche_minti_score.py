@@ -253,7 +253,11 @@ def _current_themes(conn: Any, niche_id: Any) -> tuple[str, list[str]]:
     _as_of, outliers = load_latest_niche_outliers(
         conn, niche_id, cohort_start=cohort_start, signal_type="weekly"
     )
-    niche, pool_rows = load_niche_snapshot(conn, niche_id)
+    niche_row = conn.execute("SELECT slug FROM niches WHERE id=? LIMIT 1", [niche_id]).fetchone()
+    niche_slug = str(niche_row[0] or "") if niche_row else ""
+    niche, pool_rows = load_niche_snapshot(conn, niche_slug)
+    if not niche:
+        return cohort_start, []
     pool_ids = {
         str(row.get("youtube_channel_id") or "")
         for row in final_niche_pool(pool_rows, clinicians_only=False, niche=niche)
