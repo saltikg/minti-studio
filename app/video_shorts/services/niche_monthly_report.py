@@ -77,7 +77,7 @@ def _classify_candidates(niche_id: Any, candidates: list[dict[str, Any]]) -> dic
     response = _openai_client.chat.completions.create(
         model=TOPIC_MODEL,
         temperature=0,
-        max_tokens=max(120, len(candidates) * 16),
+        max_tokens=max(500, len(candidates) * 50),
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": (
@@ -325,14 +325,17 @@ def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date
                 "views": views, "baseline": usual, "ratio": ratio,
             })
     candidates.sort(key=lambda row: (-row["ratio"], -row["views"], row["video_id"]))
-    topic_usage = _classify_candidates(niche["id"], candidates)
-    winners, seen = [], set()
+    channel_candidates, seen = [], set()
     for row in candidates:
-        if not row.get("in_category"):
-            continue
         if row["channel_id"] in seen:
             continue
         seen.add(row["channel_id"])
+        channel_candidates.append(row)
+    topic_usage = _classify_candidates(niche["id"], channel_candidates)
+    winners = []
+    for row in channel_candidates:
+        if not row.get("in_category"):
+            continue
         winners.append(row)
     conn = get_db()
     try:
