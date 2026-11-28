@@ -78,8 +78,13 @@ def _words(value: Any) -> list[str]:
 
 
 def _truncate_words(value: Any, limit: int) -> str:
-    words = str(value or "").split()
-    return " ".join(words[:limit])
+    kept = []
+    for piece in str(value or "").split():
+        candidate = " ".join([*kept, piece])
+        if len(_words(candidate)) > limit:
+            break
+        kept.append(piece)
+    return " ".join(kept)
 
 
 def _has_verbatim_phrase(value: Any, transcript: str, length: int = 7) -> bool:
@@ -456,6 +461,8 @@ def _generate_idea(
             version["beats"] = _mark_clip_source_segments(
                 version.get("beats"), language, required_prompt_prefix=True
             )
+        elif version is not None and isinstance(version.get("beats"), list):
+            version["beats"] = [_truncate_words(beat, 12) for beat in version["beats"]]
         if version is not None and len(re.findall(r"\d+", str(version.get("ideal_length") or ""))) < 2:
             duration = max(20, min(170, int(source.get("duration_s") or 45)))
             version["ideal_length"] = f"{max(10, duration - 10)}–{min(180, duration + 10)} seconds"
