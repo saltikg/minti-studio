@@ -15,6 +15,7 @@ from app.video_shorts.services.niche_outliers import (
     _whole_percentile,
 )
 from app.video_shorts.services.niche_short_ideas import load_niche_short_ideas
+from app.video_shorts.services.niche_minti_score import load_brand_minti_scores
 from app.video_shorts.services.niche_weekly_ideas import (
     archive_match_customer_enabled,
     load_brand_weekly_ideas,
@@ -262,6 +263,7 @@ def load_customer_niche_page(
         views_floor=int(niche.get("shorts_views_floor") or 10_000),
     )
     ideas_as_of, short_ideas = load_niche_short_ideas(conn, niche["id"], brand_id)
+    minti_scores = load_brand_minti_scores(conn, brand_id, niche["id"])
     archive_ideas_enabled = archive_match_customer_enabled()
     _archive_as_of, archive_weekly_ideas = (
         load_brand_weekly_ideas(conn, niche["id"], brand_id)
@@ -295,6 +297,7 @@ def load_customer_niche_page(
         "pattern": pattern,
         "ideas_as_of": ideas_as_of,
         "short_ideas": short_ideas[:2],
+        "minti_scores": minti_scores,
         "archive_match_ideas_enabled": archive_ideas_enabled,
         "weekly_ideas": archive_weekly_ideas[:3],
     }

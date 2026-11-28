@@ -654,6 +654,16 @@ def capture_daily_snapshot(
     finally:
         metrics_conn.close()
 
+    try:
+        from app.video_shorts.services.niche_minti_score import refresh_niche_trend_matches
+
+        trend_result = refresh_niche_trend_matches()
+        if not quiet:
+            print(f"Minti Score niche trend matches: {trend_result}", flush=True)
+    except Exception as exc:
+        # Metrics snapshots remain useful even if the optional title classifier is unavailable.
+        print(f"Minti Score niche trend matching failed: {exc}", flush=True)
+
     return inserted
 
 
