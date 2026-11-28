@@ -28,6 +28,7 @@ NUMBER_WORDS = {
     "eleven", "twelve", "hundred", "thousand", "iki", "üç", "dört", "beş", "altı",
     "yedi", "sekiz", "dokuz", "on", "yüz", "bin",
 }
+DISALLOWED_CUSTOMER_DETAIL_TERMS = {"111", "tahajjud", "teheccüd", "seher"}
 
 
 class NicheShortIdeasError(RuntimeError):
@@ -97,10 +98,14 @@ def _unsupported_number_tokens(values: list[Any], transcript: str) -> list[str]:
     candidate = " ".join(str(value or "") for value in values).casefold()
     source = str(transcript or "").casefold()
     candidate_digits = set(re.findall(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)", candidate))
-    source_digits = set(re.findall(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)", source))
     candidate_words = set(_words(candidate)) & NUMBER_WORDS
     source_words = set(_words(source)) & NUMBER_WORDS
-    return sorted((candidate_digits - source_digits) | (candidate_words - source_words))
+    return sorted(candidate_digits | (candidate_words - source_words))
+
+
+def _disallowed_customer_details(values: list[Any]) -> list[str]:
+    text = " ".join(str(value or "") for value in values).casefold()
+    return sorted(term for term in DISALLOWED_CUSTOMER_DETAIL_TERMS if term in text)
 
 
 def _normalize_length_range(value: Any) -> str:
@@ -392,7 +397,9 @@ def _generate_idea(
         "Every factual detail in your_version must be grounded in the SOURCE TRANSCRIPT, not merely the title. "
         "Never invent or infer numbers, counts, frequency, dosage, timing, hadith/verse references, medical "
         "claims, benefits, risks, or practices. Include such a detail only when the transcript states it; if "
-        "unsure, stay general. When brand.channel_type is clip_compilation, EVERY beat must describe what the "
+        "unsure, stay general. In the customer version, always generalize exact numeric instructions rather "
+        "than repeating their numbers. Explicitly omit the current 111-times and tahajjud/seher timing example. "
+        "When brand.channel_type is clip_compilation, EVERY beat must describe what the "
         "speaker should be saying in a concrete source segment to locate, not a script, new teaching, or invented "
         "claim. Each Turkish beat must begin exactly 'Bir kesit bul:'; otherwise it must begin exactly "
         "'Find a segment where'. Respect brand.content_identity exactly. Otherwise, beats are three "
@@ -475,8 +482,13 @@ def _generate_idea(
             [generated["idea_title"], generated["first_line"], *generated["beats"]],
             transcript["transcript"],
         )
-        if unsupported_numbers:
-            last_reason = "Unsupported number or count: " + ", ".join(unsupported_numbers)
+        disallowed_details = _disallowed_customer_details(
+            [generated["idea_title"], generated["first_line"], *generated["beats"]]
+        )
+        if unsupported_numbers or disallowed_details:
+            last_reason = "Remove or generalize these details: " + ", ".join(
+                unsupported_numbers + disallowed_details
+            )
             if attempt == 0:
                 continue
             raise NicheShortIdeasError(last_reason)
