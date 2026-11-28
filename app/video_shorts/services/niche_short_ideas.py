@@ -145,6 +145,19 @@ def _clip_beats_are_source_segments(beats: list[str]) -> bool:
     return all(any(marker in beat.casefold() for marker in markers) for beat in beats)
 
 
+def _mark_clip_source_segments(beats: Any, language: str) -> list[str]:
+    if not isinstance(beats, list):
+        return []
+    prefix = "Sohbet kesiti:" if language.casefold().startswith("tr") else "Source segment:"
+    marked = []
+    for beat in beats:
+        text = " ".join(str(beat or "").split())
+        if text and not text.casefold().startswith(("sohbet kesiti:", "source segment:")):
+            text = f"{prefix} {text}"
+        marked.append(_truncate_words(text, 12))
+    return marked
+
+
 def _brand_profiles(niche_id: Any) -> list[dict[str, Any]]:
     conn = get_db_readonly()
     try:
@@ -340,6 +353,7 @@ def _generate_idea(
         "with that benefit and hook→practice→call structure. The version must fit the supplied niche definition. "
         "When brand.is_clip_channel is true, EVERY beat must describe a concrete source segment to locate "
         "in that speaker's existing recordings (for example, 'a sohbet segment where …'), not a script, "
+        "and each beat must begin with 'Sohbet kesiti:' for Turkish or 'Source segment:' otherwise. "
         "new teaching, or invented claim. Respect brand.content_identity exactly. Otherwise, beats are three "
         "concrete content points, never plot "
         "devices. Match the brand's subject and voice using its channel profile and recent titles. "
@@ -387,6 +401,8 @@ def _generate_idea(
         total_output += used_output
         parsed = _json_response(response)
         version = parsed.get("your_version") if isinstance(parsed.get("your_version"), dict) else None
+        if version is not None and brand.get("is_clip_channel"):
+            version["beats"] = _mark_clip_source_segments(version.get("beats"), language)
         if version is not None and len(re.findall(r"\d+", str(version.get("ideal_length") or ""))) < 2:
             duration = max(20, min(170, int(source.get("duration_s") or 45)))
             version["ideal_length"] = f"{max(10, duration - 10)}–{min(180, duration + 10)} seconds"

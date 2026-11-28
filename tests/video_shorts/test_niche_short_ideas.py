@@ -55,6 +55,16 @@ def test_validate_generated_idea_enforces_customer_text_limits():
         niche_short_ideas._validate_generated_idea(payload, "unrelated transcript")
 
 
+def test_clip_beats_get_explicit_source_segment_markers_within_limit():
+    beats = niche_short_ideas._mark_clip_source_segments([
+        "Duanın faydasını ve günlük uygulamasını açıklayan konuşmayı bul",
+        "Mevcut kayıttaki kapanış çağrısını seç",
+    ], "tr")
+
+    assert all(beat.startswith("Sohbet kesiti:") for beat in beats)
+    assert all(len(niche_short_ideas._words(beat)) <= 12 for beat in beats)
+
+
 def test_generate_idea_uses_one_gpt_41_call_and_niche_language():
     calls = []
 
