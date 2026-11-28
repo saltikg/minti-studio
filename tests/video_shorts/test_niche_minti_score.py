@@ -37,6 +37,7 @@ def test_recent_shorts_uses_own_7_to_60_day_median_and_lists_measuring():
     assert result["enough"] is True
     assert result["reference_count"] == 4
     assert result["baseline"] == 250
+    assert result["baseline_display"] == "250"
     assert result["measured_count"] == 3
     assert result["measuring_count"] == 1
     assert by_id["low"]["ratio"] == .4
@@ -90,6 +91,20 @@ def test_three_times_usual_is_accented_and_trailing_zero_is_removed():
     assert outlier["ratio"] == 3
     assert outlier["ratio_display"] == "3×"
     assert outlier["ratio_class"] == "outlier"
+
+
+def test_half_view_median_is_rounded_for_display():
+    as_of = date(2026, 11, 28)
+    rows = [
+        _row(as_of, age, views, .01, video_id=str(age))
+        for age, views in ((8, 10_000), (10, 13_325), (12, 13_326), (14, 20_000))
+    ]
+
+    result = recent_shorts_platform(rows, as_of, "youtube")
+
+    assert result["baseline"] == 13_325.5
+    assert result["baseline_display"] == "13,326"
+    assert {row["ratio_display"] for row in result["display_rows"]} == {"0.8×", "1×", "1.5×"}
 
 
 def test_trend_match_requires_high_confidence_reason_and_evidence():

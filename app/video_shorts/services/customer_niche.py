@@ -256,7 +256,8 @@ def load_customer_niche_page(
         if top_in_niche_ratio > 0 else "—"
     )
     for platform in recent_shorts["platforms"]:
-        platform["top_in_niche_display"] = top_in_niche_display
+        if platform["platform"] == "youtube":
+            platform["top_in_niche_display"] = top_in_niche_display
     archive_ideas_enabled = archive_match_customer_enabled()
     _archive_as_of, archive_weekly_ideas = (
         load_brand_weekly_ideas(conn, niche["id"], brand_id)

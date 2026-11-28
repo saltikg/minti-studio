@@ -116,7 +116,7 @@ def recent_shorts_platform(rows: list[dict[str, Any]], as_of: date, platform: st
         "platform_name": "YouTube" if platform == "youtube" else "Instagram",
         "enough": enough,
         "baseline": baseline,
-        "baseline_display": f"{int(baseline):,}" if baseline is not None else "",
+        "baseline_display": f"{int(round(baseline)):,}" if baseline is not None else "",
         "reference_count": len(reference),
         "rows": recent,
         "display_rows": display_rows,

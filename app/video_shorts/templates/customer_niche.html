@@ -178,7 +178,7 @@
           <p class="customer-niche-muted mb-2">Not enough Shorts yet on {{ platform.platform_name }}.</p>
           <p class="customer-niche-muted small mb-3">At least 3 Shorts posted 7–60 days ago are needed for a baseline.</p>
         {% else %}
-          <p class="mb-3"><strong>Your best this month: {{ platform.best_ratio_display }} your usual</strong> <span class="customer-niche-muted ms-2">Top in your niche: {{ platform.top_in_niche_display }}</span></p>
+          <p class="mb-3"><strong>Your best this month: {{ platform.best_ratio_display }} your usual</strong>{% if platform.platform == 'youtube' %} <span class="customer-niche-muted ms-2">Top in your niche: {{ platform.top_in_niche_display }}</span>{% endif %}</p>
         {% endif %}
           {% if platform.display_rows %}
           <div class="table-responsive">
