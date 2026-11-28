@@ -170,6 +170,13 @@ def _clip_beats_are_source_segments(beats: list[str]) -> bool:
     return all(any(marker in beat.casefold() for marker in markers) for beat in beats)
 
 
+def _beats_use_segment_prompt(beats: list[str]) -> bool:
+    return any(
+        beat.casefold().startswith(("bir kesit bul:", "find a segment where"))
+        for beat in beats
+    )
+
+
 def _mark_clip_source_segments(
     beats: Any, language: str, *, required_prompt_prefix: bool = False
 ) -> list[str]:
@@ -407,8 +414,8 @@ def _generate_idea(
         "When brand.channel_type is clip_compilation, EVERY beat must describe what the "
         "speaker should be saying in a concrete source segment to locate, not a script, new teaching, or invented "
         "claim. Each Turkish beat must begin exactly 'Bir kesit bul:'; otherwise it must begin exactly "
-        "'Find a segment where'. Respect brand.content_identity exactly. Otherwise, beats are three "
-        "concrete content points, never plot "
+        "'Find a segment where'. When brand.channel_type is not clip_compilation, NEVER use segment-finding "
+        "phrasing; beats are three direct, concrete content points for that brand, never plot "
         "devices. Match the brand's subject and voice using its channel profile and recent titles. "
         "Return JSON only with why_it_worked (English, 1–2 sentences, <=20 words, "
         "about hook/structure/format), format (Story, Q&A, Tip, or Motivation), topic_check containing "
@@ -501,6 +508,11 @@ def _generate_idea(
             raise NicheShortIdeasError(last_reason)
         if brand.get("is_clip_channel") and not _clip_beats_are_source_segments(generated["beats"]):
             last_reason = "Every beat for this clip channel must identify a concrete source recording segment."
+            if attempt == 0:
+                continue
+            raise NicheShortIdeasError(last_reason)
+        if not brand.get("is_clip_channel") and _beats_use_segment_prompt(generated["beats"]):
+            last_reason = "Non-clip brands need direct content points, not segment-finding instructions."
             if attempt == 0:
                 continue
             raise NicheShortIdeasError(last_reason)
