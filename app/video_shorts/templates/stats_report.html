@@ -144,11 +144,29 @@
     .reply-button { display:inline-block; padding:9px 14px; border-radius:9px; background:var(--teal); color:var(--ink); font-size:10px; font-weight:700; text-decoration:none; }
     .facebook-unavailable { padding:9px 12px; border:1px solid var(--line); border-radius:9px; background:#fff; color:var(--teal-dark); font-size:10px; font-weight:700; }
     .site-link { color:#D5DAE3; font-size:10px; }
+    .niche-page { gap:22px; }
+    .niche-place { padding:18px; border:1px solid var(--line); border-radius:14px; background:#fff; }
+    .niche-rank { font:700 30px/1 "Space Grotesk",sans-serif; }
+    .niche-ladder { margin-top:12px; border-top:1px solid var(--line); }
+    .niche-ladder-row { min-height:38px; display:grid; grid-template-columns:44px 1fr 92px 130px; gap:8px; align-items:center; border-bottom:1px solid var(--line); font-size:10px; }
+    .niche-ladder-row.is-you { color:var(--teal-dark); font-weight:700; }
+    .niche-winners { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+    .niche-winner { min-height:142px; padding:12px; border:1px solid var(--line); border-radius:12px; background:#fff; }
+    .niche-winner-head { display:grid; grid-template-columns:40px 1fr; gap:9px; align-items:start; }
+    .niche-thumb { width:40px; height:71px; border-radius:7px; object-fit:cover; background:#D7E4E2; }
+    .niche-ratio { color:var(--teal-dark); font:700 18px/1 "Space Grotesk",sans-serif; }
+    .niche-title { margin-top:7px; font-size:10px; font-weight:700; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+    .niche-meta { margin-top:5px; color:var(--grey); font-size:8px; }
+    .niche-best { padding:17px 18px; border:1px solid var(--line); border-radius:14px; background:var(--teal-soft); }
+    .niche-score-grid { display:grid; grid-template-columns:1.4fr 1fr 1fr; gap:14px; margin-top:13px; }
+    .niche-score { padding-right:12px; border-right:1px solid #C8DDD5; }
+    .niche-score:last-child { border-right:0; }
+    .niche-score-value { margin-top:6px; font:700 24px/1 "Space Grotesk",sans-serif; }
   </style>
 </head>
 <body>
 {% macro fmt(value) -%}{% if value is none %}Pending{% elif value is string %}{{ value }}{% else %}{{ "{:,}".format(value|int) }}{% endif %}{%- endmacro %}
-{% macro chrome(page) -%}<div class="page-header"><div class="brand-lockup"><img class="report-logo" src="{{ url_for('video_shorts_bp.static', filename='img/logo/MintiStudio Mint Logo.png') }}" alt="Minti Studio"></div><div>{{ brand_name }} · {{ month_label }}</div></div><div class="page-footer"><div>Prepared by your Minti Studio team · mintistudio.com</div><div>Page {{ page }} of 4</div></div>{%- endmacro %}
+{% macro chrome(page) -%}<div class="page-header"><div class="brand-lockup"><img class="report-logo" src="{{ url_for('video_shorts_bp.static', filename='img/logo/MintiStudio Mint Logo.png') }}" alt="Minti Studio"></div><div>{{ brand_name }} · {{ month_label }}</div></div><div class="page-footer"><div>Prepared by your Minti Studio team · mintistudio.com</div><div>Page {{ page }} of {{ 5 if niche_report else 4 }}</div></div>{%- endmacro %}
 {% macro mom(key) -%}{% set item = monthly_comparison[key] %}<div class="mom mom-{{ item.direction }}">{{ item.label }}</div>{%- endmacro %}
 
 <section class="report-page">
@@ -191,8 +209,25 @@
   </div>
 </section>
 
+{% if niche_report %}
 <section class="report-page">
   {{ chrome(4) }}
+  <div class="page-body niche-page">
+    <div><div class="eyebrow caps" style="font-size:10px">Your niche</div><h2>{{ niche_report.niche_name }}</h2></div>
+    <div class="niche-place">
+      <div class="section-head"><div><h3>Your place</h3>{% if niche_report.place %}<div class="niche-rank num" style="margin-top:8px">#{{ niche_report.place.rank }} of {{ niche_report.place.total }}</div>{% endif %}</div>{% if niche_report.place %}<div class="muted" style="font-size:9px;text-align:right">{{ niche_report.place.change_label }} vs previous month{% if niche_report.place.as_of_label %}<br>{{ niche_report.place.as_of_label }}{% endif %}</div>{% endif %}</div>
+      {% if niche_report.place %}<div class="niche-ladder">{% for row in niche_report.place.rows %}<div class="niche-ladder-row{% if row.is_you %} is-you{% endif %}"><strong>#{{ row.rank }}</strong><span>{{ row.name }}{% if row.is_you %} · You{% endif %}{% if row.is_milestone %} · Next milestone{% endif %}</span><span class="num">{{ row.subscribers }}</span><span>{% if row.is_milestone %}{{ row.gap }}{% endif %}</span></div>{% endfor %}</div>{% else %}<div class="muted" style="margin-top:8px;font-size:11px">Your channel is not in this niche snapshot yet.</div>{% endif %}
+    </div>
+    <div><div class="section-head"><h3>Last month's winners in your niche</h3><span class="muted" style="font-size:9px">Posted in {{ niche_report.month_name }}</span></div>
+      {% if niche_report.winners %}<div class="niche-winners">{% for row in niche_report.winners %}<div class="niche-winner"><div class="niche-winner-head"><img class="niche-thumb" src="{{ row.thumbnail_url }}" alt=""><div><div class="niche-ratio num">{{ row.ratio_display }}</div><div class="muted num" style="font-size:9px;margin-top:5px">{{ row.views_display }} views</div></div></div><div class="niche-title">{{ row.title }}</div><div class="niche-meta">{{ row.channel_name }}</div></div>{% endfor %}</div>{% else %}<div class="meaning">Monthly niche winners are still being measured.</div>{% endif %}
+    </div>
+    <div class="niche-best"><h3>Your best Short of the month</h3>{% if niche_report.best.enough and niche_report.best.best %}<div class="niche-score-grid"><div class="niche-score"><div class="muted" style="font-size:9px">{{ niche_report.best.best_platform }} · {{ niche_report.best.best.views_display }} views</div><div class="niche-title" style="font-size:13px">{{ niche_report.best.best.title }}</div><div class="niche-score-value">{{ niche_report.best.best.score }}</div><div class="muted" style="font-size:9px">Minti Score</div></div>{% for platform in niche_report.best.platforms %}<div class="niche-score"><div class="kpi-label">{{ platform.name }} average</div><div class="niche-score-value">{{ platform.average if platform.average is not none else '—' }}</div>{% if platform.change is not none %}<div class="mom {{ 'mom-up' if platform.change > 0 else 'mom-flat' }}">{{ '%+d'|format(platform.change) }} vs prior month</div>{% endif %}</div>{% endfor %}</div>{% else %}<div class="muted" style="margin-top:9px;font-size:11px">Not enough Shorts in {{ niche_report.month_name }} yet.</div>{% endif %}</div>
+  </div>
+</section>
+{% endif %}
+
+<section class="report-page">
+  {{ chrome(5 if niche_report else 4) }}
   <div class="page-body next-page">
     <div><div class="eyebrow caps" style="font-size:10px">Next month</div><h2>Coming up next</h2></div>
     <div class="schedule">{% if scheduled_shorts %}{% for item in scheduled_shorts[:7] %}<div class="schedule-row"><strong>{{ item.date.strftime('%b %-d') }}</strong><div class="schedule-title" title="{{ item.title }}">{{ item.title }}</div><div class="muted">{{ item.time }}</div></div>{% endfor %}{% if scheduled_shorts|length > 7 %}<div class="schedule-row"><div></div><div class="schedule-title">+{{ scheduled_shorts|length - 7 }} more scheduled Shorts</div><div></div></div>{% endif %}{% else %}<div class="empty-schedule">We’re preparing your next Shorts.</div>{% endif %}</div>

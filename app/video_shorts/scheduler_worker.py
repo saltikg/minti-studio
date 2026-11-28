@@ -17,7 +17,7 @@ from app.video_shorts.config import (
     DISCOVERY_IDLE_MEM_AVAILABLE_MB_MIN,
     JOB_POLL_INTERVAL_SECONDS,
 )
-from app.video_shorts.services import niche_outliers, scheduler_reachability, youtube_scheduling
+from app.video_shorts.services import niche_monthly_report, niche_outliers, scheduler_reachability, youtube_scheduling
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.render_jobs import JOB_TYPE_PUBLISH_SHORT
 
@@ -117,6 +117,15 @@ def _publish_loop(app, stop_event: threading.Event, worker_id: str) -> None:
 
 def _maintenance_loop(app, stop_event: threading.Event) -> None:
     while not stop_event.is_set():
+        try:
+            result = niche_monthly_report.run_month_end_snapshot_if_due()
+            if result:
+                app.logger.info(
+                    "Monthly niche snapshots complete report_month=%s brands=%s",
+                    result.get("report_month"), result.get("brands"),
+                )
+        except Exception:
+            app.logger.exception("Monthly niche snapshot job failed")
         try:
             result = niche_outliers.run_weekly_refresh_if_due()
             if result:

@@ -1281,6 +1281,8 @@ def _parse_report_range() -> Tuple[date, date]:
 
 
 def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_date: date) -> Dict[str, object]:
+    from app.video_shorts.services.niche_monthly_report import load_monthly_niche_report
+
     owner_user_id = str(tenant.get("owner_user_id") or "").strip()
     brand_id = str(tenant.get("brand_id") or "").strip()
     brand_name = str(tenant.get("brand_name") or "Customer").strip() or "Customer"
@@ -1482,6 +1484,7 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
                 4 if report.get("facebook_unavailable_message") else 6
             ),
             "report_generated_at": datetime.now(ZoneInfo(DEFAULT_TIME_ZONE)),
+            "niche_report": load_monthly_niche_report(conn, brand_id, start_date.replace(day=1)),
         }
     )
     return report

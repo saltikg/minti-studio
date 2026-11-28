@@ -1,0 +1,29 @@
+from datetime import date
+
+from app.video_shorts.services import niche_monthly_report as monthly
+
+
+def test_month_helpers_cross_year_boundary():
+    assert monthly._previous_month(date(2026, 1, 15)) == date(2025, 12, 1)
+    assert monthly._month_end(date(2026, 2, 1)) == date(2026, 2, 28)
+
+
+def test_month_start_accepts_datetime():
+    from datetime import datetime
+
+    assert monthly._month_start(datetime(2026, 10, 19, 12, 30)) == date(2026, 10, 1)
+
+
+def test_scheduler_only_runs_after_five_on_first(monkeypatch):
+    class Morning:
+        @staticmethod
+        def now(_timezone):
+            from datetime import datetime
+            return datetime(2026, 11, 1, 4, 59)
+
+    monkeypatch.setattr(monthly, "datetime", Morning)
+    assert monthly.run_month_end_snapshot_if_due(today=date(2026, 11, 1)) is None
+
+
+def test_title_display_strips_hashtags():
+    assert monthly._display_title("HRT safety explained #menopause #doctor") == "HRT safety explained"
