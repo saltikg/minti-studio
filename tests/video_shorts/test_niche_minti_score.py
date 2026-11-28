@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from app.video_shorts.services.niche_minti_score import _classified_theme, score_platform
+from app.video_shorts.services.niche_minti_score import _classified_match, _classified_theme, score_platform
 
 
 def _row(as_of, age, views, engagement, *, video_id, trend=False):
@@ -41,6 +41,7 @@ def test_score_platform_uses_own_7_to_90_day_reference_and_lists_measuring():
     assert by_id["young"]["score_label"] == "Measuring…"
     assert result["avg_score"] == 25
     assert result["trend_count"] == 1
+    assert result["strong_engagement_count"] == 0
 
 
 def test_score_platform_reports_not_enough_with_fewer_than_five_mature_shorts():
@@ -65,3 +66,37 @@ def test_compact_trend_response_resolves_only_valid_theme_indexes():
     assert _classified_theme({"theme_index": 1}, themes) == "ölüm ve ahiret"
     assert _classified_theme({"theme_index": -1}, themes) == ""
     assert _classified_theme({"theme_index": 9}, themes) == ""
+
+
+def test_missing_engagement_stays_missing_and_does_not_affect_score():
+    as_of = date(2026, 11, 28)
+    rows = [_row(as_of, age, views, .01, video_id=str(age)) for age, views in (
+        (8, 100), (12, 200), (20, 300), (40, 400), (80, 500),
+    )]
+    rows[2]["likes"] = None
+    rows[2]["comments"] = None
+
+    result = score_platform(rows, as_of, "youtube")
+    middle = next(row for row in result["rows"] if row["video_id"] == "20")
+
+    assert middle["score"] == 50
+    assert middle["likes"] is None
+    assert middle["comments"] is None
+    assert middle["engagement"] is None
+    assert middle["engagement_pct"] is None
+    assert middle["strong_engagement"] is False
+
+
+def test_trend_match_requires_high_confidence_reason_and_evidence():
+    themes = ["dua", "ölüm ve ahiret"]
+
+    match = _classified_match({
+        "theme_index": 0, "confidence": .93,
+        "reason": "same specific prayer", "evidence": "title names the prayer",
+    }, themes)
+    assert match["matched"] is True
+    assert match["theme"] == "dua"
+    assert _classified_match({
+        "theme_index": 0, "confidence": .7,
+        "reason": "broadly spiritual", "evidence": "religious title",
+    }, themes)["matched"] is False

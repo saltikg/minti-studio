@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 from app.video_shorts.config import _openai_client
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
+from app.video_shorts.services.niche_outliers import (
+    customer_visible_outlier_rows,
+    load_latest_niche_outliers,
+)
+from app.video_shorts.services.niches import final_niche_pool, load_niche_snapshot
 from app.video_shorts.services.video_metrics import SNAPSHOT_TABLE
 
 
@@ -30,6 +35,24 @@ def _as_date(value: Any) -> date | None:
             return date.fromisoformat(text[:10])
         except ValueError:
             return None
+
+
+def _as_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = f"{text[:-1]}+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _percentile(value: float, population: list[float]) -> float:
@@ -60,9 +83,13 @@ def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> di
         if age_days < 0 or age_days > 90:
             continue
         views = max(0, int(raw.get("views") or 0))
-        likes = max(0, int(raw.get("likes") or 0))
-        comments = max(0, int(raw.get("comments") or 0))
-        engagement = (likes + comments) / views if views else 0.0
+        likes = None if raw.get("likes") is None else max(0, int(raw["likes"]))
+        comments = None if raw.get("comments") is None else max(0, int(raw["comments"]))
+        engagement = (
+            (likes + comments) / views
+            if views and likes is not None and comments is not None
+            else None
+        )
         normalized.append({
             **raw,
             "platform": platform,
@@ -74,13 +101,13 @@ def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> di
             "likes": likes,
             "comments": comments,
             "engagement": engagement,
-            "engagement_display": f"{engagement * 100:.1f}%",
+            "engagement_display": f"{engagement * 100:.1f}%" if engagement is not None else "—",
         })
     reference = [row for row in normalized if 7 <= row["age_days"] <= 90]
     recent = [row for row in normalized if row["age_days"] <= 30]
     enough = len(reference) >= 5
     view_values = [float(row["views"]) for row in reference]
-    engagement_values = [float(row["engagement"]) for row in reference]
+    engagement_values = [float(row["engagement"]) for row in reference if row["engagement"] is not None]
     for row in recent:
         if row["age_days"] < 7:
             row.update({"status": "measuring", "score": None, "score_label": "Measuring…"})
@@ -89,13 +116,18 @@ def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> di
             row.update({"status": "not_enough", "score": None, "score_label": "Not enough data"})
             continue
         views_pct = _percentile(float(row["views"]), view_values)
-        engagement_pct = _percentile(float(row["engagement"]), engagement_values)
-        score = int(round(0.7 * views_pct + 0.3 * engagement_pct))
+        engagement_pct = (
+            _percentile(float(row["engagement"]), engagement_values)
+            if row["engagement"] is not None and engagement_values
+            else None
+        )
+        score = int(round(views_pct))
         label, score_class = _score_label(score)
         row.update({
             "status": "scored",
             "views_pct": views_pct,
             "engagement_pct": engagement_pct,
+            "strong_engagement": engagement_pct is not None and engagement_pct >= 75,
             "score": score,
             "score_label": label,
             "score_class": score_class,
@@ -113,6 +145,7 @@ def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> di
         "measuring_count": len(measuring),
         "avg_score": int(round(sum(row["score"] for row in scored) / len(scored))) if scored else None,
         "top_performers": sum(int(row["score"]) >= 80 for row in scored),
+        "strong_engagement_count": sum(bool(row.get("strong_engagement")) for row in scored),
         "trend_count": sum(bool(row.get("trend_match")) for row in scored),
     }
 
@@ -123,7 +156,7 @@ def _metric_rows(conn: Any, brand_id: str) -> tuple[date | None, list[dict[str, 
     result = conn.execute(
         f"""
         WITH ranked AS (
-            SELECT snapshot_date,channel_type,video_id,video_title,views,likes,comments,
+            SELECT snapshot_date,effective_at,channel_type,video_id,video_title,views,likes,comments,
                    MIN(snapshot_date) OVER (PARTITION BY channel_type,video_id) AS first_seen,
                    ROW_NUMBER() OVER (
                        PARTITION BY channel_type,video_id ORDER BY snapshot_date DESC,effective_at DESC
@@ -132,15 +165,15 @@ def _metric_rows(conn: Any, brand_id: str) -> tuple[date | None, list[dict[str, 
             WHERE CAST(brand_id AS VARCHAR)=CAST(? AS VARCHAR)
               AND channel_type IN ('youtube','instagram')
         )
-        SELECT snapshot_date,channel_type,video_id,video_title,views,likes,comments,first_seen
+        SELECT snapshot_date,effective_at,channel_type,video_id,video_title,views,likes,comments,first_seen
         FROM ranked WHERE row_number=1
         """,
         [brand_id],
     )
     rows = [{
-        "snapshot_date": row[0], "platform": str(row[1]), "video_id": str(row[2]),
-        "title": str(row[3] or "Untitled Short"), "views": row[4], "likes": row[5],
-        "comments": row[6], "published_at": row[7],
+        "snapshot_date": row[0], "snapshot_at": row[1], "platform": str(row[2]), "video_id": str(row[3]),
+        "title": str(row[4] or "Untitled Short"), "views": row[5], "likes": row[6],
+        "comments": row[7], "published_at": row[8],
     } for row in result.fetchall()]
     if not rows:
         return None, []
@@ -179,8 +212,9 @@ def _metric_rows(conn: Any, brand_id: str) -> tuple[date | None, list[dict[str, 
                     item["title"] = str(title)
 
     if table_columns(conn, "shorts_instagram_queue"):
-        for video_id, title, published_at, permalink in conn.execute(
-            """SELECT instagram_media_id,plan_title,published_at,permalink
+        for video_id, title, published_at, permalink, views, likes, comments, updated_at in conn.execute(
+            """SELECT instagram_media_id,plan_title,published_at,permalink,
+                      views,like_count,comment_count,updated_at
                FROM shorts_instagram_queue WHERE CAST(brand_id AS VARCHAR)=CAST(? AS VARCHAR)
                  AND status='published' AND TRIM(COALESCE(instagram_media_id,''))<>''""",
             [brand_id],
@@ -191,6 +225,14 @@ def _metric_rows(conn: Any, brand_id: str) -> tuple[date | None, list[dict[str, 
                 item["url"] = str(permalink or "")
                 if title:
                     item["title"] = str(title)
+                queue_at = _as_datetime(updated_at)
+                snapshot_at = _as_datetime(item.get("snapshot_at"))
+                if queue_at and (not snapshot_at or queue_at > snapshot_at):
+                    item["views"] = views
+                    item["likes"] = likes
+                    item["comments"] = comments
+                    item["snapshot_at"] = queue_at
+                    as_of = max(as_of, queue_at.date())
     for row in rows:
         if row["platform"] == "youtube":
             row["url"] = f"https://youtube.com/shorts/{row['video_id']}"
@@ -208,12 +250,24 @@ def _current_themes(conn: Any, niche_id: Any) -> tuple[str, list[str]]:
     cohort_start = str(latest[0]) if latest and latest[0] else ""
     if not cohort_start:
         return "", []
-    themes = [str(row[0]).strip() for row in conn.execute(
-        """SELECT DISTINCT theme_label FROM niche_outlier_shorts
-           WHERE niche_id=? AND signal_type='weekly' AND cohort_start=?
-             AND TRIM(COALESCE(theme_label,''))<>'' ORDER BY theme_label""",
-        [niche_id, cohort_start],
-    ).fetchall()]
+    _as_of, outliers = load_latest_niche_outliers(
+        conn, niche_id, cohort_start=cohort_start, signal_type="weekly"
+    )
+    niche, pool_rows = load_niche_snapshot(conn, niche_id)
+    pool_ids = {
+        str(row.get("youtube_channel_id") or "")
+        for row in final_niche_pool(pool_rows, clinicians_only=False, niche=niche)
+    }
+    winners = customer_visible_outlier_rows(
+        [row for row in outliers if str(row.get("youtube_channel_id") or "") in pool_ids],
+        views_floor=int(niche.get("shorts_views_floor") or 10_000),
+    )
+    theme_counts: dict[str, int] = {}
+    for winner in winners:
+        theme = str(winner.get("theme_label") or "").strip()
+        if theme:
+            theme_counts[theme] = theme_counts.get(theme, 0) + 1
+    themes = sorted(theme for theme, count in theme_counts.items() if count >= 2)
     return cohort_start, themes
 
 
@@ -222,16 +276,31 @@ def load_brand_minti_scores(conn: Any, brand_id: str, niche_id: Any) -> dict[str
     cohort_start, _themes = _current_themes(conn, niche_id)
     matches = {}
     if cohort_start and table_columns(conn, MATCH_TABLE):
-        for platform, video_id, matched, theme in conn.execute(
-            f"""SELECT platform,video_id,matched,theme_label FROM {MATCH_TABLE}
+        match_columns = table_columns(conn, MATCH_TABLE)
+        detail_sql = (
+            ",confidence,reason,evidence"
+            if {"confidence", "reason", "evidence"}.issubset(match_columns)
+            else ",NULL,NULL,NULL"
+        )
+        for platform, video_id, matched, theme, confidence, reason, evidence in conn.execute(
+            f"""SELECT platform,video_id,matched,theme_label{detail_sql} FROM {MATCH_TABLE}
                 WHERE CAST(brand_id AS VARCHAR)=CAST(? AS VARCHAR) AND niche_id=? AND cohort_start=?""",
             [brand_id, niche_id, cohort_start],
         ).fetchall():
-            matches[(str(platform), str(video_id))] = (bool(matched), str(theme or ""))
+            valid_theme = str(theme or "") in _themes
+            matches[(str(platform), str(video_id))] = (
+                bool(matched) and valid_theme, str(theme or "") if valid_theme else "",
+                confidence, str(reason or ""), str(evidence or ""),
+            )
     for row in rows:
-        matched, theme = matches.get((row["platform"], row["video_id"]), (False, ""))
+        matched, theme, confidence, reason, evidence = matches.get(
+            (row["platform"], row["video_id"]), (False, "", None, "", "")
+        )
         row["trend_match"] = matched
         row["trend_theme"] = theme
+        row["trend_confidence"] = confidence
+        row["trend_reason"] = reason
+        row["trend_evidence"] = evidence
     effective_date = as_of or date.today()
     platforms = [
         score_platform([row for row in rows if row["platform"] == platform], effective_date, platform)
@@ -253,6 +322,24 @@ def _classified_theme(item: dict[str, Any], themes: list[str]) -> str:
     except (TypeError, ValueError):
         return ""
     return themes[index] if 0 <= index < len(themes) else ""
+
+
+def _classified_match(item: dict[str, Any], themes: list[str]) -> dict[str, Any]:
+    theme = _classified_theme(item, themes)
+    try:
+        confidence = float(item.get("confidence", 0) or 0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    reason = str(item.get("reason") or "").strip()
+    evidence = str(item.get("evidence") or "").strip()
+    matched = bool(theme and confidence >= 0.85 and reason and evidence)
+    return {
+        "matched": matched,
+        "theme": theme if matched else "",
+        "confidence": confidence,
+        "reason": reason,
+        "evidence": evidence,
+    }
 
 
 def refresh_niche_trend_matches(*, client: Any = None, force: bool = False) -> dict[str, Any]:
@@ -300,14 +387,17 @@ def refresh_niche_trend_matches(*, client: Any = None, force: bool = False) -> d
     response = selected_client.chat.completions.create(
         model=MATCH_MODEL,
         temperature=0,
-        max_tokens=max(300, len(payload_items) * 20),
+        max_tokens=max(500, len(payload_items) * 55),
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": (
-                "For every indexed Short title, decide whether it clearly matches one current theme for its "
-                "niche. Be conservative. Return compact JSON only as "
-                "{\"items\":[{\"i\":0,\"theme_index\":2}]}. Use -1 when there is no clear match. "
-                "Return every item index exactly once; theme_index is the zero-based index in that niche's list."
+                "For every indexed Short title, decide whether it covers the same specific topic as one current "
+                "niche theme. A shared emotion, moral value, broad subject, or format is not a match. For example, "
+                "Vefa does not match Uyurken sevap kazanma. Return compact JSON only as "
+                "{\"items\":[{\"i\":0,\"theme_index\":2,\"confidence\":0.96,"
+                "\"reason\":\"same specific claim\",\"evidence\":\"short title evidence\"}]}. "
+                "Use theme_index -1 and low confidence when none matches. Reason and evidence must each be short. "
+                "Return every item index exactly once; theme_index is zero-based in that niche's list."
             )},
             {"role": "user", "content": json.dumps(
                 {"themes_by_niche": niche_themes, "items": compact_items}, ensure_ascii=False
@@ -327,17 +417,20 @@ def refresh_niche_trend_matches(*, client: Any = None, force: bool = False) -> d
     conn = get_db()
     try:
         for index, source in enumerate(payload_items):
-            theme = _classified_theme(classified.get(index) or {}, source["themes"])
-            matched = bool(theme)
+            match = _classified_match(classified.get(index) or {}, source["themes"])
             conn.execute(
                 f"""INSERT INTO {MATCH_TABLE}
-                    (brand_id,niche_id,cohort_start,platform,video_id,matched,theme_label,computed_at)
-                    VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+                    (brand_id,niche_id,cohort_start,platform,video_id,matched,theme_label,
+                     confidence,reason,evidence,computed_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
                     ON CONFLICT (brand_id,niche_id,cohort_start,platform,video_id)
                     DO UPDATE SET matched=EXCLUDED.matched,theme_label=EXCLUDED.theme_label,
+                                  confidence=EXCLUDED.confidence,reason=EXCLUDED.reason,
+                                  evidence=EXCLUDED.evidence,
                                   computed_at=CURRENT_TIMESTAMP""",
                 [source["brand_id"], source["niche_id"], source["cohort_start"], source["platform"],
-                 source["video_id"], matched, theme if matched else ""],
+                 source["video_id"], match["matched"], match["theme"], match["confidence"],
+                 match["reason"], match["evidence"]],
             )
         conn.commit()
     except Exception:

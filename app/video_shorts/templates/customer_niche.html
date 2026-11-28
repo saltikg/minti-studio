@@ -191,14 +191,14 @@
           <div class="table-responsive">
             <table class="table customer-niche-table">
               <thead><tr><th>Short</th><th>Posted</th><th class="text-end">Views</th><th class="text-end">Engagement</th><th>Score</th><th>Result</th></tr></thead>
-              <tbody>{% for short in platform.rows %}<tr><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}{% if short.trend_match %}<div class="mt-1"><span class="minti-score-trend">Trending in your niche</span></div>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="text-end">{{ short.engagement_display }}</td><td>{% if short.status == 'scored' %}<span class="minti-score-pill {{ short.score_class }}">{{ short.score }}</span>{% else %}<span class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</span>{% endif %}</td><td>{{ short.score_label if short.status == 'scored' else '—' }}</td></tr>{% endfor %}</tbody>
+              <tbody>{% for short in platform.rows %}<tr><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}{% if short.trend_match %}<div class="mt-1"><span class="minti-score-trend">Trending in your niche</span></div>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="text-end">{{ short.engagement_display }}</td><td>{% if short.status == 'scored' %}<span class="minti-score-pill {{ short.score_class }}">{{ short.score }}</span>{% else %}<span class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</span>{% endif %}</td><td>{{ short.score_label if short.status == 'scored' else '—' }}{% if short.strong_engagement %}<div class="mt-1"><span class="minti-score-trend">Strong engagement</span></div>{% endif %}</td></tr>{% endfor %}</tbody>
             </table>
           </div>
           {% else %}<p class="customer-niche-muted mb-0">No Shorts were posted in the last 30 days.</p>{% endif %}
         {% endif %}
       </div>
       {% endfor %}
-      <p class="customer-niche-muted small mt-3 mb-0">Shorts are scored once they're 7+ days old. Score compares each Short only to your own recent Shorts.</p>
+      <p class="customer-niche-muted small mt-3 mb-0">Shorts are scored once they're 7+ days old. Score = how your Short's views rank among your own Shorts from the last 90 days.</p>
     </div>
   </section>
 
