@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import io
-from datetime import datetime
+from datetime import date, datetime
 from functools import wraps
 from uuid import uuid4
 
@@ -66,6 +66,18 @@ def _generation_range(report_month):
     if start_date > end_date or (end_date - start_date).days > 62:
         abort(400, description="Choose a report range of 63 days or less.")
     return start_date, end_date
+
+
+def _report_filename_month(record: dict[str, object], fallback: date) -> date:
+    value = record.get("period_end")
+    if isinstance(value, datetime):
+        value = value.date()
+    if not isinstance(value, date):
+        try:
+            value = date.fromisoformat(str(value or "")[:10])
+        except ValueError:
+            value = fallback
+    return value.replace(day=1)
 
 
 def _scope_or_403(conn, brand_id: str) -> dict[str, str]:
@@ -278,7 +290,9 @@ def admin_preview_monthly_report(brand_id: str, month: str):
         io.BytesIO(pdf_bytes),
         mimetype="application/pdf",
         as_attachment=False,
-        download_name=safe_report_filename(scope["brand_name"], report_month),
+        download_name=safe_report_filename(
+            scope["brand_name"], _report_filename_month(record, report_month)
+        ),
         max_age=0,
     )
 
@@ -322,7 +336,9 @@ def admin_send_monthly_report(brand_id: str, month: str):
         headline=str(record.get("headline") or ""),
         dashboard_url=tracking_url,
     )
-    filename = safe_report_filename(scope["brand_name"], report_month)
+    filename = safe_report_filename(
+        scope["brand_name"], _report_filename_month(record, report_month)
+    )
     provider_message_id = ""
     send_error = ""
     try:

@@ -146,6 +146,12 @@ def test_generate_uses_explicit_report_period(app, monkeypatch):
     assert observed["snapshot"] == ("brand-1", date(2026, 10, 30), date(2026, 11, 28))
 
 
+def test_pdf_filename_uses_report_period_end_month():
+    record = {"period_end": date(2026, 11, 28)}
+    filename_month = admin_reports._report_filename_month(record, date(2026, 10, 1))
+    assert admin_reports.safe_report_filename("Shelley", filename_month) == "Minti-Shelley-2026-11.pdf"
+
+
 def test_preview_returns_frozen_pdf_and_brand_mismatch_is_403(app, monkeypatch):
     test_app, _actor = app
     storage = _Storage()
