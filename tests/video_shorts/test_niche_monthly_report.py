@@ -29,6 +29,12 @@ def test_title_display_strips_hashtags():
     assert monthly._display_title("HRT safety explained #menopause #doctor") == "HRT safety explained"
 
 
+def test_compact_number_drops_trailing_zero():
+    assert monthly._compact(698_000) == "698K"
+    assert monthly._compact(7_000) == "7K"
+    assert monthly._compact(7_500) == "7.5K"
+
+
 def test_snapshot_closest_to_report_end_prefers_earlier_on_tie():
     class Result:
         def fetchall(self):

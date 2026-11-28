@@ -15,7 +15,7 @@ from app.video_shorts.services.niche_outliers import (
     _whole_percentile,
 )
 from app.video_shorts.services.niche_short_ideas import load_niche_short_ideas
-from app.video_shorts.services.niche_minti_score import load_brand_minti_scores
+from app.video_shorts.services.niche_minti_score import load_brand_recent_shorts
 from app.video_shorts.services.niche_weekly_ideas import (
     archive_match_customer_enabled,
     load_brand_weekly_ideas,
@@ -28,7 +28,8 @@ def compact_number(value: Any) -> str:
     number = int(value or 0)
     for divisor, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
         if abs(number) >= divisor:
-            return f"{number / divisor:.1f}{suffix}"
+            compact = f"{number / divisor:.1f}".rstrip("0").rstrip(".")
+            return f"{compact}{suffix}"
     return f"{number:,}"
 
 
@@ -248,7 +249,14 @@ def load_customer_niche_page(
         views_floor=int(niche.get("shorts_views_floor") or 10_000),
     )
     ideas_as_of, short_ideas = load_niche_short_ideas(conn, niche["id"], brand_id)
-    minti_scores = load_brand_minti_scores(conn, brand_id, niche["id"])
+    recent_shorts = load_brand_recent_shorts(conn, brand_id, niche["id"])
+    top_in_niche_ratio = max((float(card.get("ratio") or 0) for card in cards), default=0.0)
+    top_in_niche_display = (
+        f"{top_in_niche_ratio:.1f}".rstrip("0").rstrip(".") + "×"
+        if top_in_niche_ratio > 0 else "—"
+    )
+    for platform in recent_shorts["platforms"]:
+        platform["top_in_niche_display"] = top_in_niche_display
     archive_ideas_enabled = archive_match_customer_enabled()
     _archive_as_of, archive_weekly_ideas = (
         load_brand_weekly_ideas(conn, niche["id"], brand_id)
@@ -282,7 +290,7 @@ def load_customer_niche_page(
         "pattern": pattern,
         "ideas_as_of": ideas_as_of,
         "short_ideas": short_ideas[:2],
-        "minti_scores": minti_scores,
+        "recent_shorts": recent_shorts,
         "archive_match_ideas_enabled": archive_ideas_enabled,
         "weekly_ideas": archive_weekly_ideas[:3],
     }

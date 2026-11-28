@@ -1,6 +1,10 @@
 from datetime import date, timedelta
 
-from app.video_shorts.services.niche_minti_score import _classified_match, _classified_theme, score_platform
+from app.video_shorts.services.niche_minti_score import (
+    _classified_match,
+    _classified_theme,
+    recent_shorts_platform,
+)
 
 
 def _row(as_of, age, views, engagement, *, video_id, trend=False):
@@ -16,7 +20,7 @@ def _row(as_of, age, views, engagement, *, video_id, trend=False):
     }
 
 
-def test_score_platform_uses_own_7_to_90_day_reference_and_lists_measuring():
+def test_recent_shorts_uses_own_7_to_60_day_median_and_lists_measuring():
     as_of = date(2026, 11, 28)
     rows = [
         _row(as_of, 10, 100, .01, video_id="low"),
@@ -27,20 +31,20 @@ def test_score_platform_uses_own_7_to_90_day_reference_and_lists_measuring():
         _row(as_of, 3, 900, .09, video_id="young"),
     ]
 
-    result = score_platform(rows, as_of, "youtube")
+    result = recent_shorts_platform(rows, as_of, "youtube")
     by_id = {row["video_id"]: row for row in result["rows"]}
 
     assert result["enough"] is True
-    assert result["reference_count"] == 5
-    assert result["scored_count"] == 3
+    assert result["reference_count"] == 4
+    assert result["baseline"] == 250
+    assert result["measured_count"] == 3
     assert result["measuring_count"] == 1
-    assert by_id["low"]["score"] == 0
-    assert by_id["middle-low"]["score"] == 25
-    assert by_id["middle"]["score"] == 50
-    assert by_id["middle"]["score_label"] == "Solid"
-    assert by_id["young"]["score_label"] == "Measuring…"
-    assert result["avg_score"] == 25
-    assert result["strong_engagement_count"] == 0
+    assert by_id["low"]["ratio"] == .4
+    assert by_id["middle-low"]["ratio"] == .8
+    assert by_id["middle"]["ratio"] == 1.2
+    assert by_id["middle"]["ratio_display"] == "1.2×"
+    assert by_id["low"]["ratio_class"] == "muted"
+    assert by_id["young"]["status"] == "measuring"
     assert [row["video_id"] for row in result["display_rows"]] == [
         "middle", "middle-low", "low", "young",
     ]
@@ -48,18 +52,18 @@ def test_score_platform_uses_own_7_to_90_day_reference_and_lists_measuring():
     assert result["display_row_count"] == 4
 
 
-def test_score_platform_reports_not_enough_with_fewer_than_five_mature_shorts():
+def test_recent_shorts_reports_not_enough_with_fewer_than_three_baseline_shorts():
     as_of = date(2026, 11, 28)
     rows = [
         _row(as_of, age, 100 * age, .01, video_id=str(age))
-        for age in (8, 12, 20, 40)
+        for age in (8, 12, 80)
     ] + [_row(as_of, 2, 999, .05, video_id="young")]
 
-    result = score_platform(rows, as_of, "instagram")
+    result = recent_shorts_platform(rows, as_of, "instagram")
 
     assert result["enough"] is False
-    assert result["reference_count"] == 4
-    assert result["scored_count"] == 0
+    assert result["reference_count"] == 2
+    assert result["measured_count"] == 0
     assert result["measuring_count"] == 1
     assert next(row for row in result["rows"] if row["video_id"] == "young")["status"] == "measuring"
 
@@ -72,23 +76,20 @@ def test_compact_trend_response_resolves_only_valid_theme_indexes():
     assert _classified_theme({"theme_index": 9}, themes) == ""
 
 
-def test_missing_engagement_stays_missing_and_does_not_affect_score():
+def test_three_times_usual_is_accented_and_trailing_zero_is_removed():
     as_of = date(2026, 11, 28)
     rows = [_row(as_of, age, views, .01, video_id=str(age)) for age, views in (
         (8, 100), (12, 200), (20, 300), (40, 400), (80, 500),
     )]
-    rows[2]["likes"] = None
-    rows[2]["comments"] = None
+    rows.append(_row(as_of, 9, 900, .01, video_id="outlier"))
 
-    result = score_platform(rows, as_of, "youtube")
-    middle = next(row for row in result["rows"] if row["video_id"] == "20")
+    result = recent_shorts_platform(rows, as_of, "youtube")
+    outlier = next(row for row in result["rows"] if row["video_id"] == "outlier")
 
-    assert middle["score"] == 50
-    assert middle["likes"] is None
-    assert middle["comments"] is None
-    assert middle["engagement"] is None
-    assert middle["engagement_pct"] is None
-    assert middle["strong_engagement"] is False
+    assert result["baseline"] == 300
+    assert outlier["ratio"] == 3
+    assert outlier["ratio_display"] == "3×"
+    assert outlier["ratio_class"] == "outlier"
 
 
 def test_trend_match_requires_high_confidence_reason_and_evidence():

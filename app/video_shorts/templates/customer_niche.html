@@ -55,20 +55,14 @@
   .customer-niche-page .customer-niche-version { background:rgba(34,197,94,.09); border:1px solid rgba(74,222,128,.25); border-radius:12px; color:#E8EDF2; padding:14px; }
   .customer-niche-page .customer-niche-version-label { color:#E8EDF2; font-size:.7rem; font-weight:850; letter-spacing:.08em; }
   .customer-niche-page .customer-niche-version ol { color:#D1FAE5; margin-bottom:0; padding-left:1.25rem; }
-  .customer-niche-page .minti-score-stats { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .customer-niche-page .minti-score-stat { background:rgba(255,255,255,.035); border:1px solid rgba(255,255,255,.1); border-radius:12px; padding:14px; }
-  .customer-niche-page .minti-score-stat-value { color:#E8EDF2; font-size:1.45rem; font-weight:850; }
-  .customer-niche-page .minti-score-stat-label { color:#A9B4C0; font-size:.72rem; }
-  .customer-niche-page .minti-score-pill { border-radius:999px; display:inline-block; font-size:.72rem; font-weight:850; min-width:38px; padding:4px 8px; text-align:center; }
-  .customer-niche-page .minti-score-pill.top { background:rgba(45,212,191,.16); color:#5EEAD4; }
-  .customer-niche-page .minti-score-pill.solid { background:rgba(148,163,184,.18); color:#CBD5E1; }
-  .customer-niche-page .minti-score-pill.below { background:rgba(251,146,60,.16); color:#FDBA74; }
-  .customer-niche-page .minti-score-trend { background:rgba(56,189,248,.13); border:1px solid rgba(56,189,248,.28); border-radius:999px; color:#BAE6FD; display:inline-block; font-size:.68rem; padding:3px 7px; }
-  .customer-niche-page .minti-score-title { color:#E8EDF2; font-weight:700; text-decoration:none; }
-  .customer-niche-page .minti-score-title:hover { color:#5EEAD4; }
+  .customer-niche-page .recent-short-title { color:#E8EDF2; font-weight:700; text-decoration:none; }
+  .customer-niche-page .recent-short-title:hover { color:#5EEAD4; }
+  .customer-niche-page .recent-short-ratio { font-variant-numeric:tabular-nums; font-weight:800; }
+  .customer-niche-page .recent-short-ratio.outlier { color:#5EEAD4; }
+  .customer-niche-page .recent-short-ratio.muted { color:#64748B; }
   @media (max-width: 991px) { .customer-niche-page .customer-niche-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 767px) { .customer-niche-page .customer-niche-idea-grid { grid-template-columns:1fr; } }
-  @media (max-width: 575px) { .customer-niche-page .customer-niche-cards, .customer-niche-page .minti-score-stats { grid-template-columns: 1fr; } }
+  @media (max-width: 575px) { .customer-niche-page .customer-niche-cards { grid-template-columns: 1fr; } }
 </style>
 {% endblock %}
 
@@ -173,35 +167,31 @@
 
   <section class="card shadow-sm vs-card mb-4">
     <div class="card-body p-4">
-      <h2 class="customer-niche-section-title mb-1">Minti Score: your recent Shorts</h2>
+      <h2 class="customer-niche-section-title mb-1">Your recent Shorts</h2>
       <p class="customer-niche-muted mb-3">See how each recent Short performed against your own usual.</p>
       <div class="customer-niche-tabs mb-4" role="tablist">
-        {% for platform in niche_page.minti_scores.platforms %}<button class="customer-niche-tab {% if loop.first %}is-active{% endif %}" type="button" data-score-tab="{{ platform.platform }}">{{ platform.platform_name }}</button>{% endfor %}
+        {% for platform in niche_page.recent_shorts.platforms %}<button class="customer-niche-tab {% if loop.first %}is-active{% endif %}" type="button" data-recent-tab="{{ platform.platform }}">{{ platform.platform_name }}</button>{% endfor %}
       </div>
-      {% for platform in niche_page.minti_scores.platforms %}
-      <div class="customer-niche-panel" data-score-panel="{{ platform.platform }}" {% if not loop.first %}hidden{% endif %}>
+      {% for platform in niche_page.recent_shorts.platforms %}
+      <div class="customer-niche-panel" data-recent-panel="{{ platform.platform }}" {% if not loop.first %}hidden{% endif %}>
         {% if not platform.enough %}
           <p class="customer-niche-muted mb-2">Not enough Shorts yet on {{ platform.platform_name }}.</p>
-          <p class="customer-niche-muted small mb-3">Minti needs at least 5 Shorts that are 7–90 days old. {{ platform.measuring_count }} currently measuring.</p>
-          {% if platform.measuring_count %}<div class="table-responsive"><table class="table customer-niche-table"><thead><tr><th>Short</th><th>Posted</th><th class="text-end">Views</th><th>Score</th></tr></thead><tbody>{% for short in platform.rows if short.status == 'measuring' %}<tr data-score-extra hidden><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</td></tr>{% endfor %}</tbody></table></div><button class="btn btn-sm btn-outline-secondary mt-3" type="button" data-score-expand data-total="{{ platform.measuring_count }}" aria-expanded="false">Show all ({{ platform.measuring_count }})</button>{% endif %}
+          <p class="customer-niche-muted small mb-3">At least 3 Shorts posted 7–60 days ago are needed for a baseline.</p>
         {% else %}
-          <div class="minti-score-stats mb-4">
-            <div class="minti-score-stat"><div class="minti-score-stat-value">{{ platform.avg_score if platform.avg_score is not none else '—' }}</div><div class="minti-score-stat-label">Avg score · last 30 days</div></div>
-            <div class="minti-score-stat"><div class="minti-score-stat-value">{{ platform.top_performers }} of {{ platform.scored_count }}</div><div class="minti-score-stat-label">Top performers</div></div>
-          </div>
-          {% if platform.rows %}
+          <p class="mb-3"><strong>Your best this month: {{ platform.best_ratio_display }} your usual</strong> <span class="customer-niche-muted ms-2">Top in your niche: {{ platform.top_in_niche_display }}</span></p>
+        {% endif %}
+          {% if platform.display_rows %}
           <div class="table-responsive">
             <table class="table customer-niche-table">
-              <thead><tr><th>Short</th><th>Posted</th><th class="text-end">Views</th><th class="text-end">Engagement</th><th>Score</th><th>Result</th></tr></thead>
-              <tbody>{% for short in platform.display_rows %}<tr {% if short.status == 'measuring' or loop.index > platform.default_row_count %}data-score-extra hidden{% endif %}><td>{% if short.url %}<a class="minti-score-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="minti-score-title">{{ short.title }}</span>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="text-end">{{ short.engagement_display }}</td><td>{% if short.status == 'scored' %}<span class="minti-score-pill {{ short.score_class }}">{{ short.score }}</span>{% else %}<span class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</span>{% endif %}</td><td>{{ short.score_label if short.status == 'scored' else '—' }}{% if short.strong_engagement %}<div class="mt-1"><span class="minti-score-trend">Strong engagement</span></div>{% endif %}</td></tr>{% endfor %}</tbody>
+              <thead><tr><th>Short</th><th>Posted</th><th class="text-end">Views</th><th class="text-end">× usual</th></tr></thead>
+              <tbody>{% for short in platform.display_rows %}<tr {% if loop.index > platform.default_row_count %}data-recent-extra hidden{% endif %}><td>{% if short.url %}<a class="recent-short-title" href="{{ short.url }}" target="_blank" rel="noopener noreferrer">{{ short.title }}</a>{% else %}<span class="recent-short-title">{{ short.title }}</span>{% endif %}</td><td>{{ short.posted_display }}</td><td class="text-end">{{ short.views_display }}</td><td class="text-end">{% if short.status == 'measured' %}<span class="recent-short-ratio {{ short.ratio_class }}">{{ short.ratio_display }}</span>{% elif short.status == 'measuring' %}<span class="customer-niche-muted small">Measuring… ({{ short.age_days }} days old)</span>{% else %}<span class="customer-niche-muted small">Not enough Shorts yet</span>{% endif %}</td></tr>{% endfor %}</tbody>
             </table>
           </div>
-          {% if platform.display_row_count > platform.default_row_count %}<button class="btn btn-sm btn-outline-secondary mt-3" type="button" data-score-expand data-total="{{ platform.display_row_count }}" aria-expanded="false">Show all ({{ platform.display_row_count }})</button>{% endif %}
+          {% if platform.display_row_count > platform.default_row_count %}<button class="btn btn-sm btn-outline-secondary mt-3" type="button" data-recent-expand data-total="{{ platform.display_row_count }}" aria-expanded="false">Show all ({{ platform.display_row_count }})</button>{% endif %}
           {% else %}<p class="customer-niche-muted mb-0">No Shorts were posted in the last 30 days.</p>{% endif %}
-        {% endif %}
       </div>
       {% endfor %}
-      <p class="customer-niche-muted small mt-3 mb-0">Shorts are scored once they're 7+ days old. Score = how your Short's views rank among your own Shorts from the last 90 days.</p>
+      <p class="customer-niche-muted small mt-3 mb-0">× usual compares views with the median of your Shorts posted 7–60 days ago. Shorts start measuring at 7 days old.</p>
     </div>
   </section>
 
@@ -235,8 +225,8 @@
 <script>
 document.querySelectorAll('[data-bs-toggle="popover"]').forEach(function(element){new bootstrap.Popover(element,{sanitize:false})});
 document.querySelectorAll('[data-niche-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-niche-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-niche-panel]').forEach(function(panel){panel.hidden=panel.dataset.nichePanel!==button.dataset.nicheTab})})});
-document.querySelectorAll('[data-score-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-score-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-score-panel]').forEach(function(panel){panel.hidden=panel.dataset.scorePanel!==button.dataset.scoreTab})})});
-document.querySelectorAll('[data-score-expand]').forEach(function(button){button.addEventListener('click',function(){var panel=button.closest('[data-score-panel]');var expanded=button.getAttribute('aria-expanded')==='true';panel.querySelectorAll('[data-score-extra]').forEach(function(row){row.hidden=expanded});button.setAttribute('aria-expanded',String(!expanded));button.textContent=expanded?'Show all ('+button.dataset.total+')':'Show less'})});
+document.querySelectorAll('[data-recent-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-recent-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-recent-panel]').forEach(function(panel){panel.hidden=panel.dataset.recentPanel!==button.dataset.recentTab})})});
+document.querySelectorAll('[data-recent-expand]').forEach(function(button){button.addEventListener('click',function(){var panel=button.closest('[data-recent-panel]');var expanded=button.getAttribute('aria-expanded')==='true';panel.querySelectorAll('[data-recent-extra]').forEach(function(row){row.hidden=expanded});button.setAttribute('aria-expanded',String(!expanded));button.textContent=expanded?'Show all ('+button.dataset.total+')':'Show less'})});
 var suggestForm=document.getElementById('suggestChannelForm');if(suggestForm){suggestForm.addEventListener('submit',async function(event){event.preventDefault();var button=suggestForm.querySelector('[type="submit"]');var error=document.getElementById('suggestChannelError');button.disabled=true;error.hidden=true;try{var response=await fetch('{{ url_for("video_shorts_bp.customer_niche_suggestion_submit") }}',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({channel:suggestForm.channel.value,note:suggestForm.note.value})});var payload=await response.json();if(!response.ok||!payload.ok)throw new Error(payload.message||'Could not send suggestion.');bootstrap.Modal.getOrCreateInstance(document.getElementById('suggestChannelModal')).hide();suggestForm.reset();bootstrap.Toast.getOrCreateInstance(document.getElementById('suggestChannelToast')).show()}catch(err){error.textContent=err.message;error.hidden=false}finally{button.disabled=false}})}
 </script>
 {% endblock %}

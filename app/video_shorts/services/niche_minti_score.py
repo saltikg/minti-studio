@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timezone
+from statistics import median
 from typing import Any
 
 from app.video_shorts.config import _openai_client
@@ -55,25 +56,11 @@ def _as_datetime(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _percentile(value: float, population: list[float]) -> float:
-    """Inclusive 0–100 percentile rank, with tied values assigned their average rank."""
-    if len(population) <= 1:
-        return 50.0
-    lower = sum(item < value for item in population)
-    equal = sum(item == value for item in population)
-    average_zero_based_rank = lower + (equal - 1) / 2
-    return 100.0 * average_zero_based_rank / (len(population) - 1)
+def _decimal(value: float) -> str:
+    return f"{value:.1f}".rstrip("0").rstrip(".")
 
 
-def _score_label(score: int) -> tuple[str, str]:
-    if score >= 80:
-        return "Top performer", "top"
-    if score >= 50:
-        return "Solid", "solid"
-    return "Below your usual", "below"
-
-
-def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> dict[str, Any]:
+def recent_shorts_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> dict[str, Any]:
     normalized = []
     for raw in rows:
         published = _as_date(raw.get("published_at"))
@@ -83,13 +70,6 @@ def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> di
         if age_days < 0 or age_days > 90:
             continue
         views = max(0, int(raw.get("views") or 0))
-        likes = None if raw.get("likes") is None else max(0, int(raw["likes"]))
-        comments = None if raw.get("comments") is None else max(0, int(raw["comments"]))
-        engagement = (
-            (likes + comments) / views
-            if views and likes is not None and comments is not None
-            else None
-        )
         normalized.append({
             **raw,
             "platform": platform,
@@ -98,63 +78,54 @@ def score_platform(rows: list[dict[str, Any]], as_of: date, platform: str) -> di
             "age_days": age_days,
             "views": views,
             "views_display": f"{views:,}",
-            "likes": likes,
-            "comments": comments,
-            "engagement": engagement,
-            "engagement_display": f"{engagement * 100:.1f}%" if engagement is not None else "—",
         })
-    reference = [row for row in normalized if 7 <= row["age_days"] <= 90]
+    reference = [row for row in normalized if 7 <= row["age_days"] <= 60]
     recent = [row for row in normalized if row["age_days"] <= 30]
-    enough = len(reference) >= 5
-    view_values = [float(row["views"]) for row in reference]
-    engagement_values = [float(row["engagement"]) for row in reference if row["engagement"] is not None]
+    enough = len(reference) >= 3
+    baseline = float(median(row["views"] for row in reference)) if enough else None
+    if baseline is not None and baseline <= 0:
+        baseline = None
+        enough = False
     for row in recent:
         if row["age_days"] < 7:
-            row.update({"status": "measuring", "score": None, "score_label": "Measuring…"})
+            row.update({"status": "measuring", "ratio": None, "ratio_display": ""})
             continue
         if not enough:
-            row.update({"status": "not_enough", "score": None, "score_label": "Not enough data"})
+            row.update({"status": "not_enough", "ratio": None, "ratio_display": ""})
             continue
-        views_pct = _percentile(float(row["views"]), view_values)
-        engagement_pct = (
-            _percentile(float(row["engagement"]), engagement_values)
-            if row["engagement"] is not None and engagement_values
-            else None
-        )
-        score = int(round(views_pct))
-        label, score_class = _score_label(score)
+        ratio = float(row["views"]) / float(baseline)
         row.update({
-            "status": "scored",
-            "views_pct": views_pct,
-            "engagement_pct": engagement_pct,
-            "strong_engagement": engagement_pct is not None and engagement_pct >= 75,
-            "score": score,
-            "score_label": label,
-            "score_class": score_class,
+            "status": "measured",
+            "ratio": ratio,
+            "ratio_display": f"{_decimal(ratio)}×",
+            "ratio_class": "outlier" if ratio >= 3 else ("muted" if ratio < 1 else ""),
         })
-    recent.sort(key=lambda row: (row["published_at"], row["views"]), reverse=True)
-    scored = [row for row in recent if row.get("status") == "scored"]
-    measuring = [row for row in recent if row.get("status") == "measuring"]
-    scored_by_score = sorted(
-        scored,
-        key=lambda row: (int(row["score"]), int(row["views"]), row["published_at"]),
+    measured = sorted(
+        (row for row in recent if row.get("status") == "measured"),
+        key=lambda row: (float(row["ratio"]), int(row["views"]), row["published_at"]),
         reverse=True,
     )
-    display_rows = scored_by_score + measuring
+    measuring = [row for row in recent if row.get("status") == "measuring"]
+    unavailable = [row for row in recent if row.get("status") == "not_enough"]
+    measuring.sort(key=lambda row: row["published_at"], reverse=True)
+    unavailable.sort(key=lambda row: row["published_at"], reverse=True)
+    display_rows = measured + measuring + unavailable
+    best = measured[0] if measured else None
     return {
         "platform": platform,
         "platform_name": "YouTube" if platform == "youtube" else "Instagram",
         "enough": enough,
+        "baseline": baseline,
+        "baseline_display": f"{int(baseline):,}" if baseline is not None else "",
         "reference_count": len(reference),
         "rows": recent,
         "display_rows": display_rows,
-        "default_row_count": min(3, len(scored_by_score)),
+        "default_row_count": min(3, len(display_rows)),
         "display_row_count": len(display_rows),
-        "scored_count": len(scored),
+        "measured_count": len(measured),
         "measuring_count": len(measuring),
-        "avg_score": int(round(sum(row["score"] for row in scored) / len(scored))) if scored else None,
-        "top_performers": sum(int(row["score"]) >= 80 for row in scored),
-        "strong_engagement_count": sum(bool(row.get("strong_engagement")) for row in scored),
+        "best_ratio": float(best["ratio"]) if best else None,
+        "best_ratio_display": f"{_decimal(float(best['ratio']))}×" if best else "—",
     }
 
 
@@ -283,11 +254,11 @@ def _current_themes(conn: Any, niche_id: Any) -> tuple[str, list[str]]:
     return cohort_start, themes
 
 
-def load_brand_minti_scores(conn: Any, brand_id: str, niche_id: Any) -> dict[str, Any]:
+def load_brand_recent_shorts(conn: Any, brand_id: str, niche_id: Any) -> dict[str, Any]:
     as_of, rows = _metric_rows(conn, brand_id)
     effective_date = as_of or date.today()
     platforms = [
-        score_platform([row for row in rows if row["platform"] == platform], effective_date, platform)
+        recent_shorts_platform([row for row in rows if row["platform"] == platform], effective_date, platform)
         for platform in ("youtube", "instagram")
     ]
     return {"as_of": effective_date.isoformat(), "platforms": platforms}

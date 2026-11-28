@@ -12,7 +12,6 @@ from app.video_shorts.config import _openai_client
 from app.video_shorts.services.brand_niches import brand_publishing_channel_id
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
 from app.video_shorts.services.niche_definitions import definition_prompt, load_niche_definition
-from app.video_shorts.services.niche_minti_score import _metric_rows, score_platform
 from app.video_shorts.services.niche_outliers import (
     _is_excluded_short,
     _load_manifest,
@@ -52,7 +51,8 @@ def _compact(value: Any) -> str:
     number = int(value or 0)
     for divisor, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
         if abs(number) >= divisor:
-            return f"{number / divisor:.1f}{suffix}"
+            compact = f"{number / divisor:.1f}".rstrip("0").rstrip(".")
+            return f"{compact}{suffix}"
     return f"{number:,}"
 
 
@@ -197,23 +197,6 @@ def _previous_report_rank(conn: Any, brand_id: str, period_start: date) -> int |
     return int(row[0]) if row and row[0] is not None else None
 
 
-def _score_averages(conn: Any, brand_id: str, report_month: date) -> dict[str, int | None]:
-    _latest, rows = _metric_rows(conn, brand_id)
-    as_of = _month_end(report_month)
-    result: dict[str, int | None] = {}
-    for platform in ("youtube", "instagram"):
-        scored = score_platform([row for row in rows if row["platform"] == platform], as_of, platform)
-        in_month = [
-            row for row in scored["rows"]
-            if row.get("status") == "scored" and _month_start(row["published_at"]) == report_month
-        ]
-        result[platform] = (
-            int(round(sum(int(row["score"]) for row in in_month) / len(in_month)))
-            if in_month else None
-        )
-    return result
-
-
 def seed_month_end_snapshots(report_month: date | None = None, *, as_of: date | None = None) -> dict[str, Any]:
     today = as_of or datetime.now(PACIFIC).date()
     month = _month_start(report_month or _previous_month(today))
@@ -236,14 +219,12 @@ def seed_month_end_snapshots(report_month: date | None = None, *, as_of: date | 
             subscribers = int(pool[own_index].get("subscriber_count") or 0) if own_index is not None else None
             milestone_rank = rank - 10 if rank and rank > 10 else None
             milestone_subscribers = int(pool[milestone_rank - 1].get("subscriber_count") or 0) if milestone_rank else None
-            averages = _score_averages(read_conn, str(brand_id), month)
             payload.append({
                 "brand_id": str(brand_id), "niche_id": str(niche_id), "report_month": month,
                 "snapshot_date": date.fromisoformat(str((niche or {}).get("snapshot_date") or today.isoformat())),
                 "rank": rank, "pool_size": len(pool), "subscribers": subscribers,
                 "milestone_rank": milestone_rank, "milestone_subscribers": milestone_subscribers,
                 "gap": max(0, (milestone_subscribers or 0) - (subscribers or 0)) if milestone_rank else None,
-                "youtube_avg": averages["youtube"], "instagram_avg": averages["instagram"],
             })
     finally:
         read_conn.close()
@@ -267,7 +248,7 @@ def seed_month_end_snapshots(report_month: date | None = None, *, as_of: date | 
                      instagram_avg_score=excluded.instagram_avg_score,created_at=CURRENT_TIMESTAMP""",
                 [item["brand_id"], item["report_month"], item["snapshot_date"], item["niche_id"],
                  item["rank"], item["pool_size"], item["subscribers"], item["milestone_rank"],
-                 item["milestone_subscribers"], item["gap"], item["youtube_avg"], item["instagram_avg"]],
+                 item["milestone_subscribers"], item["gap"], None, None],
             )
         write_conn.commit()
     finally:
@@ -310,8 +291,6 @@ def seed_report_period_snapshot(brand_id: str, period_start: date, period_end: d
         subscribers = int(pool[own_index].get("subscriber_count") or 0) if own_index is not None else None
         milestone_rank = rank - 10 if rank and rank > 10 else None
         milestone_subscribers = int(pool[milestone_rank - 1].get("subscriber_count") or 0) if milestone_rank else None
-        scores = _load_best_shorts(read_conn, brand_id, period_start, period_end)
-        averages = {item["name"]: item["average"] for item in scores["platforms"]}
     finally:
         read_conn.close()
     write_conn = get_db()
@@ -334,7 +313,7 @@ def seed_report_period_snapshot(brand_id: str, period_start: date, period_end: d
             [brand_id, period_start, period_end, selected_date or period_end, niche_id, rank, len(pool),
              subscribers, milestone_rank, milestone_subscribers,
              max(0, (milestone_subscribers or 0) - (subscribers or 0)) if milestone_rank else None,
-             averages.get("YouTube"), averages.get("Instagram")],
+             None, None],
         )
         write_conn.commit()
     finally:
@@ -468,28 +447,6 @@ def backfill_monthly_winners(niche_slug: str, report_month: date, *, as_of: date
             "topic_classification": topic_usage}
 
 
-def _load_best_shorts(conn: Any, brand_id: str, period_start: date, period_end: date) -> dict[str, Any]:
-    _latest, rows = _metric_rows(conn, brand_id)
-    as_of = period_end
-    platforms = []
-    for platform in ("youtube", "instagram"):
-        scored = score_platform([row for row in rows if row["platform"] == platform], as_of, platform)
-        month_rows = [
-            row for row in scored["rows"]
-            if period_start <= row["published_at"] <= period_end and row.get("status") == "scored"
-        ]
-        month_rows.sort(key=lambda row: (int(row["score"]), int(row["views"])), reverse=True)
-        platforms.append({
-            "name": scored["platform_name"], "count": len(month_rows),
-            "average": int(round(sum(int(row["score"]) for row in month_rows) / len(month_rows))) if month_rows else None,
-            "best": month_rows[0] if month_rows else None,
-        })
-    scorable = sum(item["count"] for item in platforms)
-    best_items = [(item["best"], item["name"]) for item in platforms if item["best"]]
-    best = max(best_items, key=lambda item: (int(item[0]["score"]), int(item[0]["views"])), default=None)
-    return {"enough": scorable >= 2, "platforms": platforms, "best": best[0] if best else None, "best_platform": best[1] if best else ""}
-
-
 def load_monthly_niche_report(
     conn: Any, brand_id: str, period_start: date, period_end: date
 ) -> dict[str, Any] | None:
@@ -552,12 +509,12 @@ def load_monthly_niche_report(
             [niche_id, period_start, period_end],
         ))
     for row in winners:
+        ratio_display = f"{float(row['ratio']):.1f}".rstrip("0").rstrip(".")
         row.update({"title": _display_title(row["title"]), "views_display": _compact(row["views"]),
-                    "ratio_display": f"{float(row['ratio']):.1f}× usual",
+                    "ratio_display": f"{ratio_display}× usual",
                     "thumbnail_url": f"https://i.ytimg.com/vi/{row['video_id']}/hqdefault.jpg"})
-    best = _load_best_shorts(conn, brand_id, period_start, period_end)
     return {
-        "niche_name": niche_name, "place": place, "winners": winners, "best": best,
+        "niche_name": niche_name, "place": place, "winners": winners,
         "period_start": period_start, "period_end": period_end,
         "period_label": f"{period_start:%b %-d} – {period_end:%b %-d, %Y}",
         "snapshot_date": selected_date,
