@@ -437,6 +437,120 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     _print_pass(variant, "saved hook trim shows hook and unchanged save preserves it first")
 
 
+def _assert_trim_adds_hook_from_removed_words(page: Page, variant: str) -> None:
+    result = page.evaluate(
+        """() => {
+          const words = getGenerateV2WordTimestamps();
+          if (words.length < 40) return {error: 'not enough transcript words'};
+          const selectedFirst = 15;
+          const selectedLast = 18;
+          const normalIndexes = new Set(Array.from({length: 40}, (_, index) => index)
+            .filter(index => index < selectedFirst || index > selectedLast));
+          const initialRanges = rangesFromWordIndexes(words, normalIndexes);
+          const form = document.createElement('form');
+          form.dataset.editTitleTimeForm = '1';
+          form.dataset.planIndex = 'trim-hook-smoke';
+          form.dataset.editUrl = '/smoke/edit/trim-hook-smoke';
+          form.dataset.initialStart = String(initialRanges[0].start);
+          form.dataset.initialEnd = String(initialRanges[initialRanges.length - 1].end);
+          form.dataset.initialKeepRanges = JSON.stringify(initialRanges);
+          form.dataset.readonly = '0';
+          form.innerHTML = `
+            <input name="title" value="Trim hook smoke">
+            <input name="start" data-edit-start-input value="${initialRanges[0].start}">
+            <input name="end" data-edit-end-input value="${initialRanges[initialRanges.length - 1].end}">
+            <input name="keep_ranges" data-edit-keep-ranges-input value='${JSON.stringify(initialRanges)}'>
+            <input name="selection_source" value="transcript_words">
+            <div data-clip-timing-label>initial summary</div>
+            <div data-clip-text-trim-editor></div>
+            <div data-edit-duration-label></div>
+            <div data-edit-duration-warning></div>
+            <div data-edit-title-time-error></div>
+            <button type="submit" data-edit-title-time-save>Save</button>`;
+          document.body.appendChild(form);
+          initGenerateV2ClipTitleTimeEditors();
+          renderClipTextTrimEditor(form);
+          const editor = form.querySelector('[data-clip-text-trim-editor]');
+          const first = editor.querySelector(`[data-word-index='${selectedFirst}']`);
+          const last = editor.querySelector(`[data-word-index='${selectedLast}']`);
+          if (!first?.classList.contains('is-muted') || !last?.classList.contains('is-muted')) {
+            return {error: 'selected words are not struck through'};
+          }
+          const durationBefore = clipKeepRangesDuration(initialRanges);
+          const selection = window.getSelection();
+          const domRange = document.createRange();
+          domRange.setStart(first.firstChild, 0);
+          domRange.setEnd(last.firstChild, last.firstChild.length);
+          selection.removeAllRanges();
+          selection.addRange(domRange);
+          editor.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+          const hookButton = document.querySelector("#clip-text-trim-toolbar [data-trim-action='hook']");
+          const hookButtonVisible = !!hookButton && !hookButton.classList.contains('d-none');
+          hookButton?.click();
+          const ranges = JSON.parse(form.querySelector('[data-edit-keep-ranges-input]').value || '[]');
+          const hook = ranges[0];
+          const normalRanges = ranges.filter(part => part.role !== 'hook');
+          const normalIndexesAfter = Array.from(rangesToWordIndexSet(words, normalRanges));
+          return {
+            hookButtonVisible,
+            ranges,
+            selectedFirst,
+            selectedLast,
+            hookBlock: form.querySelector('[data-clip-trim-hook-block]')?.textContent || '',
+            selectedNowKept: Array.from({length: selectedLast - selectedFirst + 1}, (_, offset) => selectedFirst + offset)
+              .every(index => normalIndexesAfter.includes(index)),
+            durationBefore,
+            durationAfter: clipKeepRangesDuration(ranges),
+            durationLabel: form.querySelector('[data-edit-duration-label]')?.textContent || '',
+            summary: form.querySelector('[data-clip-timing-label]')?.textContent || '',
+            hookFirst: hook?.start_word_index,
+            hookLast: hook?.end_word_index,
+          };
+        }"""
+    )
+    assert not result.get("error"), result
+    assert result["hookButtonVisible"], result
+    assert result["ranges"] and result["ranges"][0].get("role") == "hook", result
+    assert result["hookFirst"] == result["selectedFirst"], result
+    assert result["hookLast"] == result["selectedLast"], result
+    assert result["selectedNowKept"], result
+    assert "⚡ Hook" in result["hookBlock"], result
+    assert result["durationAfter"] > result["durationBefore"], result
+    assert result["durationLabel"].startswith("Duration "), result
+    assert result["summary"] != "initial summary", result
+
+    page.evaluate(
+        """() => {
+          const form = document.querySelector("[data-edit-title-time-form][data-plan-index='trim-hook-smoke']");
+          const originalFetch = window.fetch.bind(window);
+          window.__trimAddHookSaveSmoke = null;
+          window.fetch = async (input, options = {}) => {
+            if (String(input) === String(form.dataset.editUrl)) {
+              const body = new URLSearchParams(String(options.body || ''));
+              window.__trimAddHookSaveSmoke = JSON.parse(body.get('keep_ranges') || '[]');
+              return new Response(JSON.stringify({success: true, message: 'Clip updated.'}), {
+                status: 200, headers: {'Content-Type': 'application/json'},
+              });
+            }
+            return originalFetch(input, options);
+          };
+          form.requestSubmit(form.querySelector('[data-edit-title-time-save]'));
+        }"""
+    )
+    page.wait_for_function("() => Array.isArray(window.__trimAddHookSaveSmoke)", timeout=5_000)
+    saved = page.evaluate("() => window.__trimAddHookSaveSmoke")
+    assert saved and saved[0].get("role") == "hook", saved
+    assert saved[0].get("start_word_index") == result["selectedFirst"], saved
+    assert saved[0].get("end_word_index") == result["selectedLast"], saved
+    selected = set(range(result["selectedFirst"], result["selectedLast"] + 1))
+    normal_parts = [part for part in saved if part.get("role") != "hook"]
+    covered = set()
+    for part in normal_parts:
+        covered.update(range(part["start_word_index"], part["end_word_index"] + 1))
+    assert selected <= covered, saved
+    _print_pass(variant, "trim Hook restores removed words, updates summary, and saves hook first")
+
+
 def _assert_trim_selection_keeps_exact_first_word(page: Page, variant: str) -> None:
     result = page.evaluate(
         """() => {
@@ -1238,6 +1352,7 @@ def run(
     headed: bool,
     *,
     hook_only: bool = False,
+    trim_hook_only: bool = False,
     caption_save_only: bool = False,
 ) -> None:
     app = create_app()
@@ -1255,7 +1370,7 @@ def run(
     with _test_server(app) as base_url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=not headed)
         try:
-            if hook_only:
+            if hook_only or trim_hook_only:
                 context = browser.new_context(viewport={"width": 1280, "height": 720})
                 try:
                     context.add_cookies([{"name": cookie_name, "value": cookie.value, "url": base_url}])
@@ -1263,11 +1378,15 @@ def run(
                     page.goto(f"{base_url}/video_shorts/generate/{selected_video}", wait_until="domcontentloaded")
                     page.wait_for_selector("#clip-workbench-shell[data-generate-v2='1']", timeout=15_000)
                     _ensure_smoke_active_clip(page)
-                    _assert_make_clip_hook_is_first(page, "hook-only")
-                    _assert_saved_hook_trim_preserves_hook(page, "hook-only", saved_hook_plan)
+                    if trim_hook_only:
+                        _assert_trim_adds_hook_from_removed_words(page, "trim-hook-only")
+                    else:
+                        _assert_make_clip_hook_is_first(page, "hook-only")
+                        _assert_saved_hook_trim_preserves_hook(page, "hook-only", saved_hook_plan)
                 finally:
                     context.close()
-                print(f"HOOK_SMOKE_OK video={selected_video} user={user_id} brand={brand_id}")
+                label = "TRIM_HOOK_SMOKE_OK" if trim_hook_only else "HOOK_SMOKE_OK"
+                print(f"{label} video={selected_video} user={user_id} brand={brand_id}")
                 return
             for width, height in VIEWPORTS:
                 for dpr in DPRS:
@@ -1287,10 +1406,12 @@ def main() -> None:
     parser.add_argument("--video-id", type=int, help="Transcript-ready video owned by an admin user")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--hook-only", action="store_true", help="Run the Make a Clip hook ordering smoke only")
+    parser.add_argument("--trim-hook-only", action="store_true",
+                        help="Run only the trim-view add-hook/save regression")
     parser.add_argument("--caption-save-only", action="store_true",
                         help="Run only the auto-layout caption drag/save regression")
     args = parser.parse_args()
-    run(args.video_id, args.headed, hook_only=args.hook_only,
+    run(args.video_id, args.headed, hook_only=args.hook_only, trim_hook_only=args.trim_hook_only,
         caption_save_only=args.caption_save_only)
 
 

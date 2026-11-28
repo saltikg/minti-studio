@@ -14560,6 +14560,30 @@ const rangesFromWordIndexes = (words, indexes) => {
   return normalizeClipKeepRanges(ranges);
 };
 
+const clipKeepRangesWithHook = (words, currentRanges, firstIndex, lastIndex) => {
+  const first = Math.max(0, Math.min(Number(firstIndex), Number(lastIndex)));
+  const last = Math.min(words.length - 1, Math.max(Number(firstIndex), Number(lastIndex)));
+  if (!words.length || !Number.isInteger(first) || !Number.isInteger(last) || last < first) {
+    return [];
+  }
+  const normalRanges = normalizeClipKeepRanges(currentRanges)
+    .filter((range) => range.role !== "hook");
+  const normalIndexes = rangesToWordIndexSet(words, normalRanges);
+  for (let index = first; index <= last; index += 1) {
+    normalIndexes.add(index);
+  }
+  const hookStart = Math.max(0, Number(words[first]?.start || 0));
+  const hookEnd = Number(words[last]?.end || words[last]?.start || hookStart);
+  return normalizeClipKeepRanges([{
+    start: hookStart,
+    end: hookEnd,
+    start_word_index: first,
+    end_word_index: last,
+    role: "hook",
+    transition: "flash",
+  }, ...rangesFromWordIndexes(words, normalIndexes)]);
+};
+
 const clipKeepRangesTiming = (ranges) => {
   const normalized = normalizeClipKeepRanges(ranges);
   if (!normalized.length) return null;
@@ -15197,20 +15221,12 @@ window.initGenerateV2TextTranscript = () => {
   const setHook = (range) => {
     if (!range) return;
     stopPreview();
-    const normalParts = state.parts.filter((part) => part.role !== "hook");
-    const normalIndexes = rangesToWordIndexSet(words, normalParts);
-    for (let index = range.start_word_index; index <= range.end_word_index; index += 1) {
-      normalIndexes.add(index);
-    }
-    const normalPartsWithHook = rangesFromWordIndexes(words, normalIndexes);
-    state.parts = normalizeTranscriptParts([{
-      start: range.start,
-      end: range.end,
-      start_word_index: range.start_word_index,
-      end_word_index: range.end_word_index,
-      role: "hook",
-      transition: "flash",
-    }, ...normalPartsWithHook]);
+    state.parts = clipKeepRangesWithHook(
+      words,
+      state.parts,
+      range.start_word_index,
+      range.end_word_index,
+    );
     window.getSelection?.()?.removeAllRanges?.();
     hideToolbar();
     render();
@@ -15836,6 +15852,7 @@ const getClipTextTrimToolbar = () => {
     <button type="button" class="btn btn-sm btn-outline-light" data-trim-action="restore">Restore</button>
     <button type="button" class="btn btn-sm btn-outline-light" data-trim-action="remove">Remove</button>
     <button type="button" class="btn btn-sm btn-primary" data-trim-action="keep-only">Keep only this</button>
+    <button type="button" class="btn btn-sm btn-warning" data-trim-action="hook">⚡ Hook</button>
   `;
   document.body.appendChild(toolbar);
   return toolbar;
@@ -16071,16 +16088,19 @@ const applyClipTextTrimSelection = (form, action) => {
   const currentRanges = getClipKeepRangesFromForm(form, words);
   const hook = currentRanges.find((range) => range.role === "hook") || null;
   const normalRanges = currentRanges.filter((range) => range.role !== "hook");
-  const nextRange = selectionToClipKeepRanges(words, normalRanges, selectedIndexes, action);
   if (!selectedIndexes.length) {
     setClipEditError(form, "Select clip text first.");
     return;
   }
-  if (!nextRange || !startInput || !endInput) {
+  const nextRange = action === "hook"
+    ? null : selectionToClipKeepRanges(words, normalRanges, selectedIndexes, action);
+  const nextRanges = action === "hook"
+    ? clipKeepRangesWithHook(words, currentRanges, selectedIndexes[0], selectedIndexes[selectedIndexes.length - 1])
+    : normalizeClipKeepRanges([...(hook ? [hook] : []), ...(nextRange?.ranges || [])]);
+  if (!nextRanges.length || (action !== "hook" && !nextRange) || !startInput || !endInput) {
     setClipEditError(form, "That edit could not be applied.");
     return;
   }
-  const nextRanges = normalizeClipKeepRanges([...(hook ? [hook] : []), ...nextRange.ranges]);
   const duration = clipKeepRangesDuration(nextRanges);
   if (duration < CLIP_MIN_DURATION_SECONDS || duration > CLIP_MAX_DURATION_SECONDS) {
     setClipEditError(
@@ -16093,8 +16113,8 @@ const applyClipTextTrimSelection = (form, action) => {
   }
   setClipEditError(form, "");
   const timing = clipKeepRangesTiming(nextRanges);
-  startInput.value = String(timing?.start ?? nextRange.start);
-  endInput.value = String(timing?.end ?? nextRange.end);
+  startInput.value = String(timing?.start ?? nextRange?.start ?? startInput.value);
+  endInput.value = String(timing?.end ?? nextRange?.end ?? endInput.value);
   const keepRangesInput = form.querySelector("[data-edit-keep-ranges-input]");
   if (keepRangesInput) {
     keepRangesInput.value = JSON.stringify(nextRanges);
@@ -16189,6 +16209,7 @@ const initGenerateV2ClipTitleTimeEditors = () => {
       toolbar.querySelector("[data-trim-action='restore']")?.classList.add("d-none");
       toolbar.querySelector("[data-trim-action='remove']")?.classList.add("d-none");
       toolbar.querySelector("[data-trim-action='keep-only']")?.classList.add("d-none");
+      toolbar.querySelector("[data-trim-action='hook']")?.classList.add("d-none");
       if (!selectedIndexes.length) {
         hideClipTextTrimToolbar();
         return;
@@ -16197,6 +16218,7 @@ const initGenerateV2ClipTitleTimeEditors = () => {
       const currentRanges = getClipKeepRangesFromForm(form, words);
       const normalRanges = currentRanges.filter((range) => range.role !== "hook");
       const includesRemoved = selectedIndexes.some((index) => !wordIndexInRanges(words[index], normalRanges));
+      toolbar.querySelector("[data-trim-action='hook']")?.classList.remove("d-none");
       if (includesRemoved) {
         toolbar.querySelector("[data-trim-action='restore']")?.classList.remove("d-none");
       } else {
