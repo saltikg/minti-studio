@@ -40,7 +40,7 @@ OUTREACH_EMAIL_TEMPLATES: dict[str, OutreachEmailTemplate] = {
         subject="I turned your video into Shorts",
         text="""Hi [Name],
 
-I'm the founder of Minti Studio, based in San Francisco. We turn long videos into ready-to-post Shorts — and we do it for you, so you never have to learn or touch anything.
+I'm the founder of Minti Studio, based in San Francisco. Think of Minti as a Shorts assistant for your channel: it watches what's working in your niche, turns your long videos into Shorts, posts them for you and reports back every week. A person reviews every Short before it goes out.
 
 Instead of explaining, I took one of your recent videos and made you a batch of Shorts. Here's the first:
 
@@ -49,15 +49,14 @@ Instead of explaining, I took one of your recent videos and made you a batch of 
 
 [signal]
 
-You keep making your long videos; we turn the best moments into captioned Shorts and get them ready to post. Every week we also show you which Shorts are working in your niche, so you know what to post next.
+You keep making your long videos; Minti handles the Shorts.
 
-First month free, no account access, cancel anytime.
+First month free, no account access needed to start, cancel anytime.
 
 Take a look at your first Short — the rest are inside. Or reply with any questions.
 
 Best,
-Gokhan Saltik
-Founder, Minti Studio
+Gokhan
 mintistudio.com""",
     ),
     "FIRST_TR": OutreachEmailTemplate(
