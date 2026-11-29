@@ -296,8 +296,13 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     pattern = generate_niche_outlier_pattern(result)
     if pattern:
         persist_niche_outlier_pattern(pattern)
-    from app.video_shorts.services.niche_short_ideas import compute_niche_short_ideas
-    ideas = compute_niche_short_ideas(str(niche[0]))
+    from app.video_shorts.services.niche_short_ideas import (
+        NicheShortIdeasError, compute_niche_short_ideas,
+    )
+    try:
+        ideas = compute_niche_short_ideas(str(niche[0]))
+    except NicheShortIdeasError as exc:
+        ideas = {"skipped": True, "reason": str(exc)}
     conn = get_db()
     try:
         conn.execute("UPDATE niche_build_state SET completed_revision=?,status=CASE WHEN requested_revision>? THEN 'queued' ELSE 'ready' END,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [revision, revision, niche_id])
