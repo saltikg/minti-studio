@@ -87,14 +87,15 @@ mintistudio.com""",
     ),
     "FOLLOWUP_EN": OutreachEmailTemplate(
         key="FOLLOWUP_EN",
-        subject="More Shorts from your next video?",
+        subject='Your Shorts from "[video_title]"',
         text="""Hi [Name],
 
-Quick follow-up on the [generated_shorts_phrase] we made from "[video_title]": [link]
+We turned your video "[video_title]" into [N] Shorts — captioned and ready to post:
+[link]
 
-When your next video goes up, we can do the same for it: pick the moments, edit, caption and schedule them. You only remove the ones you don't like.
+I'm Gokhan from Minti Studio. We make Shorts for long-form creators every week, so you can stay focused on your videos.
 
-Reply "yes" and we'll set it up. First month is free.
+Want us to do the same for your next video? Just reply "yes". First month is free.
 
 Gokhan
 Minti Studio""",
@@ -384,7 +385,7 @@ def _format_followup_generated_shorts_phrase(value: object) -> str:
     except (TypeError, ValueError):
         count = 0
     count = max(1, count)
-    return "Short" if count == 1 else f"{count} Shorts"
+    return "1 Short" if count == 1 else f"{count} Shorts"
 
 
 def _format_followup_availability_sentence(value: object) -> str:
@@ -393,6 +394,16 @@ def _format_followup_availability_sentence(value: object) -> str:
     except (TypeError, ValueError):
         count = 0
     return "It's still here if you want it" if max(1, count) == 1 else "They're still here if you want them"
+
+
+def _followup_one_subject(video_title: str) -> str:
+    prefix = 'Your Shorts from "'
+    suffix = '"'
+    max_title_length = 80 - len(prefix) - len(suffix)
+    subject_title = video_title
+    if len(subject_title) > max_title_length:
+        subject_title = f"{subject_title[: max_title_length - 1].rstrip()}…"
+    return f"{prefix}{subject_title}{suffix}"
 
 
 def _render_followup_en_email(
@@ -409,27 +420,27 @@ def _render_followup_en_email(
     safe_name = outreach_greeting_name(recipient_name, language="EN")
     greeting_line = f"Hi {safe_name}," if safe_name else "Hi there,"
     safe_video_title = str(video_title or "").strip() or "your video"
-    safe_channel_name = str(channel_name or "").strip() or safe_name or "your channel"
-    subject = template.subject
+    subject = _followup_one_subject(safe_video_title)
     text_template = template.text
     try:
         normalized_sequence = int(sequence_number or 2)
     except (TypeError, ValueError):
         normalized_sequence = 2
     if normalized_sequence >= 3:
-        subject = f"One last idea for {safe_channel_name}"
+        subject = "Who's winning Shorts in your niche?"
         text_template = """Hi [Name],
 
 Last note from me. Your Shorts from "[video_title]" are still here: [link]
 
-If Shorts are on your list but there's no time for them, that's exactly what we handle: every new video, edited, captioned and scheduled for you.
+Here's the other half of what we do: we build your niche together. You tell us the creators you watch, we add the rest. From then on Minti tracks them automatically and sends you a weekly report — where you rank, which Shorts are winning right now, and ideas for your next one. Then we make those Shorts for you from your own videos.
 
-First month free. Just reply "yes".
+Want to try it? Reply with 2–3 channels you keep an eye on, and we'll set up your niche — first month free.
 
 Gokhan
 Minti Studio"""
     text = _normalize_template_spacing(
         text_template.replace("Hi [Name],", greeting_line)
+        .replace("[N] Shorts", _format_followup_generated_shorts_phrase(generated_count))
         .replace("[generated_shorts_phrase]", _format_followup_generated_shorts_phrase(generated_count))
         .replace("[generated_availability_sentence]", _format_followup_availability_sentence(generated_count))
         .replace("[link]", str(share_url or "").strip())

@@ -59,7 +59,7 @@ def test_first_en_omits_signal_when_data_missing_or_shorts_present():
     assert "\n\n\n" not in missing_data["text"]
 
 
-def test_bucket_followup_en_can_include_signal():
+def test_bucket_followup_en_day_three_uses_service_copy():
     rendered = render_bucket_followup_outreach_email(
         bucket="watched_no_convert",
         sequence_number=2,
@@ -75,13 +75,14 @@ def test_bucket_followup_en_can_include_signal():
     )
 
     assert rendered["key"] == "FOLLOWUP_EN"
-    assert "Quick follow-up on the 5 Shorts" in rendered["text"]
-    assert "pick the moments, edit, caption and schedule them" in rendered["text"]
+    assert rendered["subject"] == 'Your Shorts from "A useful webinar"'
+    assert 'We turned your video "A useful webinar" into 5 Shorts' in rendered["text"]
+    assert "We make Shorts for long-form creators every week" in rendered["text"]
     assert "free tool" not in rendered["text"]
-    assert "free_tool_url" not in rendered["text"]
+    assert "youtube-to-shorts" not in rendered["text"]
 
 
-def test_bucket_followup_en_sequence_three_uses_last_idea_copy():
+def test_bucket_followup_en_sequence_three_uses_niche_copy():
     rendered = render_bucket_followup_outreach_email(
         bucket="sent_no_visit",
         sequence_number=3,
@@ -96,28 +97,31 @@ def test_bucket_followup_en_sequence_three_uses_last_idea_copy():
     )
 
     assert rendered["key"] == "FOLLOWUP_EN"
-    assert rendered["subject"] == "One last idea for Alex Channel"
+    assert rendered["subject"] == "Who's winning Shorts in your niche?"
     assert 'Last note from me. Your Shorts from "A useful webinar" are still here:' in rendered["text"]
-    assert "every new video, edited, captioned and scheduled for you" in rendered["text"]
-    assert "Quick follow-up" not in rendered["text"]
+    assert "we build your niche together" in rendered["text"]
+    assert "Reply with 2–3 channels" in rendered["text"]
+    assert "youtube-to-shorts" not in rendered["text"]
 
 
-def test_bucket_followup_en_sequence_three_keeps_singular_copy():
+def test_bucket_followup_en_day_three_uses_singular_and_truncates_long_subject():
+    long_title = "A very long source video title about building a thoughtful weekly content system for creators"
     rendered = render_bucket_followup_outreach_email(
-        bucket="sent_no_visit",
-        sequence_number=3,
+        bucket="watched_no_convert",
+        sequence_number=2,
         language="EN",
         recipient_name="Alex",
         share_url="https://mintistudio.com/w/test",
         trial_days=30,
-        video_title="A useful webinar",
+        video_title=long_title,
         generated_count=1,
         free_tool_url="https://mintistudio.com/tools/youtube-to-shorts",
         channel_name="Alex Channel",
     )
 
-    assert rendered["subject"] == "One last idea for Alex Channel"
-    assert 'Your Shorts from "A useful webinar" are still here:' in rendered["text"]
+    assert len(rendered["subject"]) <= 80
+    assert rendered["subject"].endswith('…"')
+    assert f'We turned your video "{long_title}" into 1 Short' in rendered["text"]
     assert "1 Shorts" not in rendered["text"]
 
 
@@ -168,7 +172,7 @@ def test_bucket_followup_without_safe_name_uses_plain_hi():
     assert rendered["text"].startswith("Hi there,")
 
 
-def test_followup_en_uses_new_service_copy_and_generated_count():
+def test_followup_en_uses_day_three_copy_and_generated_count():
     rendered = render_outreach_email(
         stage="followup",
         language="EN",
@@ -180,8 +184,8 @@ def test_followup_en_uses_new_service_copy_and_generated_count():
         free_tool_url="https://mintistudio.com/tools/youtube-to-shorts?utm_source=outreach&utm_medium=email&utm_campaign=followup&lid=123",
     )
 
-    assert rendered["subject"] == "More Shorts from your next video?"
-    assert 'Quick follow-up on the 7 Shorts we made from "A useful webinar":' in rendered["text"]
+    assert rendered["subject"] == 'Your Shorts from "A useful webinar"'
+    assert 'We turned your video "A useful webinar" into 7 Shorts' in rendered["text"]
     assert "First month is free" in rendered["text"]
     assert "No sign-up needed to try it" not in rendered["text"]
     assert "lid=123" not in rendered["text"]
@@ -199,6 +203,6 @@ def test_followup_en_single_clip_uses_singular_short():
         free_tool_url="https://mintistudio.com/tools/youtube-to-shorts",
     )
 
-    assert 'Quick follow-up on the Short we made from "A useful webinar":' in rendered["text"]
+    assert 'We turned your video "A useful webinar" into 1 Short' in rendered["text"]
     assert "1 Shorts" not in rendered["text"]
     assert "They're still here" not in rendered["text"]
