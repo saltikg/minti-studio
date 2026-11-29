@@ -71,10 +71,13 @@
   {% if niche_admin_operation %}<div class="alert alert-info py-2">Viewing {{ niche_page.brand_name }}'s niche (admin)</div>{% endif %}
   <header class="mb-4">
     <div class="customer-niche-eyebrow mb-2">Your Niche</div>
-    <h1 class="customer-niche-title mb-2">{{ niche_page.niche_name }}</h1>
+    <div class="d-flex align-items-center gap-3 flex-wrap"><h1 class="customer-niche-title mb-2">{{ niche_page.niche_name }}</h1>{% if niche_page.is_brand_owned and not niche_admin_operation %}<button class="btn btn-sm btn-outline-light" type="button" data-bs-toggle="modal" data-bs-target="#manageNicheChannelsModal">Manage channels</button>{% endif %}</div>
     <div class="customer-niche-subtitle">{{ niche_page.pool_size }} creators Minti follows, checked by hand</div>
     <div class="customer-niche-muted small mt-1">Updated {{ niche_page.as_of_display }} · refreshes every Monday</div>
   </header>
+
+  {% if niche_page.build.building %}<div class="alert alert-info">Building your niche… ready in a few minutes.</div>{% endif %}
+  {% if niche_page.insights_ready %}
 
   <section class="card shadow-sm vs-card mb-4">
     <div class="card-body p-4">
@@ -203,8 +206,11 @@
     </div>
   </section>
   {% endif %}
+  {% else %}
+  <section class="card shadow-sm vs-card mb-4"><div class="card-body p-4"><p class="customer-niche-muted mb-0">Add at least 5 channels to see insights.</p></div></section>
+  {% endif %}
 </div>
-{% if not niche_admin_operation %}
+{% if not niche_admin_operation and not niche_page.is_brand_owned %}
 <div class="modal fade" id="suggestChannelModal" tabindex="-1" aria-labelledby="suggestChannelModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark text-light border-secondary">
     <form id="suggestChannelForm">
@@ -222,11 +228,25 @@
 </div>
 <div class="toast-container position-fixed bottom-0 end-0 p-3"><div id="suggestChannelToast" class="toast text-bg-success border-0" role="status" aria-live="polite"><div class="d-flex"><div class="toast-body">Thanks! Our editors will review it.</div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button></div></div></div>
 {% endif %}
+{% if not niche_admin_operation and niche_page.is_brand_owned %}
+<div class="modal fade" id="manageNicheChannelsModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-lg"><div class="modal-content bg-dark text-light border-secondary">
+    <div class="modal-header border-secondary"><h2 class="modal-title fs-5">Manage channels</h2><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body">
+      <form id="manageChannelAddForm" class="d-flex gap-2 mb-4"><input class="form-control" name="channel" required placeholder="YouTube URL, @handle, or channel ID"><button class="btn btn-success text-nowrap" type="submit">Add channel</button></form>
+      <div class="text-danger small mb-3" id="manageChannelError" hidden></div>
+      <div class="list-group list-group-flush">{% for channel in niche_page.managed_channels %}<div class="list-group-item bg-transparent text-light border-secondary d-flex align-items-center justify-content-between gap-3"><div><a class="text-light fw-bold" href="https://youtube.com/channel/{{ channel.channel_id }}" target="_blank" rel="noopener">{{ channel.name }}</a><div class="customer-niche-muted small">{{ channel.subscribers_display }} subscribers · {{ channel.added_by_label }}</div></div><button class="btn btn-sm btn-outline-danger" type="button" data-remove-niche-channel="{{ channel.channel_id }}">Remove</button></div>{% endfor %}</div>
+      <p class="customer-niche-muted small mt-3 mb-0">Up to 50 channels.</p>
+    </div>
+  </div></div>
+</div>
+{% endif %}
 <script>
 document.querySelectorAll('[data-bs-toggle="popover"]').forEach(function(element){new bootstrap.Popover(element,{sanitize:false})});
 document.querySelectorAll('[data-niche-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-niche-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-niche-panel]').forEach(function(panel){panel.hidden=panel.dataset.nichePanel!==button.dataset.nicheTab})})});
 document.querySelectorAll('[data-recent-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-recent-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-recent-panel]').forEach(function(panel){panel.hidden=panel.dataset.recentPanel!==button.dataset.recentTab})})});
 document.querySelectorAll('[data-recent-expand]').forEach(function(button){button.addEventListener('click',function(){var panel=button.closest('[data-recent-panel]');var expanded=button.getAttribute('aria-expanded')==='true';panel.querySelectorAll('[data-recent-extra]').forEach(function(row){row.hidden=expanded});button.setAttribute('aria-expanded',String(!expanded));button.textContent=expanded?'Show all ('+button.dataset.total+')':'Show less'})});
 var suggestForm=document.getElementById('suggestChannelForm');if(suggestForm){suggestForm.addEventListener('submit',async function(event){event.preventDefault();var button=suggestForm.querySelector('[type="submit"]');var error=document.getElementById('suggestChannelError');button.disabled=true;error.hidden=true;try{var response=await fetch('{{ url_for("video_shorts_bp.customer_niche_suggestion_submit") }}',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({channel:suggestForm.channel.value,note:suggestForm.note.value})});var payload=await response.json();if(!response.ok||!payload.ok)throw new Error(payload.message||'Could not send suggestion.');bootstrap.Modal.getOrCreateInstance(document.getElementById('suggestChannelModal')).hide();suggestForm.reset();bootstrap.Toast.getOrCreateInstance(document.getElementById('suggestChannelToast')).show()}catch(err){error.textContent=err.message;error.hidden=false}finally{button.disabled=false}})}
+var manageForm=document.getElementById('manageChannelAddForm');if(manageForm){manageForm.addEventListener('submit',async function(event){event.preventDefault();var error=document.getElementById('manageChannelError');error.hidden=true;try{var response=await fetch('{{ url_for("video_shorts_bp.customer_brand_niche_add_channel") }}',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({channel:manageForm.channel.value})});var payload=await response.json();if(!response.ok||!payload.ok)throw new Error(payload.message||'Could not add channel.');window.location.reload()}catch(err){error.textContent=err.message;error.hidden=false}});document.querySelectorAll('[data-remove-niche-channel]').forEach(function(button){button.addEventListener('click',async function(){button.disabled=true;var response=await fetch('{{ url_for("video_shorts_bp.customer_brand_niche_remove_channel", channel_id="CHANNEL_ID") }}'.replace('CHANNEL_ID',encodeURIComponent(button.dataset.removeNicheChannel)),{method:'DELETE',credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest'}});var payload=await response.json();if(response.ok&&payload.ok){window.location.reload()}else{error.textContent=payload.message||'Could not remove channel.';error.hidden=false;button.disabled=false}})})}
 </script>
 {% endblock %}

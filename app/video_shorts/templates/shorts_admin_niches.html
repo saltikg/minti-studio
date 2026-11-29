@@ -74,6 +74,14 @@
 {% endblock %}
 
 {% block content %}
+<details class="niche-panel niche-definition" style="margin-bottom:16px">
+  <summary>New niche for a customer</summary>
+  <form class="niche-definition-grid" method="post" action="{{ url_for('video_shorts_bp.admin_create_customer_niche') }}">
+    <div class="niche-field"><label>Customer / brand</label><select name="brand_id" required><option value="">Choose a brand…</option>{% for brand in customer_brands %}<option value="{{ brand.id }}">{{ brand.name }}{% if brand.email %} · {{ brand.email }}{% endif %}</option>{% endfor %}</select></div>
+    <div class="niche-field"><label>Niche name</label><input name="name" required maxlength="120" placeholder="e.g. Women's strength after 40"></div>
+    <div><button class="niche-button include" type="submit">Create &amp; assign niche</button></div>
+  </form>
+</details>
 {% if schema_missing %}
   <div class="niche-panel"><div class="niche-empty">The niche tables or strict-classification columns have not been installed yet.</div></div>
 {% elif not niches %}
@@ -99,17 +107,18 @@
   </details>
   <section class="niche-panel niche-add-channels">
     <h2>Add channels</h2>
-    <div class="niche-muted">One YouTube URL, @handle, channel ID, or exact channel name per line. Added channels are manually included; featured channels are classified normally.</div>
+    <div class="niche-muted">{% if selected.owner_type == 'brand' %}One YouTube URL, @handle, or channel ID per line. Every channel is included directly; classification is skipped.{% else %}One YouTube URL, @handle, channel ID, or exact channel name per line. Added channels are manually included; featured channels are classified normally.{% endif %}</div>
     <form method="post" action="{{ url_for('video_shorts_bp.admin_niche_add_channels') }}">
       <input type="hidden" name="niche" value="{{ selected.slug }}">
       <div class="niche-field"><label for="channels">Channels</label><textarea id="channels" name="channels" required placeholder="@handle&#10;https://youtube.com/channel/UC...&#10;Exact channel name"></textarea></div>
-      <button class="niche-button include" type="submit">Add &amp; classify</button>
+      <button class="niche-button include" type="submit">{{ 'Add channels' if selected.owner_type == 'brand' else 'Add & classify' }}</button>
     </form>
   </section>
   <form class="niche-toolbar" method="get">
     <input type="hidden" name="tab" value="{{ tab }}">
     <div class="niche-field"><label for="niche">Niche</label><select id="niche" name="niche" onchange="window.location.href='{{ url_for('video_shorts_bp.admin_niches') }}?niche=' + encodeURIComponent(this.value)">
-      {% for niche in niches %}<option value="{{ niche.slug }}" {% if selected and selected.slug == niche.slug %}selected{% endif %}>{{ niche.name }}{% if niche.status == 'draft' %} — Draft{% endif %}</option>{% endfor %}
+      <optgroup label="Minti niches">{% for niche in niches if niche.owner_type != 'brand' %}<option value="{{ niche.slug }}" {% if selected and selected.slug == niche.slug %}selected{% endif %}>{{ niche.name }}{% if niche.status == 'draft' %} — Draft{% endif %}</option>{% endfor %}</optgroup>
+      <optgroup label="Customer niches">{% for niche in niches if niche.owner_type == 'brand' %}<option value="{{ niche.slug }}" {% if selected and selected.slug == niche.slug %}selected{% endif %}>{{ niche.name }} — {{ niche.owner_brand_name }}</option>{% endfor %}</optgroup>
     </select></div>
     <div class="niche-field"><label for="snapshot">Snapshot</label><select id="snapshot" name="snapshot" onchange="this.form.submit()">
       {% for snapshot in snapshot_dates %}<option value="{{ snapshot }}" {% if selected and selected.snapshot_date == snapshot %}selected{% endif %}>{{ snapshot }}</option>{% endfor %}
@@ -210,7 +219,7 @@
   </tr></thead><tbody>
   {% for row in rows %}<tr>
     <td>{{ row.rank }}</td>
-    <td class="is-left"><a class="niche-channel" href="{{ row.channel_url }}" target="_blank" rel="noopener">{{ row.title }}</a>{% if row.admin_include %}<div class="niche-subtext">Manually included</div>{% endif %}</td>
+    <td class="is-left"><a class="niche-channel" href="{{ row.channel_url }}" target="_blank" rel="noopener">{{ row.title }}</a>{% if selected.owner_type == 'brand' %}<div class="niche-subtext">Added by {{ 'customer' if row.added_by == 'customer' else 'Minti' }}</div>{% elif row.admin_include %}<div class="niche-subtext">Manually included</div>{% endif %}</td>
     <td class="is-left">{{ row.primary_focus | replace('_', ' ') if row.primary_focus else '—' }}</td>
     {% if channel_type_enabled %}<td class="is-left"><span class="niche-badge channel_type">{{ (row.channel_type or 'other') | replace('_', ' ') }}</span></td>{% endif %}
     <td>core {{ row.on_topic_count | int }}/{{ row.classification_title_count | int }}</td>
@@ -219,11 +228,11 @@
     <td>{{ row.longform_90d | int }}</td><td>{{ row.shorts_90d | int }}</td>
     {% if tab == 'pool' %}<td class="is-left">{% if row.best_short_30d %}<a class="niche-channel" href="https://youtube.com/shorts/{{ row.best_short_30d.video_id }}" target="_blank" rel="noopener">{{ '%.1f'|format(row.best_short_30d.outlier_ratio) }}× · {{ '{:,}'.format(row.best_short_30d.views | int) }} views</a>{% else %}—{% endif %}</td>{% endif %}
     <td class="is-left"><span class="niche-badge {{ row.outreach.key }}">{{ row.outreach.label }}</span>{% if row.outreach.emailed_at %}<div class="niche-subtext">{{ row.outreach.emailed_at.strftime('%b %-d, %Y') }}</div>{% endif %}</td>
-    <td class="is-left"><form class="niche-override" method="post" action="{{ url_for('video_shorts_bp.admin_niche_channel_update') }}">
+    <td class="is-left">{% if selected.owner_type == 'brand' %}<form method="post" action="{{ url_for('video_shorts_bp.admin_brand_niche_remove_channel') }}"><input type="hidden" name="niche" value="{{ selected.slug }}"><input type="hidden" name="youtube_channel_id" value="{{ row.youtube_channel_id }}"><button class="niche-button exclude" type="submit">Remove</button></form>{% else %}<form class="niche-override" method="post" action="{{ url_for('video_shorts_bp.admin_niche_channel_update') }}">
       <input type="hidden" name="niche" value="{{ selected.slug }}"><input type="hidden" name="youtube_channel_id" value="{{ row.youtube_channel_id }}"><input type="hidden" name="snapshot_date" value="{{ row.snapshot_date }}"><input type="hidden" name="return_to" value="{{ request.full_path }}">
       <input class="niche-reason" name="reason" value="{{ row.exclude_reason or '' }}" maxlength="1000" placeholder="Reason required for include/exclude">
       <div class="niche-override-actions"><button class="niche-button include" name="action" value="include" type="submit">Include</button><button class="niche-button exclude" name="action" value="exclude" type="submit">Exclude</button>{% if row.admin_include or row.admin_exclude %}<button class="niche-button clear" name="action" value="clear" type="submit">Clear</button>{% endif %}</div>
-    </form></td>
+    </form>{% endif %}</td>
   </tr>{% endfor %}
   </tbody></table></div>{% else %}<div class="niche-empty">No channels match this view.</div>{% endif %}
   </section>

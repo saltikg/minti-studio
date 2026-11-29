@@ -65,13 +65,20 @@ def _display_title(value: Any) -> str:
 def _classify_candidates(niche_id: Any, candidates: list[dict[str, Any]]) -> dict[str, Any]:
     if not candidates:
         return {"input_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0.0}
-    if _openai_client is None:
-        raise RuntimeError("OpenAI client is required to classify monthly niche winners")
     conn = get_db_readonly()
     try:
+        ownership = conn.execute(
+            "SELECT COALESCE(owner_type,'minti') FROM niches WHERE id=?", [niche_id]
+        ).fetchone() if "owner_type" in table_columns(conn, "niches") else None
         definition = load_niche_definition(conn, niche_id=niche_id)
     finally:
         conn.close()
+    if ownership and str(ownership[0]) == "brand":
+        for row in candidates:
+            row["in_category"] = True
+        return {"input_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0.0}
+    if _openai_client is None:
+        raise RuntimeError("OpenAI client is required to classify monthly niche winners")
     if not definition:
         raise RuntimeError("Stored niche definition is required for monthly winners")
     response = _openai_client.chat.completions.create(

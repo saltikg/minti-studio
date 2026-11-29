@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+
+from app.video_shorts import youtube_api
+from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
+from app.video_shorts.services.render_jobs import (
+    JOB_TYPE_NICHE_BUILD,
+    enqueue_worker_job,
+)
+from app.video_shorts.services.youtube_quota import (
+    record_youtube_data_api_call,
+    research_youtube_api_key,
+    require_youtube_quota_available,
+)
+
+
+FEATURE = "brand_owned_niche"
+MAX_CHANNELS = 50
+_DURATION_RE = re.compile(r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$")
+
+
+class BrandNicheError(ValueError):
+    pass
+
+
+def _slug(value: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", str(value or "").casefold()).strip("-")
+    return (cleaned or "customer-niche")[:70]
+
+
+def list_customer_brands(conn: Any, query: str = "") -> list[dict[str, str]]:
+    params: list[Any] = []
+    where = ""
+    if query.strip():
+        where = "AND (lower(b.name) LIKE ? OR lower(COALESCE(u.email,'')) LIKE ? OR lower(COALESCE(u.name,'')) LIKE ?)"
+        needle = f"%{query.strip().casefold()}%"
+        params = [needle, needle, needle]
+    result = conn.execute(
+        f"""SELECT CAST(b.id AS VARCHAR),b.name,CAST(b.owner_user_id AS VARCHAR),
+                   COALESCE(u.email,''),COALESCE(u.name,'')
+            FROM shorts_brands b LEFT JOIN shorts_users u
+              ON CAST(u.id AS VARCHAR)=CAST(b.owner_user_id AS VARCHAR)
+            WHERE 1=1 {where} ORDER BY lower(b.name) LIMIT 50""", params,
+    )
+    return [
+        {"id": str(row[0]), "name": str(row[1] or "Brand"), "owner_user_id": str(row[2]),
+         "email": str(row[3] or ""), "customer_name": str(row[4] or "")}
+        for row in result.fetchall()
+    ]
+
+
+def create_brand_niche(*, brand_id: str, name: str) -> dict[str, Any]:
+    clean_name = " ".join(str(name or "").split())[:120]
+    if not clean_name:
+        raise BrandNicheError("Enter a niche name.")
+    conn = get_db()
+    try:
+        if not {"owner_type", "owner_brand_id"}.issubset(table_columns(conn, "niches")):
+            raise BrandNicheError("Brand niche migration has not been applied.")
+        brand = conn.execute(
+            "SELECT CAST(id AS VARCHAR),CAST(owner_user_id AS VARCHAR),name FROM shorts_brands WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)",
+            [brand_id],
+        ).fetchone()
+        if not brand:
+            raise BrandNicheError("Brand not found.")
+        existing = conn.execute(
+            "SELECT id,slug FROM niches WHERE owner_type='brand' AND CAST(owner_brand_id AS VARCHAR)=CAST(? AS VARCHAR) LIMIT 1",
+            [brand_id],
+        ).fetchone()
+        if existing:
+            niche_id, niche_slug = existing
+            conn.execute("UPDATE niches SET name=? WHERE id=?", [clean_name, niche_id])
+        else:
+            base = f"brand-{_slug(str(brand[2]))}-{_slug(clean_name)}"
+            niche_slug = base
+            suffix = 1
+            while conn.execute("SELECT 1 FROM niches WHERE slug=?", [niche_slug]).fetchone():
+                suffix += 1
+                niche_slug = f"{base[:64]}-{suffix}"
+            niche_id = conn.execute(
+                """INSERT INTO niches
+                   (slug,name,category,created_at,description,core_topics,adjacent_topics,
+                    excluded_topics,definition_version,language,target_focus,focus_options,
+                    status,search_queries,shorts_views_floor,owner_type,owner_brand_id)
+                   VALUES (?,?,'customer',CURRENT_TIMESTAMP,'',CAST('[]' AS JSON),CAST('[]' AS JSON),
+                           CAST('[]' AS JSON),1,'en','customer',CAST('[]' AS JSON),'active',
+                           CAST('[]' AS JSON),10000,'brand',?) RETURNING id""",
+                [niche_slug, clean_name, brand_id],
+            ).fetchone()[0]
+        conn.execute("UPDATE shorts_brands SET niche_id=?,updated_at=CURRENT_TIMESTAMP WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)", [niche_id, brand_id])
+        conn.commit()
+        return {"id": niche_id, "slug": str(niche_slug), "brand_id": brand_id, "owner_user_id": str(brand[1])}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _parse_channel_input(value: Any) -> tuple[str, str]:
+    raw = " ".join(str(value or "").split())
+    if raw.startswith("UC") and "/" not in raw:
+        return raw, ""
+    if raw.startswith("@"):
+        return "", raw[1:]
+    if "://" not in raw and raw.startswith(("youtube.com/", "www.youtube.com/")):
+        raw = "https://" + raw
+    if "://" in raw:
+        parsed = urlparse(raw)
+        if parsed.netloc.casefold().removeprefix("www.") not in {"youtube.com", "m.youtube.com"}:
+            raise BrandNicheError("Use a YouTube channel URL, @handle, or channel ID.")
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) >= 2 and parts[0] == "channel":
+            return parts[1], ""
+        if parts and parts[0].startswith("@"):
+            return "", parts[0][1:]
+    raise BrandNicheError("Use a YouTube channel URL, @handle, or channel ID.")
+
+
+def _youtube_get(endpoint: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    require_youtube_quota_available(feature=FEATURE, method=method)
+    response = requests.get(
+        f"{youtube_api.YOUTUBE_API_BASE}/{endpoint}",
+        params={**params, "key": research_youtube_api_key()}, timeout=30,
+    )
+    record_youtube_data_api_call(feature=FEATURE, method=method)
+    response.raise_for_status()
+    return response.json() or {}
+
+
+def resolve_channel(value: Any) -> dict[str, Any]:
+    channel_id, handle = _parse_channel_input(value)
+    params: dict[str, Any] = {"part": "snippet,statistics,contentDetails", "maxResults": 1}
+    params["id" if channel_id else "forHandle"] = channel_id or handle
+    item = ((_youtube_get("channels", "channels.list", params).get("items") or [None])[0])
+    if not item:
+        raise BrandNicheError("We couldn't find that YouTube channel.")
+    snippet, stats = item.get("snippet") or {}, item.get("statistics") or {}
+    return {
+        "channel_id": str(item.get("id") or ""), "title": str(snippet.get("title") or ""),
+        "country": str(snippet.get("country") or ""),
+        "subscribers": int(stats.get("subscriberCount") or 0),
+    }
+
+
+def enqueue_niche_build(niche_id: Any, *, mark_change: bool = True) -> dict[str, Any]:
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """SELECT CAST(n.owner_brand_id AS VARCHAR),CAST(b.owner_user_id AS VARCHAR)
+               FROM niches n JOIN shorts_brands b ON CAST(b.id AS VARCHAR)=CAST(n.owner_brand_id AS VARCHAR)
+               WHERE n.id=? AND n.owner_type='brand' LIMIT 1""", [niche_id],
+        ).fetchone()
+        if not row:
+            raise BrandNicheError("Brand-owned niche not found.")
+        increment = 1 if mark_change else 0
+        state = conn.execute(
+            """INSERT INTO niche_build_state(niche_id,requested_revision,status,updated_at)
+               VALUES (?,?, 'queued',CURRENT_TIMESTAMP)
+               ON CONFLICT(niche_id) DO UPDATE SET requested_revision=niche_build_state.requested_revision+?,
+               status=CASE WHEN niche_build_state.status='running' THEN 'running' ELSE 'queued' END,
+               updated_at=CURRENT_TIMESTAMP RETURNING requested_revision""", [niche_id, max(1, increment), increment],
+        ).fetchone()
+        revision = int(state[0])
+        active = []
+        if table_columns(conn, "shorts_render_jobs"):
+            active = conn.execute(
+                "SELECT id,payload_json,status FROM shorts_render_jobs WHERE type=? AND status IN ('queued','processing')",
+                [JOB_TYPE_NICHE_BUILD],
+            ).fetchall()
+        conn.commit()
+    finally:
+        conn.close()
+    for job_id, payload, status in active:
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                payload = {}
+        if str((payload or {}).get("niche_id") or "") == str(niche_id):
+            return {"kind": "existing", "job": {"id": str(job_id), "status": str(status)}}
+    return enqueue_worker_job(
+        user_id=str(row[1]), job_type=JOB_TYPE_NICHE_BUILD,
+        payload={"niche_id": str(niche_id), "brand_id": str(row[0]), "revision": revision, "job_origin": "niche_build"},
+        input_hash=hashlib.sha256(f"niche-build:{niche_id}:{revision}".encode()).hexdigest(),
+        priority=5,
+    )
+
+
+def add_brand_niche_channel(*, niche_id: Any, channel_input: Any, added_by: str, user_id: str = "") -> dict[str, Any]:
+    channel = resolve_channel(channel_input)
+    conn = get_db()
+    try:
+        niche = conn.execute("SELECT owner_type FROM niches WHERE id=?", [niche_id]).fetchone()
+        if not niche or str(niche[0]) != "brand":
+            raise BrandNicheError("This niche cannot be edited directly.")
+        latest = conn.execute("SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?", [niche_id]).fetchone()
+        snapshot = str(latest[0]) if latest and latest[0] else date.today().isoformat()
+        count = conn.execute("SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels WHERE niche_id=? AND snapshot_date=? AND COALESCE(admin_exclude,FALSE)=FALSE", [niche_id, snapshot]).fetchone()
+        if int((count or [0])[0]) >= MAX_CHANNELS:
+            raise BrandNicheError("A customer niche can contain up to 50 channels.")
+        conn.execute(
+            """INSERT INTO niche_channels
+               (niche_id,youtube_channel_id,snapshot_date,title,channel_url,credential,in_niche,
+                presenter,language,subscriber_count,longform_90d,shorts_90d,avg_views_long_90d,
+                avg_views_short_90d,source,replied,admin_note,updated_at,primary_niche,
+                on_topic_share,on_topic_count,entity,reclass_reason,views_90d,admin_exclude,
+                admin_include,exclude_reason,country,audience_language,primary_focus,
+                classification_status,classification_title_count,channel_type,added_by,
+                added_by_user_id,added_at)
+               VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,0,0,?,FALSE,'',CURRENT_TIMESTAMP,
+                       'customer',1,0,'individual','Brand-owned niche: classification skipped',0,FALSE,
+                       TRUE,'',?,'','customer','not_required',0,NULL,?,?,CURRENT_TIMESTAMP)
+               ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
+                 title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,admin_exclude=FALSE,
+                 admin_include=TRUE,added_by=EXCLUDED.added_by,added_by_user_id=EXCLUDED.added_by_user_id,
+                 added_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP""",
+            [niche_id, channel["channel_id"], snapshot, channel["title"],
+             f"https://youtube.com/channel/{channel['channel_id']}", channel["subscribers"],
+             "customer_direct" if added_by == "customer" else "admin_seed", channel["country"],
+             added_by, user_id or None],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    build = enqueue_niche_build(niche_id)
+    return {**channel, "build": build}
+
+
+def remove_brand_niche_channel(*, niche_id: Any, channel_id: str) -> None:
+    conn = get_db()
+    try:
+        result = conn.execute(
+            """UPDATE niche_channels SET admin_exclude=TRUE,updated_at=CURRENT_TIMESTAMP
+               WHERE niche_id=? AND youtube_channel_id=? AND snapshot_date=(
+                 SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?
+               )""",
+            [niche_id, channel_id, niche_id],
+        )
+        if result.rowcount < 1:
+            raise BrandNicheError("Channel not found.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    enqueue_niche_build(niche_id)
+
+
+def niche_build_status(conn: Any, niche_id: Any) -> dict[str, Any]:
+    if not table_columns(conn, "niche_build_state"):
+        return {"building": False, "status": "idle"}
+    row = conn.execute("SELECT requested_revision,completed_revision,status,last_error FROM niche_build_state WHERE niche_id=?", [niche_id]).fetchone()
+    if not row:
+        return {"building": False, "status": "idle"}
+    return {"building": str(row[2]) in {"queued", "running"} or int(row[1]) < int(row[0]),
+            "status": str(row[2]), "last_error": str(row[3] or "")}
+
+
+def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
+    conn = get_db()
+    try:
+        conn.execute("UPDATE niche_build_state SET status='running',started_at=CURRENT_TIMESTAMP,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche_id])
+        niche = conn.execute("SELECT slug FROM niches WHERE id=? AND owner_type='brand'", [niche_id]).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if not niche:
+        raise BrandNicheError("Brand-owned niche not found.")
+    from app.video_shorts.services.niche_admin_seeds import SeedRunner
+    runner = SeedRunner(str(niche[0]))
+    try:
+        channel_refresh = runner.fill_missing_data()
+    finally:
+        runner.close()
+    from app.video_shorts.services.niche_outliers import (
+        classify_cohort_metadata, classify_niche_outlier_topics, generate_niche_outlier_pattern,
+        persist_cohort_metadata, persist_niche_outlier_pattern, persist_niche_outlier_topics,
+        refresh_compute_and_persist,
+    )
+    result = refresh_compute_and_persist(str(niche[0]), date.today())
+    classify_niche_outlier_topics(result); persist_niche_outlier_topics(result)
+    classify_cohort_metadata(result); persist_cohort_metadata(result)
+    pattern = generate_niche_outlier_pattern(result)
+    if pattern:
+        persist_niche_outlier_pattern(pattern)
+    from app.video_shorts.services.niche_short_ideas import compute_niche_short_ideas
+    ideas = compute_niche_short_ideas(str(niche[0]))
+    conn = get_db()
+    try:
+        conn.execute("UPDATE niche_build_state SET completed_revision=?,status=CASE WHEN requested_revision>? THEN 'queued' ELSE 'ready' END,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [revision, revision, niche_id])
+        pending = conn.execute("SELECT requested_revision,status FROM niche_build_state WHERE niche_id=?", [niche_id]).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if pending and str(pending[1]) == "queued":
+        enqueue_niche_build(niche_id, mark_change=False)
+    return {"niche_id": str(niche_id), "revision": revision,
+            "channels": channel_refresh, "rows": len(result.get("rows") or []), "ideas": ideas}
+
+
+def mark_niche_build_failed(niche_id: Any, error: Any) -> None:
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE niche_build_state SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
+            [str(error or "Build failed")[:1000], niche_id],
+        )
+        conn.commit()
+    finally:
+        conn.close()

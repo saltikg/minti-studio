@@ -79,6 +79,7 @@ from app.video_shorts.services.render_jobs import (
     JOB_TYPE_ADMIN_PROXY_TRANSCRIPT,
     JOB_TYPE_NICHE_CAPTION_ARCHIVE,
     JOB_TYPE_NICHE_SHORT_IDEAS,
+    JOB_TYPE_NICHE_BUILD,
     JOB_TYPE_ENRICH_AUTOPILOT_DISCOVERY_EMAILS,
     JOB_TYPE_ENRICH_DISCOVERY_EMAILS,
     JOB_TYPE_GENERATE_COVER,
@@ -1455,6 +1456,19 @@ def _execute_niche_short_ideas_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
     return compute_niche_short_ideas(niche_slug)
 
 
+def _execute_niche_build_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
+    from app.video_shorts.services.brand_owned_niches import execute_niche_build, mark_niche_build_failed
+    payload = job.get("payload") or {}
+    niche_id = str(payload.get("niche_id") or "").strip()
+    if not niche_id:
+        raise PermanentRenderJobError("Niche build job is missing niche_id")
+    try:
+        return execute_niche_build(niche_id, int(payload.get("revision") or 0))
+    except Exception as exc:
+        mark_niche_build_failed(niche_id, exc)
+        raise
+
+
 def _suggest_clip(segments: list[dict], duration_seconds: Any) -> Tuple[float, float, str, str]:
     if segments:
         first = segments[0] or {}
@@ -2390,6 +2404,8 @@ def _process_next_job(
             result = _execute_niche_caption_archive_job(app, job)
         elif job.get("type") == JOB_TYPE_NICHE_SHORT_IDEAS:
             result = _execute_niche_short_ideas_job(app, job)
+        elif job.get("type") == JOB_TYPE_NICHE_BUILD:
+            result = _execute_niche_build_job(app, job)
         elif job.get("type") == JOB_TYPE_NORMALIZE_UPLOAD:
             result = _execute_normalize_upload_job(app, job)
         elif job.get("type") == JOB_TYPE_PREVIEW_FRAME:

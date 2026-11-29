@@ -34,6 +34,13 @@ from app.video_shorts.services.niche_channel_suggestions import (
     decide_channel_suggestion,
     list_niche_suggestions,
 )
+from app.video_shorts.services.brand_owned_niches import (
+    BrandNicheError,
+    add_brand_niche_channel,
+    create_brand_niche,
+    list_customer_brands,
+    remove_brand_niche_channel,
+)
 
 
 @video_shorts_bp.route("/admin/niches", methods=["GET"])
@@ -178,6 +185,8 @@ def admin_niches():
         outlier["rank"] = rank
 
     suggestions = list_niche_suggestions(conn, selected["id"]) if selected else []
+    customer_query = str(request.args.get("customer_q") or "").strip()
+    customer_brands = list_customer_brands(conn, customer_query)
     suggestion_pending_count = sum(row.get("status") == "pending" for row in suggestions)
     if tab in {"top_shorts", "weekly_ideas", "suggestions"}:
         tab_rows = []
@@ -245,7 +254,24 @@ def admin_niches():
         weekly_ideas=weekly_ideas,
         suggestions=suggestions,
         suggestion_pending_count=suggestion_pending_count,
+        customer_brands=customer_brands,
+        customer_query=customer_query,
     )
+
+
+@video_shorts_bp.route("/admin/niches/customer", methods=["POST"])
+@require_admin
+def admin_create_customer_niche():
+    try:
+        niche = create_brand_niche(
+            brand_id=str(request.form.get("brand_id") or "").strip(),
+            name=str(request.form.get("name") or ""),
+        )
+    except BrandNicheError as exc:
+        flash(str(exc), "warning")
+        return redirect(url_for("video_shorts_bp.admin_niches"))
+    flash("Customer niche created and assigned to the brand.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche["slug"]))
 
 
 @video_shorts_bp.route("/admin/niches/suggestions/<suggestion_id>/decision", methods=["POST"])
@@ -425,6 +451,23 @@ def admin_niche_add_channels():
     if len(lines) > 50:
         flash("Add at most 50 channels per submit.", "warning")
         return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+    conn = get_db_readonly()
+    try:
+        niche = conn.execute("SELECT id,COALESCE(owner_type,'minti') FROM niches WHERE slug=?", [niche_slug]).fetchone()
+    finally:
+        conn.close()
+    if niche and str(niche[1]) == "brand":
+        added, unresolved = [], []
+        admin_user_id = str((getattr(g, "vs_current_user", None) or {}).get("id") or "")
+        for line in lines:
+            try:
+                added.append(add_brand_niche_channel(niche_id=niche[0], channel_input=line, added_by="admin", user_id=admin_user_id))
+            except (BrandNicheError, Exception) as exc:
+                unresolved.append(f"{line}: {exc}")
+        flash(f"Added {len(added)} channel(s); classification skipped for this customer niche.", "success")
+        if unresolved:
+            flash("Unresolved: " + ", ".join(unresolved), "warning")
+        return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
     report = add_niche_channels(niche_slug, lines)
     resolved = report.get("resolved") or []
     snowball = report.get("snowball") or []
@@ -439,4 +482,24 @@ def admin_niche_add_channels():
         remaining = report.get("remaining") or []
         suffix = f" Remaining: {', '.join(remaining)}" if remaining else ""
         flash(f"Stopped: {report['stopped_reason']}.{suffix}", "warning")
+    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+
+
+@video_shorts_bp.route("/admin/niches/remove-channel", methods=["POST"])
+@require_admin
+def admin_brand_niche_remove_channel():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    channel_id = str(request.form.get("youtube_channel_id") or "").strip()
+    conn = get_db_readonly()
+    try:
+        niche = conn.execute("SELECT id,owner_type FROM niches WHERE slug=?", [niche_slug]).fetchone()
+    finally:
+        conn.close()
+    if not niche or str(niche[1]) != "brand":
+        abort(400)
+    try:
+        remove_brand_niche_channel(niche_id=niche[0], channel_id=channel_id)
+        flash("Channel removed; niche rebuild queued.", "success")
+    except BrandNicheError as exc:
+        flash(str(exc), "warning")
     return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))

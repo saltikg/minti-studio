@@ -22,6 +22,7 @@ from app.video_shorts.services.niche_weekly_ideas import (
 )
 from app.video_shorts.services.niche_rising_topics import load_rising_topics  # legacy test/extension hook
 from app.video_shorts.services.niches import final_niche_pool, load_niche_snapshot
+from app.video_shorts.services.brand_owned_niches import niche_build_status
 
 
 def compact_number(value: Any) -> str:
@@ -176,7 +177,8 @@ def load_customer_niche_page(
 ) -> dict[str, Any] | None:
     brand = conn.execute(
         """
-        SELECT CAST(b.id AS VARCHAR), b.name, n.id, n.slug, n.name
+        SELECT CAST(b.id AS VARCHAR), b.name, n.id, n.slug, n.name,
+               COALESCE(n.owner_type,'minti'),CAST(n.owner_brand_id AS VARCHAR)
         FROM shorts_brands b
         JOIN niches n ON n.id = b.niche_id
         WHERE CAST(b.id AS VARCHAR) = CAST(? AS VARCHAR)
@@ -191,6 +193,8 @@ def load_customer_niche_page(
     if not niche:
         return None
     ranked_pool = _ranked_pool(snapshot_rows, niche)
+    owner_type = str((brand[5] if len(brand) > 5 else niche.get("owner_type")) or "minti")
+    is_brand_owned = owner_type == "brand"
     publishing_channel_id = brand_publishing_channel_id(conn, owner_user_id, brand_id)
     own_channel_ids = {publishing_channel_id} if publishing_channel_id else set()
     pool_by_channel = {
@@ -270,6 +274,19 @@ def load_customer_niche_page(
         "niche_id": niche["id"],
         "niche_slug": niche["slug"],
         "niche_name": niche["name"],
+        "owner_type": owner_type,
+        "is_brand_owned": is_brand_owned,
+        "build": niche_build_status(conn, niche["id"]) if is_brand_owned else {"building": False},
+        "managed_channels": [
+            {
+                "channel_id": str(row.get("youtube_channel_id") or ""),
+                "name": str(row.get("title") or "Untitled channel"),
+                "subscribers_display": compact_number(row.get("subscriber_count")) if int(row.get("subscriber_count") or 0) else "—",
+                "added_by_label": "Added by you" if row.get("added_by") == "customer" else "Added by Minti",
+            }
+            for row in ranked_pool
+        ] if is_brand_owned else [],
+        "insights_ready": len(ranked_rows) >= 5,
         "pool_size": len(ranked_rows),
         "as_of": as_of,
         "as_of_display": (

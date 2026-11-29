@@ -63,12 +63,21 @@ def list_niches(conn) -> list[dict[str, Any]]:
     columns = table_columns(conn, "niches")
     optional = [name for name in (
         "language", "target_focus", "focus_options", "status",
-        "channel_type_options", "allowed_channel_types",
+        "channel_type_options", "allowed_channel_types", "owner_type", "owner_brand_id",
     ) if name in columns]
-    return _dict_rows(conn.execute(
+    rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
         "FROM niches ORDER BY name ASC"
     ))
+    if "owner_brand_id" in columns:
+        brand_names = {
+            str(row[0]): str(row[1] or "Brand")
+            for row in conn.execute("SELECT CAST(id AS VARCHAR),name FROM shorts_brands").fetchall()
+        }
+        for row in rows:
+            row["owner_type"] = _clean(row.get("owner_type")) or "minti"
+            row["owner_brand_name"] = brand_names.get(_clean(row.get("owner_brand_id")), "")
+    return rows
 
 
 def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -79,6 +88,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "definition_version", "language", "target_focus", "focus_options", "status",
             "search_queries",
             "channel_type_options", "allowed_channel_types", "shorts_views_floor",
+            "owner_type", "owner_brand_id",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -105,6 +115,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "allowed_channel_types": niche.get("allowed_channel_types"),
         "status": _clean(niche.get("status")) or "active",
         "shorts_views_floor": int(niche.get("shorts_views_floor") or 10000),
+        "owner_type": _clean(niche.get("owner_type")) or "minti",
+        "owner_brand_id": _clean(niche.get("owner_brand_id")),
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)
@@ -130,8 +142,10 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
     if not selected_date:
         return selected, []
 
-    channel_type_column = (
-        ", channel_type" if "channel_type" in table_columns(conn, "niche_channels") else ""
+    channel_columns = table_columns(conn, "niche_channels")
+    extra_channel_columns = "".join(
+        f", {name}" for name in ("channel_type", "added_by", "added_by_user_id", "added_at")
+        if name in channel_columns
     )
     result = conn.execute(
         f"""
@@ -143,7 +157,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
                reclass_reason, views_90d, admin_exclude, admin_include,
                exclude_reason, country, audience_language,
                relevance, relevance_reason, primary_focus, classification_status,
-               classification_title_count{channel_type_column}
+               classification_title_count{extra_channel_columns}
         FROM niche_channels
         WHERE niche_id = ? AND snapshot_date = ?
         ORDER BY subscriber_count DESC NULLS LAST, lower(title) ASC
@@ -356,6 +370,8 @@ def is_base_niche_pool_row(row: dict[str, Any], niche: dict[str, Any] | None = N
 
 
 def is_final_niche_pool_row(row: dict[str, Any], niche: dict[str, Any] | None = None) -> bool:
+    if _clean((niche or {}).get("owner_type")) == "brand":
+        return not bool(row.get("admin_exclude"))
     return not bool(row.get("admin_exclude")) and (
         bool(row.get("admin_include")) or is_base_niche_pool_row(row, niche)
     )
