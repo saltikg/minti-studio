@@ -218,7 +218,7 @@ def add_brand_niche_channel(*, niche_id: Any, channel_input: Any, added_by: str,
                 added_by_user_id,added_at)
                VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,0,0,?,FALSE,'',CURRENT_TIMESTAMP,
                        'customer',1,0,'individual','Brand-owned niche: classification skipped',0,FALSE,
-                       TRUE,'',?,'','customer','not_required',0,NULL,?,?,CURRENT_TIMESTAMP)
+                       TRUE,'',?,'','customer','classified',0,NULL,?,?,CURRENT_TIMESTAMP)
                ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
                  title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,admin_exclude=FALSE,
                  admin_include=TRUE,added_by=EXCLUDED.added_by,added_by_user_id=EXCLUDED.added_by_user_id,
