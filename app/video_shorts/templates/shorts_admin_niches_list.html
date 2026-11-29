@@ -1,0 +1,32 @@
+{% extends "vs_admin_base.html" %}
+{% block title %}Niches{% endblock %}
+{% block admin_heading %}Niches{% endblock %}
+{% block admin_subheading %}<p>Peer groups we track for customers.</p>{% endblock %}
+{% block extra_styles %}
+<style>
+  .nl-head{display:flex;justify-content:flex-end;margin:-58px 0 26px}.nl-button{background:#2dd4bf;border:0;border-radius:10px;color:#06221d;cursor:pointer;font-weight:800;padding:11px 17px}.nl-panel{background:rgba(8,14,22,.76);border:1px solid rgba(255,255,255,.09);border-radius:16px;overflow:hidden}.nl-table{border-collapse:collapse;color:#e8edf2;width:100%}.nl-table th{background:rgba(255,255,255,.03);color:rgba(255,255,255,.55);font-size:11px;letter-spacing:.04em;padding:12px 16px;text-align:left;text-transform:uppercase}.nl-table td{border-top:1px solid rgba(255,255,255,.08);padding:15px 16px}.nl-row{cursor:pointer}.nl-row:hover{background:rgba(45,212,191,.05)}.nl-name{color:#e8edf2;font-weight:750;text-decoration:none}.nl-pill{border-radius:999px;display:inline-block;font-size:11px;font-weight:750;padding:4px 8px}.nl-pill.minti{background:#dbeafe;color:#1d4ed8}.nl-pill.customer{background:#dcfce7;color:#166534}.nl-status{color:#94a3b8}.nl-status.ready{color:#86efac}.nl-status.building{color:#fde68a}.nl-empty{color:#94a3b8;padding:42px;text-align:center}.nl-modal[hidden]{display:none}.nl-modal{align-items:center;background:rgba(0,0,0,.68);display:flex;inset:0;justify-content:center;position:fixed;z-index:1000}.nl-dialog{background:#101924;border:1px solid rgba(255,255,255,.12);border-radius:18px;box-shadow:0 30px 80px rgba(0,0,0,.5);max-width:520px;padding:24px;width:calc(100% - 32px)}.nl-dialog h2{color:#f8fafc;margin:0 0 18px}.nl-field{margin-bottom:16px}.nl-field label{color:#cbd5e1;display:block;font-size:12px;font-weight:700;margin-bottom:6px}.nl-field input{background:#fff;border:1px solid #cbd5e1;border-radius:9px;color:#111827;padding:10px 12px;width:100%}.nl-results{background:#fff;border-radius:9px;box-shadow:0 12px 30px rgba(0,0,0,.25);margin-top:5px;max-height:260px;overflow:auto}.nl-result{background:#fff;border:0;border-bottom:1px solid #e2e8f0;color:#1f2937;cursor:pointer;display:block;padding:10px 12px;text-align:left;width:100%}.nl-result:hover{background:#f0fdfa}.nl-helper{color:#94a3b8;font-size:13px;margin:4px 0 18px}.nl-actions{display:flex;gap:10px;justify-content:flex-end}.nl-cancel{background:transparent;border:1px solid rgba(255,255,255,.18);border-radius:9px;color:#cbd5e1;cursor:pointer;padding:10px 14px}
+</style>
+{% endblock %}
+{% block content %}
+<div class="nl-head"><button class="nl-button" id="new-niche-open" type="button">+ New niche</button></div>
+<section class="nl-panel">{% if niches %}<table class="nl-table"><thead><tr><th>Niche</th><th>Type</th><th>Channels</th><th>Assigned to</th><th>Updated</th><th>Status</th></tr></thead><tbody>
+  {% for niche in niches %}<tr class="nl-row" data-href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=niche.slug) }}"><td><a class="nl-name" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=niche.slug) }}">{{ niche.name }}</a></td><td><span class="nl-pill {{ 'customer' if niche.owner_type == 'brand' else 'minti' }}">{{ 'Customer' if niche.owner_type == 'brand' else 'Minti' }}</span></td><td>{{ niche.channel_count }}</td><td>{{ niche.assigned_brands | join(', ') if niche.assigned_brands else '—' }}</td><td>{{ niche.updated_at.strftime('%b %-d, %Y') if niche.updated_at else '—' }}</td><td>{% if niche.channel_count < 5 %}<span class="nl-status">Needs {{ 5 - niche.channel_count }}+ channels</span>{% elif niche.build.building %}<span class="nl-status building">Building…</span>{% else %}<span class="nl-status ready">Ready</span>{% endif %}</td></tr>{% endfor %}
+  </tbody></table>{% else %}<div class="nl-empty">No niches are available.</div>{% endif %}
+</section>
+<div class="nl-modal" id="new-niche-modal" hidden role="dialog" aria-modal="true" aria-labelledby="new-niche-title"><div class="nl-dialog">
+  <h2 id="new-niche-title">New niche</h2>
+  <form method="post" action="{{ url_for('video_shorts_bp.admin_create_customer_niche') }}">
+    <div class="nl-field"><label for="customer-combobox">Customer</label><input id="customer-combobox" type="search" autocomplete="off" placeholder="Type name, email or brand" required aria-autocomplete="list"><input id="customer-brand-id" name="brand_id" type="hidden" required><div class="nl-results" id="customer-results" hidden></div></div>
+    <div class="nl-field"><label for="niche-name">Niche name</label><input id="niche-name" name="name" maxlength="120" required></div>
+    <p class="nl-helper">Next you'll add the YouTube channels that belong to this niche.</p>
+    <div class="nl-actions"><button class="nl-cancel" id="new-niche-close" type="button">Cancel</button><button class="nl-button" type="submit">Create niche →</button></div>
+  </form>
+</div></div>
+<script>
+(()=>{const modal=document.getElementById('new-niche-modal'),open=document.getElementById('new-niche-open'),close=document.getElementById('new-niche-close'),input=document.getElementById('customer-combobox'),hidden=document.getElementById('customer-brand-id'),results=document.getElementById('customer-results');let timer;
+const show=()=>{modal.hidden=false;setTimeout(()=>input.focus(),0)},hide=()=>{modal.hidden=true};open.addEventListener('click',show);close.addEventListener('click',hide);modal.addEventListener('click',e=>{if(e.target===modal)hide()});document.querySelectorAll('.nl-row').forEach(row=>row.addEventListener('click',e=>{if(!e.target.closest('a'))location.href=row.dataset.href}));
+input.addEventListener('input',()=>{hidden.value='';clearTimeout(timer);const q=input.value.trim();if(q.length<2){results.hidden=true;return}timer=setTimeout(async()=>{const response=await fetch(`{{ url_for('video_shorts_bp.admin_niche_customer_search') }}?q=${encodeURIComponent(q)}`);const data=await response.json();results.replaceChildren(...data.results.map(item=>{const button=document.createElement('button');button.type='button';button.className='nl-result';button.textContent=item.label;button.addEventListener('click',()=>{input.value=item.label;hidden.value=item.id;results.hidden=true});return button}));results.hidden=!data.results.length},250)});
+{% if request.args.get('new') %}show();{% endif %}
+})();
+</script>
+{% endblock %}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from flask import abort, flash, g, redirect, render_template, request, url_for
+from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes.auth import require_admin
@@ -40,12 +40,133 @@ from app.video_shorts.services.brand_owned_niches import (
     create_brand_niche,
     list_customer_brands,
     remove_brand_niche_channel,
+    niche_build_status,
 )
+
+
+@video_shorts_bp.app_context_processor
+def inject_admin_niche_navigation():
+    if not request.path.startswith("/video_shorts/admin"):
+        return {}
+    conn = None
+    try:
+        conn = get_db_readonly()
+        if not table_columns(conn, "niche_channel_suggestions"):
+            count = 0
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM niche_channel_suggestions WHERE status='pending'"
+            ).fetchone()
+            count = int((row or [0])[0])
+    except Exception:
+        current_app.logger.exception("Could not load pending niche suggestion count")
+        count = 0
+    finally:
+        if conn is not None:
+            conn.close()
+    return {"admin_niche_suggestion_pending_count": count}
 
 
 @video_shorts_bp.route("/admin/niches", methods=["GET"])
 @require_admin
 def admin_niches():
+    legacy_slug = str(request.args.get("niche") or "").strip()
+    if legacy_slug:
+        legacy_tab = str(request.args.get("tab") or "").strip()
+        tab_map = {
+            "top_shorts": "working", "weekly_ideas": "ideas",
+            "suggestions": "channels", "pool": "channels",
+            "near_misses": "channels", "faceless_story": "channels", "excluded": "channels",
+        }
+        args = request.args.to_dict(flat=True)
+        args.pop("niche", None)
+        args["tab"] = tab_map.get(legacy_tab, "channels")
+        if legacy_tab in {"near_misses", "faceless_story", "excluded"}:
+            args["channel_view"] = legacy_tab
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=legacy_slug, **args), code=302)
+    conn = get_db_readonly()
+    try:
+        niches = list_niches(conn)
+        brand_rows = conn.execute(
+            """SELECT CAST(niche_id AS VARCHAR),name FROM shorts_brands
+               WHERE niche_id IS NOT NULL ORDER BY lower(name)"""
+        ).fetchall()
+        brands_by_niche: dict[str, list[str]] = {}
+        for niche_id, brand_name in brand_rows:
+            brands_by_niche.setdefault(str(niche_id), []).append(str(brand_name or "Brand"))
+        build_state_ready = bool(table_columns(conn, "niche_build_state"))
+        outlier_ready = bool(table_columns(conn, "niche_outlier_shorts"))
+        for niche in niches:
+            selected, snapshot_rows = load_niche_snapshot(conn, niche["slug"])
+            pool = final_niche_pool(snapshot_rows, clinicians_only=False, niche=selected)
+            niche["channel_count"] = len(pool)
+            niche["assigned_brands"] = brands_by_niche.get(str(niche["id"]), [])
+            niche["build"] = niche_build_status(conn, niche["id"]) if niche.get("owner_type") == "brand" else {"building": False}
+            latest_channel = conn.execute(
+                "SELECT MAX(updated_at) FROM niche_channels WHERE niche_id=?", [niche["id"]]
+            ).fetchone()
+            latest_build = None
+            if niche.get("owner_type") == "brand" and build_state_ready:
+                latest_build = conn.execute(
+                    "SELECT completed_at FROM niche_build_state WHERE niche_id=?", [niche["id"]]
+                ).fetchone()
+            elif outlier_ready:
+                latest_build = conn.execute(
+                    "SELECT MAX(as_of) FROM niche_outlier_shorts WHERE niche_id=?", [niche["id"]]
+                ).fetchone()
+            niche["updated_at"] = (
+                latest_build[0] if latest_build and latest_build[0] else
+                (latest_channel[0] if latest_channel else None)
+            )
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM niche_channel_suggestions WHERE status='pending'"
+        ).fetchone() if table_columns(conn, "niche_channel_suggestions") else (0,)
+        pending_count = int((pending or [0])[0])
+        customer_brands = list_customer_brands(conn)
+    finally:
+        conn.close()
+    return render_template(
+        "shorts_admin_niches_list.html", admin_title="Niches", niches=niches,
+        pending_count=pending_count, customer_brands=customer_brands,
+    )
+
+
+@video_shorts_bp.route("/admin/niches/customers", methods=["GET"])
+@require_admin
+def admin_niche_customer_search():
+    query = str(request.args.get("q") or "").strip()
+    conn = get_db_readonly()
+    try:
+        rows = list_customer_brands(conn, query)[:8] if len(query) >= 2 else []
+    finally:
+        conn.close()
+    return jsonify(results=[{"id": row["id"], "label": f'{row["name"]} · {row["email"] or "No email"}'} for row in rows])
+
+
+@video_shorts_bp.route("/admin/niches/suggestions", methods=["GET"])
+@require_admin
+def admin_niche_suggestions():
+    conn = get_db_readonly()
+    try:
+        niches = list_niches(conn)
+        selected_slug = str(request.args.get("niche") or "").strip()
+        selected = next((row for row in niches if row["slug"] == selected_slug), None)
+        suggestions = list_niche_suggestions(conn, selected["id"] if selected else None)
+        pending_count = sum(row.get("status") == "pending" for row in suggestions)
+        if selected is None:
+            pending = conn.execute("SELECT COUNT(*) FROM niche_channel_suggestions WHERE status='pending'").fetchone() if table_columns(conn, "niche_channel_suggestions") else (0,)
+            pending_count = int((pending or [0])[0])
+    finally:
+        conn.close()
+    return render_template(
+        "shorts_admin_niche_suggestions.html", admin_title="Suggestions", niches=niches,
+        selected=selected, suggestions=suggestions, pending_count=pending_count,
+    )
+
+
+@video_shorts_bp.route("/admin/niches/<slug>", methods=["GET"])
+@require_admin
+def admin_niche_detail(slug: str):
     conn = get_db_readonly()
     niche_channel_columns = table_columns(conn, "niche_channels")
     niche_columns = table_columns(conn, "niches")
@@ -86,15 +207,19 @@ def admin_niches():
         )
 
     niches = list_niches(conn)
-    selected_slug = str(request.args.get("niche") or (niches[0]["slug"] if niches else "")).strip()
+    selected_slug = str(slug or "").strip()
     selected, rows = load_niche_snapshot(conn, selected_slug, str(request.args.get("snapshot") or ""))
-    if selected is None and niches:
-        selected, rows = load_niche_snapshot(conn, niches[0]["slug"])
-        selected_slug = niches[0]["slug"]
+    if selected is None:
+        abort(404)
 
-    tab = str(request.args.get("tab") or "pool").strip().lower()
+    section = str(request.args.get("tab") or "channels").strip().lower()
+    if section not in {"channels", "working", "ideas", "settings"}:
+        section = "channels"
+    tab = {
+        "working": "top_shorts", "ideas": "weekly_ideas", "settings": "settings",
+    }.get(section, str(request.args.get("channel_view") or "pool").strip().lower())
     channel_type_enabled = bool(selected and selected.get("channel_type_options") is not None)
-    if tab not in {"pool", "top_shorts", "weekly_ideas", "suggestions", "excluded", "near_misses", "faceless_story"}:
+    if tab not in {"pool", "top_shorts", "weekly_ideas", "settings", "excluded", "near_misses", "faceless_story"}:
         tab = "pool"
     if tab == "faceless_story" and not channel_type_enabled:
         tab = "pool"
@@ -184,11 +309,15 @@ def admin_niches():
     for rank, outlier in enumerate(outlier_rows, start=1):
         outlier["rank"] = rank
 
-    suggestions = list_niche_suggestions(conn, selected["id"]) if selected else []
-    customer_query = str(request.args.get("customer_q") or "").strip()
-    customer_brands = list_customer_brands(conn, customer_query)
-    suggestion_pending_count = sum(row.get("status") == "pending" for row in suggestions)
-    if tab in {"top_shorts", "weekly_ideas", "suggestions"}:
+    assigned_brands = [
+        {"id": str(row[0]), "name": str(row[1] or "Brand"), "owner_user_id": str(row[2] or "")}
+        for row in conn.execute(
+            "SELECT CAST(id AS VARCHAR),name,CAST(owner_user_id AS VARCHAR) FROM shorts_brands WHERE niche_id=? ORDER BY lower(name)",
+            [selected["id"]],
+        ).fetchall()
+    ]
+    customer_brands = list_customer_brands(conn)
+    if tab in {"top_shorts", "weekly_ideas", "settings"}:
         tab_rows = []
     elif tab == "faceless_story":
         tab_rows = [row for row in rows if row.get("channel_type") == "faceless_story"]
@@ -232,6 +361,9 @@ def admin_niches():
         pool_size=len(pool),
         kpis=pool_kpis(pool),
         tab=tab,
+        section=section,
+        assigned_brands=assigned_brands,
+        build=niche_build_status(conn, selected["id"]) if selected.get("owner_type") == "brand" else {"building": False},
         excluded_count=len(excluded_niche_rows(rows, clinicians_only=False)),
         near_miss_count=len(near_miss_niche_rows(rows, clinicians_only=False, niche=selected)),
         faceless_story_count=sum(row.get("channel_type") == "faceless_story" for row in rows),
@@ -252,10 +384,7 @@ def admin_niches():
         short_view=short_view,
         ideas_as_of=ideas_as_of,
         weekly_ideas=weekly_ideas,
-        suggestions=suggestions,
-        suggestion_pending_count=suggestion_pending_count,
         customer_brands=customer_brands,
-        customer_query=customer_query,
     )
 
 
@@ -269,9 +398,91 @@ def admin_create_customer_niche():
         )
     except BrandNicheError as exc:
         flash(str(exc), "warning")
-        return redirect(url_for("video_shorts_bp.admin_niches"))
+        return redirect(url_for("video_shorts_bp.admin_niches", new="1"))
     flash("Customer niche created and assigned to the brand.", "success")
-    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche["slug"]))
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche["slug"], tab="channels", focus="add"))
+
+
+@video_shorts_bp.route("/admin/niches/settings", methods=["POST"])
+@require_admin
+def admin_niche_settings():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    name = " ".join(str(request.form.get("name") or "").split())[:120]
+    if not niche_slug or not name:
+        abort(400)
+    conn = get_db()
+    try:
+        result = conn.execute(
+            "UPDATE niches SET name=? WHERE slug=?", [name, niche_slug]
+        )
+        if result.rowcount != 1:
+            abort(404)
+        conn.commit()
+    finally:
+        conn.close()
+    flash("Niche name updated.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/assignments", methods=["POST"])
+@require_admin
+def admin_niche_assignments():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    requested_ids = {str(value).strip() for value in request.form.getlist("brand_ids") if str(value).strip()}
+    conn = get_db()
+    try:
+        niche = conn.execute("SELECT id,COALESCE(owner_type,'minti') FROM niches WHERE slug=?", [niche_slug]).fetchone()
+        if not niche:
+            abort(404)
+        valid_ids = {
+            str(row[0]) for row in conn.execute("SELECT CAST(id AS VARCHAR) FROM shorts_brands").fetchall()
+        }
+        if not requested_ids.issubset(valid_ids):
+            abort(400)
+        conn.execute("UPDATE shorts_brands SET niche_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche[0]])
+        for brand_id in requested_ids:
+            conn.execute(
+                "UPDATE shorts_brands SET niche_id=?,updated_at=CURRENT_TIMESTAMP WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)",
+                [niche[0], brand_id],
+            )
+        if str(niche[1]) == "brand":
+            conn.execute(
+                "UPDATE niches SET owner_brand_id=? WHERE id=?",
+                [sorted(requested_ids)[0] if requested_ids else None, niche[0]],
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    flash("Brand assignments updated.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/delete", methods=["POST"])
+@require_admin
+def admin_niche_delete():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    confirmation = " ".join(str(request.form.get("confirmation") or "").split())
+    conn = get_db()
+    try:
+        niche = conn.execute("SELECT id,name FROM niches WHERE slug=?", [niche_slug]).fetchone()
+        if not niche:
+            abort(404)
+        if confirmation != str(niche[1]):
+            flash("Type the exact niche name to confirm deletion.", "warning")
+            return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+        conn.execute("UPDATE shorts_brands SET niche_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche[0]])
+        conn.execute("DELETE FROM niches WHERE id=?", [niche[0]])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    flash("Niche deleted.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niches"))
 
 
 @video_shorts_bp.route("/admin/niches/suggestions/<suggestion_id>/decision", methods=["POST"])
@@ -292,7 +503,7 @@ def admin_niche_suggestion_decision(suggestion_id: str):
         flash(str(exc), "warning")
     else:
         flash("Suggestion approved and added." if action == "include" else "Suggestion rejected.", "success")
-    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug, tab="suggestions"))
+    return redirect(url_for("video_shorts_bp.admin_niche_suggestions", niche=niche_slug))
 
 
 @video_shorts_bp.route("/admin/niches/definition", methods=["POST"])
@@ -326,14 +537,14 @@ def admin_niche_definition_update():
     except ValueError as exc:
         conn.rollback()
         flash(str(exc), "warning")
-        return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
     flash(f"Niche definition saved as version {version}.", "success")
-    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
 
 
 @video_shorts_bp.route("/admin/niches/short-topic", methods=["POST"])
@@ -383,7 +594,7 @@ def admin_niche_short_topic_update():
     return_to = str(request.form.get("return_to") or "").strip()
     if not return_to.startswith("/video_shorts/admin/niches"):
         return_to = url_for(
-            "video_shorts_bp.admin_niches", niche=niche_slug, tab="top_shorts"
+            "video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="working"
         )
     return redirect(return_to)
 
@@ -404,7 +615,7 @@ def admin_niche_channel_update():
         flash("Add a reason before applying an override.", "warning")
         return_to = str(request.form.get("return_to") or "").strip()
         if not return_to.startswith("/video_shorts/admin/niches"):
-            return_to = url_for("video_shorts_bp.admin_niches", niche=niche_slug)
+            return_to = url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels")
         return redirect(return_to)
     admin_exclude = action == "exclude"
     admin_include = action == "include"
@@ -433,7 +644,7 @@ def admin_niche_channel_update():
     flash("Niche override updated.", "success")
     return_to = str(request.form.get("return_to") or "").strip()
     if not return_to.startswith("/video_shorts/admin/niches"):
-        return_to = url_for("video_shorts_bp.admin_niches", niche=niche_slug)
+        return_to = url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels")
     return redirect(return_to)
 
 
@@ -450,7 +661,7 @@ def admin_niche_add_channels():
         abort(400)
     if len(lines) > 50:
         flash("Add at most 50 channels per submit.", "warning")
-        return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels"))
     conn = get_db_readonly()
     try:
         niche = conn.execute("SELECT id,COALESCE(owner_type,'minti') FROM niches WHERE slug=?", [niche_slug]).fetchone()
@@ -467,7 +678,7 @@ def admin_niche_add_channels():
         flash(f"Added {len(added)} channel(s); classification skipped for this customer niche.", "success")
         if unresolved:
             flash("Unresolved: " + ", ".join(unresolved), "warning")
-        return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels"))
     report = add_niche_channels(niche_slug, lines)
     resolved = report.get("resolved") or []
     snowball = report.get("snowball") or []
@@ -482,7 +693,7 @@ def admin_niche_add_channels():
         remaining = report.get("remaining") or []
         suffix = f" Remaining: {', '.join(remaining)}" if remaining else ""
         flash(f"Stopped: {report['stopped_reason']}.{suffix}", "warning")
-    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels"))
 
 
 @video_shorts_bp.route("/admin/niches/remove-channel", methods=["POST"])
@@ -502,4 +713,4 @@ def admin_brand_niche_remove_channel():
         flash("Channel removed; niche rebuild queued.", "success")
     except BrandNicheError as exc:
         flash(str(exc), "warning")
-    return redirect(url_for("video_shorts_bp.admin_niches", niche=niche_slug))
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels"))

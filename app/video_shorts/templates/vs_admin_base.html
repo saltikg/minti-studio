@@ -202,14 +202,6 @@
         <div class="vs-admin-nav-group">
           <div class="vs-admin-nav-heading">Funnel</div>
           <a
-            href="{{ url_for('video_shorts_bp.admin_niches') }}"
-            class="vs-admin-nav-link {% if request.path.startswith('/video_shorts/admin/niches') %}is-active{% endif %}">
-            <span aria-hidden="true">●</span>
-            <span class="vs-admin-nav-label">
-              <span>Niches</span>
-            </span>
-          </a>
-          <a
             href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline') }}"
             class="vs-admin-nav-link {% if request.path.startswith('/video_shorts/admin/lead-pipeline') %}is-active{% endif %}">
             <span aria-hidden="true">●</span>
@@ -248,6 +240,15 @@
             <span class="vs-admin-nav-label">
               <span>Share Links</span>
             </span>
+          </a>
+        </div>
+        <div class="vs-admin-nav-group">
+          <div class="vs-admin-nav-heading">Niches</div>
+          <a href="{{ url_for('video_shorts_bp.admin_niches') }}" class="vs-admin-nav-link {% if request.endpoint in ['video_shorts_bp.admin_niches','video_shorts_bp.admin_niche_detail'] %}is-active{% endif %}">
+            <span aria-hidden="true">●</span><span class="vs-admin-nav-label"><span>All niches</span></span>
+          </a>
+          <a href="{{ url_for('video_shorts_bp.admin_niche_suggestions') }}" class="vs-admin-nav-link {% if request.endpoint == 'video_shorts_bp.admin_niche_suggestions' %}is-active{% endif %}">
+            <span aria-hidden="true">●</span><span class="vs-admin-nav-label"><span>Suggestions</span>{% if admin_niche_suggestion_pending_count %}<span class="vs-admin-nav-badge">{{ admin_niche_suggestion_pending_count }}</span>{% endif %}</span>
           </a>
         </div>
 

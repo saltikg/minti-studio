@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from flask import Flask, g
+
+from app.video_shorts import video_shorts_bp
+from app.video_shorts.routes import admin_niches
+
+
+class _Connection:
+    def close(self):
+        return None
+
+
+def _app():
+    app = Flask(__name__)
+    app.secret_key = "admin-niches-test"
+
+    @app.before_request
+    def actor():
+        g.vs_current_user = {"id": "admin-1", "role": "admin"}
+
+    app.register_blueprint(video_shorts_bp, url_prefix="/video_shorts")
+    return app
+
+
+def test_legacy_niche_url_redirects_to_detail_route():
+    response = _app().test_client().get(
+        "/video_shorts/admin/niches?niche=menopause-hormones&tab=top_shorts&cohort=2026-11-09"
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith(
+        "/video_shorts/admin/niches/menopause-hormones?tab=working&cohort=2026-11-09"
+    )
+
+
+def test_customer_combobox_search_is_debounced_server_side_to_eight(monkeypatch):
+    monkeypatch.setattr(admin_niches, "get_db_readonly", lambda: _Connection())
+    monkeypatch.setattr(
+        admin_niches,
+        "list_customer_brands",
+        lambda _conn, _query: [
+            {"id": str(index), "name": f"Brand {index}", "email": f"{index}@example.com"}
+            for index in range(12)
+        ],
+    )
+    response = _app().test_client().get("/video_shorts/admin/niches/customers?q=shelley")
+    assert response.status_code == 200
+    assert len(response.get_json()["results"]) == 8
+
+
+def test_admin_niche_routes_are_separate_list_detail_and_suggestions():
+    rules = {rule.rule: rule.endpoint for rule in _app().url_map.iter_rules()}
+    assert rules["/video_shorts/admin/niches"] == "video_shorts_bp.admin_niches"
+    assert rules["/video_shorts/admin/niches/<slug>"] == "video_shorts_bp.admin_niche_detail"
+    assert rules["/video_shorts/admin/niches/suggestions"] == "video_shorts_bp.admin_niche_suggestions"

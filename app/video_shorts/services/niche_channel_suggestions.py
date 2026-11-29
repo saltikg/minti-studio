@@ -140,14 +140,20 @@ def submit_channel_suggestion(
 def list_niche_suggestions(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
     if not table_columns(conn, TABLE):
         return []
+    where = ""
+    params: list[Any] = []
+    if niche_id is not None:
+        where = "WHERE CAST(s.niche_id AS VARCHAR)=CAST(? AS VARCHAR)"
+        params = [str(niche_id)]
     result = conn.execute(
         f"""SELECT s.id,s.channel_id,s.channel_title,s.subscriber_count,s.input_url,s.note,
                    s.status,s.auto_verdict,s.auto_reason,s.reason,s.created_at,s.decided_at,
-                   b.name AS brand_name
+                   b.name AS brand_name,n.name AS niche_name,n.slug AS niche_slug
             FROM {TABLE} s LEFT JOIN shorts_brands b ON CAST(b.id AS VARCHAR)=CAST(s.brand_id AS VARCHAR)
-            WHERE CAST(s.niche_id AS VARCHAR)=CAST(? AS VARCHAR)
+            LEFT JOIN niches n ON CAST(n.id AS VARCHAR)=CAST(s.niche_id AS VARCHAR)
+            {where}
             ORDER BY CASE s.status WHEN 'pending' THEN 0 ELSE 1 END,s.created_at DESC""",
-        [str(niche_id)],
+        params,
     )
     keys = [item[0] for item in result.description]
     return [dict(zip(keys, row)) for row in result.fetchall()]
