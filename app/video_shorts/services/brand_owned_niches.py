@@ -22,7 +22,7 @@ from app.video_shorts.services.youtube_quota import (
 )
 
 
-FEATURE = "brand_owned_niche"
+FEATURE = "brand_owned_niche_research_project"
 MAX_CHANNELS = 50
 _DURATION_RE = re.compile(r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$")
 

@@ -877,13 +877,31 @@ def classify_niche_outlier_topics(
     cache_root: Path | None = None,
     client=None,
 ) -> dict[str, Any]:
-    selected_client = client or _openai_client
-    if selected_client is None:
-        raise NicheOutlierError("OpenAI client is not configured")
     decisions = []
     input_tokens = 0
     output_tokens = 0
     rows = result.get("rows") or []
+    if result.get("niche_id") is not None:
+        conn = get_db_readonly()
+        try:
+            ownership = conn.execute(
+                "SELECT COALESCE(owner_type,'minti') FROM niches WHERE id=?",
+                [result["niche_id"]],
+            ).fetchone() if "owner_type" in table_columns(conn, "niches") else None
+        finally:
+            conn.close()
+        if ownership and str(ownership[0]) == "brand":
+            for row in rows:
+                row["llm_in_category"] = True
+                row["in_category"] = True
+                row["on_topic"] = True
+                row["topic_status"] = "on_topic"
+                decisions.append({"video_id": str(row.get("video_id") or ""), "in_category": True})
+            return {"decisions": decisions, "input_tokens": 0, "output_tokens": 0,
+                    "estimated_cost_usd": 0.0, "classification_skipped": True}
+    selected_client = client or _openai_client
+    if selected_client is None:
+        raise NicheOutlierError("OpenAI client is not configured")
     snippets = _cached_video_snippets(
         {str(row.get("video_id") or "") for row in rows}, cache_root
     )
