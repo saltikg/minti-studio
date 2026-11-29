@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from app.video_shorts.services.brand_owned_niches import BrandNicheError, _parse_channel_input
+from app.video_shorts.services.brand_owned_niches import (
+    BrandNicheError,
+    _parse_channel_input,
+    ensure_brand_niche_own_channel,
+)
 from app.video_shorts.services.niches import is_final_niche_pool_row
-from app.video_shorts.services import niche_outliers
+from app.video_shorts.services import brand_niches, brand_owned_niches, niche_outliers
 
 
 def test_brand_owned_niche_includes_every_non_removed_channel():
@@ -54,3 +58,52 @@ def test_brand_niche_short_topic_classification_is_skipped(monkeypatch):
     usage = niche_outliers.classify_niche_outlier_topics(result, client=None)
     assert usage["classification_skipped"] is True
     assert result["rows"][0]["in_category"] is True
+
+
+def test_connected_channel_is_inserted_as_system_without_using_peer_slot(monkeypatch):
+    class Result:
+        def __init__(self, row=None):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class Connection:
+        def __init__(self, phase):
+            self.phase = phase
+            self.statements = []
+
+        def execute(self, sql, params=None):
+            self.statements.append((sql, params))
+            if "SELECT CAST(n.owner_brand_id" in sql:
+                return Result(("brand-1", "owner-1"))
+            if "SELECT MAX(snapshot_date)" in sql:
+                return Result(("2026-11-28",))
+            if "SELECT title,subscriber_count,country" in sql:
+                return Result(None)
+            return Result()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    lookup_connection = Connection("lookup")
+    write_connection = Connection("insert")
+    connections = [lookup_connection, write_connection]
+    monkeypatch.setattr(brand_owned_niches, "get_db", lambda: connections.pop(0))
+    monkeypatch.setattr(brand_niches, "brand_publishing_channel_id", lambda *_args: "UC-OWN")
+    monkeypatch.setattr(
+        brand_owned_niches, "resolve_channel",
+        lambda value: {"channel_id": value, "title": "Own", "subscribers": 123, "country": "US"},
+    )
+
+    result = ensure_brand_niche_own_channel(7)
+
+    assert result["channel_id"] == "UC-OWN"
+    insert = next(item for item in write_connection.statements if "INSERT INTO niche_channels" in item[0])
+    assert insert[1][-2] == "system"

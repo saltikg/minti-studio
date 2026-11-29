@@ -102,6 +102,10 @@ def admin_niches():
             selected, snapshot_rows = load_niche_snapshot(conn, niche["slug"])
             pool = final_niche_pool(snapshot_rows, clinicians_only=False, niche=selected)
             niche["channel_count"] = len(pool)
+            niche["minimum_channel_count"] = (
+                sum(str(row.get("added_by") or "") != "system" for row in pool)
+                if niche.get("owner_type") == "brand" else len(pool)
+            )
             niche["assigned_brands"] = brands_by_niche.get(str(niche["id"]), [])
             niche["build"] = niche_build_status(conn, niche["id"]) if niche.get("owner_type") == "brand" else {"building": False}
             latest_channel = conn.execute(
@@ -226,6 +230,10 @@ def admin_niche_detail(slug: str):
     if tab == "faceless_story" and not channel_type_enabled:
         tab = "pool"
     pool = final_niche_pool(rows, clinicians_only=False, niche=selected)
+    minimum_pool_size = (
+        sum(str(row.get("added_by") or "") != "system" for row in pool)
+        if selected.get("owner_type") == "brand" else len(pool)
+    )
     pool_by_channel = {
         str(row.get("youtube_channel_id") or ""): row
         for row in pool
@@ -372,6 +380,7 @@ def admin_niche_detail(slug: str):
         snapshot_label=snapshot_label,
         rows=visible_rows,
         pool_size=len(pool),
+        minimum_pool_size=minimum_pool_size,
         kpis=pool_kpis(pool),
         tab=tab,
         section=section,

@@ -6,6 +6,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -24,11 +25,16 @@ from app.video_shorts.services.youtube_quota import (
 
 FEATURE = "brand_owned_niche_research_project"
 MAX_CHANNELS = 50
+PACIFIC = ZoneInfo("America/Los_Angeles")
 _DURATION_RE = re.compile(r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$")
 
 
 class BrandNicheError(ValueError):
     pass
+
+
+def _pacific_today() -> date:
+    return datetime.now(PACIFIC).date()
 
 
 def _slug(value: str) -> str:
@@ -97,12 +103,15 @@ def create_brand_niche(*, brand_id: str, name: str) -> dict[str, Any]:
             ).fetchone()[0]
         conn.execute("UPDATE shorts_brands SET niche_id=?,updated_at=CURRENT_TIMESTAMP WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)", [niche_id, brand_id])
         conn.commit()
-        return {"id": niche_id, "slug": str(niche_slug), "brand_id": brand_id, "owner_user_id": str(brand[1])}
+        created = {"id": niche_id, "slug": str(niche_slug), "brand_id": brand_id, "owner_user_id": str(brand[1])}
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+    ensure_brand_niche_own_channel(niche_id)
+    created["build"] = enqueue_niche_build(niche_id)
+    return created
 
 
 def _parse_channel_input(value: Any) -> tuple[str, str]:
@@ -149,6 +158,100 @@ def resolve_channel(value: Any) -> dict[str, Any]:
         "country": str(snippet.get("country") or ""),
         "subscribers": int(stats.get("subscriberCount") or 0),
     }
+
+
+def _upsert_channel(
+    conn: Any,
+    *,
+    niche_id: Any,
+    snapshot: str,
+    channel: dict[str, Any],
+    added_by: str,
+    user_id: str = "",
+) -> None:
+    source = {
+        "customer": "customer_direct",
+        "system": "connected_channel",
+    }.get(added_by, "admin_seed")
+    conn.execute(
+        """INSERT INTO niche_channels
+           (niche_id,youtube_channel_id,snapshot_date,title,channel_url,credential,in_niche,
+            presenter,language,subscriber_count,longform_90d,shorts_90d,avg_views_long_90d,
+            avg_views_short_90d,source,replied,admin_note,updated_at,primary_niche,
+            on_topic_share,on_topic_count,entity,reclass_reason,views_90d,admin_exclude,
+            admin_include,exclude_reason,country,audience_language,primary_focus,
+            classification_status,classification_title_count,channel_type,added_by,
+            added_by_user_id,added_at)
+           VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,0,0,?,FALSE,'',CURRENT_TIMESTAMP,
+                   'customer',1,0,'individual','Brand-owned niche: classification skipped',0,FALSE,
+                   TRUE,'',?,'','customer','classified',0,NULL,?,?,CURRENT_TIMESTAMP)
+           ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
+             title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,admin_exclude=FALSE,
+             admin_include=TRUE,added_by=EXCLUDED.added_by,added_by_user_id=EXCLUDED.added_by_user_id,
+             added_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP""",
+        [niche_id, channel["channel_id"], snapshot, channel["title"],
+         f"https://youtube.com/channel/{channel['channel_id']}", channel["subscribers"],
+         source, channel["country"], added_by, user_id or None],
+    )
+
+
+def ensure_brand_niche_own_channel(niche_id: Any) -> dict[str, Any] | None:
+    """Ensure the brand's connected publishing channel is in its latest pool snapshot."""
+    from app.video_shorts.services.brand_niches import brand_publishing_channel_id
+
+    conn = get_db()
+    try:
+        owner = conn.execute(
+            """SELECT CAST(n.owner_brand_id AS VARCHAR),CAST(b.owner_user_id AS VARCHAR)
+               FROM niches n JOIN shorts_brands b
+                 ON CAST(b.id AS VARCHAR)=CAST(n.owner_brand_id AS VARCHAR)
+               WHERE n.id=? AND n.owner_type='brand' LIMIT 1""",
+            [niche_id],
+        ).fetchone()
+        if not owner:
+            return None
+        channel_id = brand_publishing_channel_id(conn, str(owner[1]), str(owner[0]))
+        if not channel_id:
+            return None
+        latest = conn.execute(
+            "SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?", [niche_id]
+        ).fetchone()
+        snapshot = str(latest[0]) if latest and latest[0] else _pacific_today().isoformat()
+        existing = conn.execute(
+            """SELECT title,subscriber_count,country FROM niche_channels
+               WHERE niche_id=? AND youtube_channel_id=? AND snapshot_date=? LIMIT 1""",
+            [niche_id, channel_id, snapshot],
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """UPDATE niche_channels SET added_by='system',added_by_user_id=NULL,
+                          admin_exclude=FALSE,admin_include=TRUE,updated_at=CURRENT_TIMESTAMP
+                   WHERE niche_id=? AND youtube_channel_id=? AND snapshot_date=?""",
+                [niche_id, channel_id, snapshot],
+            )
+            conn.commit()
+            return {"channel_id": channel_id, "title": str(existing[0] or ""), "existing": True}
+    finally:
+        conn.close()
+
+    channel = resolve_channel(channel_id)
+    conn = get_db()
+    try:
+        latest = conn.execute(
+            "SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?", [niche_id]
+        ).fetchone()
+        snapshot = str(latest[0]) if latest and latest[0] else _pacific_today().isoformat()
+        _upsert_channel(
+            conn, niche_id=niche_id, snapshot=snapshot, channel=channel,
+            added_by="system",
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {**channel, "existing": False}
 
 
 def enqueue_niche_build(niche_id: Any, *, mark_change: bool = True) -> dict[str, Any]:
@@ -203,30 +306,13 @@ def add_brand_niche_channel(*, niche_id: Any, channel_input: Any, added_by: str,
         if not niche or str(niche[0]) != "brand":
             raise BrandNicheError("This niche cannot be edited directly.")
         latest = conn.execute("SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?", [niche_id]).fetchone()
-        snapshot = str(latest[0]) if latest and latest[0] else date.today().isoformat()
-        count = conn.execute("SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels WHERE niche_id=? AND snapshot_date=? AND COALESCE(admin_exclude,FALSE)=FALSE", [niche_id, snapshot]).fetchone()
+        snapshot = str(latest[0]) if latest and latest[0] else _pacific_today().isoformat()
+        count = conn.execute("SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels WHERE niche_id=? AND snapshot_date=? AND COALESCE(admin_exclude,FALSE)=FALSE AND COALESCE(added_by,'admin')<>'system'", [niche_id, snapshot]).fetchone()
         if int((count or [0])[0]) >= MAX_CHANNELS:
             raise BrandNicheError("A customer niche can contain up to 50 channels.")
-        conn.execute(
-            """INSERT INTO niche_channels
-               (niche_id,youtube_channel_id,snapshot_date,title,channel_url,credential,in_niche,
-                presenter,language,subscriber_count,longform_90d,shorts_90d,avg_views_long_90d,
-                avg_views_short_90d,source,replied,admin_note,updated_at,primary_niche,
-                on_topic_share,on_topic_count,entity,reclass_reason,views_90d,admin_exclude,
-                admin_include,exclude_reason,country,audience_language,primary_focus,
-                classification_status,classification_title_count,channel_type,added_by,
-                added_by_user_id,added_at)
-               VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,0,0,?,FALSE,'',CURRENT_TIMESTAMP,
-                       'customer',1,0,'individual','Brand-owned niche: classification skipped',0,FALSE,
-                       TRUE,'',?,'','customer','classified',0,NULL,?,?,CURRENT_TIMESTAMP)
-               ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
-                 title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,admin_exclude=FALSE,
-                 admin_include=TRUE,added_by=EXCLUDED.added_by,added_by_user_id=EXCLUDED.added_by_user_id,
-                 added_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP""",
-            [niche_id, channel["channel_id"], snapshot, channel["title"],
-             f"https://youtube.com/channel/{channel['channel_id']}", channel["subscribers"],
-             "customer_direct" if added_by == "customer" else "admin_seed", channel["country"],
-             added_by, user_id or None],
+        _upsert_channel(
+            conn, niche_id=niche_id, snapshot=snapshot, channel=channel,
+            added_by=added_by, user_id=user_id,
         )
         conn.commit()
     except Exception:
@@ -241,6 +327,14 @@ def add_brand_niche_channel(*, niche_id: Any, channel_input: Any, added_by: str,
 def remove_brand_niche_channel(*, niche_id: Any, channel_id: str) -> None:
     conn = get_db()
     try:
+        protected = conn.execute(
+            """SELECT 1 FROM niche_channels WHERE niche_id=? AND youtube_channel_id=?
+               AND snapshot_date=(SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?)
+               AND added_by='system' LIMIT 1""",
+            [niche_id, channel_id, niche_id],
+        ).fetchone()
+        if protected:
+            raise BrandNicheError("Your connected channel cannot be removed from this niche.")
         result = conn.execute(
             """UPDATE niche_channels SET admin_exclude=TRUE,updated_at=CURRENT_TIMESTAMP
                WHERE niche_id=? AND youtube_channel_id=? AND snapshot_date=(
@@ -262,14 +356,16 @@ def remove_brand_niche_channel(*, niche_id: Any, channel_id: str) -> None:
 def niche_build_status(conn: Any, niche_id: Any) -> dict[str, Any]:
     if not table_columns(conn, "niche_build_state"):
         return {"building": False, "status": "idle"}
-    row = conn.execute("SELECT requested_revision,completed_revision,status,last_error FROM niche_build_state WHERE niche_id=?", [niche_id]).fetchone()
+    row = conn.execute("SELECT requested_revision,completed_revision,status,last_error,completed_at,updated_at FROM niche_build_state WHERE niche_id=?", [niche_id]).fetchone()
     if not row:
         return {"building": False, "status": "idle"}
     return {"building": str(row[2]) in {"queued", "running"} or int(row[1]) < int(row[0]),
-            "status": str(row[2]), "last_error": str(row[3] or "")}
+            "status": str(row[2]), "last_error": str(row[3] or ""),
+            "completed_at": row[4], "updated_at": row[5]}
 
 
 def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
+    own_channel = ensure_brand_niche_own_channel(niche_id)
     conn = get_db()
     try:
         conn.execute("UPDATE niche_build_state SET status='running',started_at=CURRENT_TIMESTAMP,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche_id])
@@ -291,7 +387,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         persist_cohort_metadata, persist_niche_outlier_pattern, persist_niche_outlier_topics,
         refresh_compute_and_persist,
     )
-    result = refresh_compute_and_persist(str(niche[0]), date.today())
+    result = refresh_compute_and_persist(str(niche[0]), _pacific_today())
     classify_niche_outlier_topics(result); persist_niche_outlier_topics(result)
     optional_errors = []
     try:
@@ -321,7 +417,8 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     if pending and str(pending[1]) == "queued":
         enqueue_niche_build(niche_id, mark_change=False)
     return {"niche_id": str(niche_id), "revision": revision,
-            "channels": channel_refresh, "rows": len(result.get("rows") or []),
+            "channels": channel_refresh, "own_channel": own_channel,
+            "rows": len(result.get("rows") or []),
             "ideas": ideas, "optional_errors": optional_errors}
 
 

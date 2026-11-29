@@ -1,3 +1,5 @@
+from datetime import date, datetime
+
 from app.video_shorts.services import customer_niche
 
 
@@ -138,3 +140,52 @@ def test_condensed_ladder_includes_nearby_future_and_dot_gaps():
     assert dividers == [11, 7]
     assert [row["dot_count"] for row in ladder if row.get("is_divider")] == [11, 7]
     assert len(named) == 7
+
+
+def test_brand_niche_uses_expected_empty_cohort_and_counts_only_peers(monkeypatch):
+    rows = [
+        {"youtube_channel_id": "UC-OWN", "title": "Own", "subscriber_count": 500,
+         "added_by": "system"},
+        *[
+            {"youtube_channel_id": f"UC-{index}", "title": f"Peer {index}",
+             "subscriber_count": 500 - index, "added_by": "admin"}
+            for index in range(1, 6)
+        ],
+    ]
+
+    class BrandConnection:
+        def execute(self, sql, params=None):
+            if "FROM shorts_brands b" in sql:
+                return _Result([("brand-1", "Brand", 7, "niche-slug", "Niche", "brand", "brand-1")])
+            raise AssertionError(f"unexpected query: {sql}")
+
+    monkeypatch.setattr(
+        customer_niche, "load_niche_snapshot",
+        lambda *_args, **_kwargs: ({"id": 7, "slug": "niche-slug", "name": "Niche", "owner_type": "brand"}, rows),
+    )
+    monkeypatch.setattr(customer_niche, "_ranked_pool", lambda *_args: rows)
+    monkeypatch.setattr(customer_niche, "brand_publishing_channel_id", lambda *_args: "UC-OWN")
+    monkeypatch.setattr(customer_niche, "list_niche_cohorts", lambda *_args: [])
+    monkeypatch.setattr(customer_niche, "load_latest_niche_outliers", lambda *_args, **_kwargs: ("", []))
+    monkeypatch.setattr(customer_niche, "load_niche_short_ideas", lambda *_args, **_kwargs: ("", []))
+    monkeypatch.setattr(customer_niche, "load_brand_recent_shorts", lambda *_args, **_kwargs: {"platforms": []})
+    monkeypatch.setattr(customer_niche, "load_brand_weekly_ideas", lambda *_args, **_kwargs: ("", []))
+    monkeypatch.setattr(customer_niche, "archive_match_customer_enabled", lambda: False)
+    monkeypatch.setattr(customer_niche, "_pacific_today", lambda: date(2026, 11, 28))
+    monkeypatch.setattr(
+        customer_niche, "niche_build_status",
+        lambda *_args: {"building": False, "status": "ready", "completed_at": datetime(2026, 11, 29, 5, 51)},
+    )
+
+    page = customer_niche.load_customer_niche_page(
+        BrandConnection(), owner_user_id="owner-1", brand_id="brand-1"
+    )
+
+    assert page["insights_ready"] is True
+    assert page["peer_count"] == 5
+    assert page["selected_cohort"] == "2026-11-09"
+    assert page["cohort_start_display"] == "Nov 9"
+    assert page["cohort_end_display"] == "Nov 15"
+    assert page["as_of_display"] == "Nov 28, 2026"
+    own = next(channel for channel in page["managed_channels"] if channel["is_own"])
+    assert own["added_by_label"] == "Your channel"

@@ -3,8 +3,9 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.video_shorts.services.brand_niches import brand_publishing_channel_id
 from app.video_shorts.services.db import table_columns
@@ -25,6 +26,9 @@ from app.video_shorts.services.niches import final_niche_pool, load_niche_snapsh
 from app.video_shorts.services.brand_owned_niches import niche_build_status
 
 
+PACIFIC = ZoneInfo("America/Los_Angeles")
+
+
 def compact_number(value: Any) -> str:
     number = int(value or 0)
     for divisor, suffix in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
@@ -32,6 +36,35 @@ def compact_number(value: Any) -> str:
             compact = f"{number / divisor:.1f}".rstrip("0").rstrip(".")
             return f"{compact}{suffix}"
     return f"{number:,}"
+
+
+def _pacific_today() -> date:
+    return datetime.now(PACIFIC).date()
+
+
+def _weekly_cohort_start(value: date) -> date:
+    return value - timedelta(days=value.weekday() + 14)
+
+
+def _date_display(value: Any) -> str:
+    if not value:
+        return "Not updated yet"
+    if isinstance(value, datetime):
+        timestamp = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        parsed = timestamp.astimezone(PACIFIC).date()
+    elif isinstance(value, date):
+        parsed = value
+    else:
+        raw = str(value)
+        try:
+            timestamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if timestamp.tzinfo:
+                parsed = timestamp.astimezone(PACIFIC).date()
+            else:
+                parsed = timestamp.date()
+        except ValueError:
+            return raw
+    return parsed.strftime("%b %d, %Y").replace(" 0", " ")
 
 
 def _ranked_pool(rows: list[dict[str, Any]], niche: dict[str, Any]) -> list[dict[str, Any]]:
@@ -204,6 +237,10 @@ def load_customer_niche_page(
         _display_rank_row(row, rank, own_channel_ids)
         for rank, row in enumerate(ranked_pool, start=1)
     ]
+    peer_count = sum(
+        str(row.get("youtube_channel_id") or "") not in own_channel_ids
+        for row in ranked_pool
+    )
     own_index = next(
         (index for index, row in enumerate(ranked_rows) if row["is_you"]),
         None,
@@ -223,15 +260,15 @@ def load_customer_niche_page(
             "neighbors": neighbors,
         }
 
-    as_of, outlier_rows = load_latest_niche_outliers(
-        conn, niche["id"], cohort_start=cohort_start, signal_type="weekly"
-    )
-    cohorts = list_niche_cohorts(conn, niche["id"]) if as_of else []
+    build = niche_build_status(conn, niche["id"]) if is_brand_owned else {"building": False}
+    cohorts = list_niche_cohorts(conn, niche["id"])
+    if is_brand_owned:
+        expected_cohort = _weekly_cohort_start(_pacific_today()).isoformat()
+        cohorts = sorted({*cohorts, expected_cohort}, reverse=True)
     selected_cohort = cohort_start if cohort_start in cohorts else (cohorts[0] if cohorts else "")
-    if selected_cohort and selected_cohort != cohort_start:
-        as_of, outlier_rows = load_latest_niche_outliers(
-            conn, niche["id"], cohort_start=selected_cohort, signal_type="weekly"
-        )
+    as_of, outlier_rows = load_latest_niche_outliers(
+        conn, niche["id"], cohort_start=selected_cohort, signal_type="weekly"
+    )
     cards = _top_outlier_cards(
         outlier_rows,
         pool_by_channel=pool_by_channel,
@@ -276,24 +313,26 @@ def load_customer_niche_page(
         "niche_name": niche["name"],
         "owner_type": owner_type,
         "is_brand_owned": is_brand_owned,
-        "build": niche_build_status(conn, niche["id"]) if is_brand_owned else {"building": False},
+        "build": build,
         "managed_channels": [
             {
                 "channel_id": str(row.get("youtube_channel_id") or ""),
                 "name": str(row.get("title") or "Untitled channel"),
                 "subscribers_display": compact_number(row.get("subscriber_count")) if int(row.get("subscriber_count") or 0) else "—",
-                "added_by_label": "Added by you" if row.get("added_by") == "customer" else "Added by Minti",
+                "is_own": str(row.get("youtube_channel_id") or "") in own_channel_ids,
+                "added_by_label": (
+                    "Your channel"
+                    if str(row.get("youtube_channel_id") or "") in own_channel_ids
+                    else "Added by you" if row.get("added_by") == "customer" else "Added by Minti"
+                ),
             }
             for row in ranked_pool
         ] if is_brand_owned else [],
-        "insights_ready": len(ranked_rows) >= 5,
+        "insights_ready": peer_count >= 5 if is_brand_owned else len(ranked_rows) >= 5,
+        "peer_count": peer_count,
         "pool_size": len(ranked_rows),
         "as_of": as_of,
-        "as_of_display": (
-            date.fromisoformat(as_of).strftime("%b %d, %Y").replace(" 0", " ")
-            if as_of
-            else "pending"
-        ),
+        "as_of_display": _date_display(as_of or build.get("completed_at")),
         "place": place,
         "cards": cards,
         "early_cards": early_cards,
@@ -303,7 +342,7 @@ def load_customer_niche_page(
         "cohort_start_display": date.fromisoformat(selected_cohort).strftime("%b %-d") if selected_cohort else "",
         "cohort_end_display": (date.fromisoformat(selected_cohort) + timedelta(days=6)).strftime("%b %-d") if selected_cohort else "",
         "next_update_display": (
-            date.fromisoformat(as_of) + timedelta(days=7 - date.fromisoformat(as_of).weekday())
+            _pacific_today() + timedelta(days=7 - _pacific_today().weekday())
         ).strftime("%b %-d") if selected_cohort else "",
         "pattern": pattern,
         "ideas_as_of": ideas_as_of,

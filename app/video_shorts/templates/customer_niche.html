@@ -71,8 +71,8 @@
   {% if niche_admin_operation %}<div class="alert alert-info py-2">Viewing {{ niche_page.brand_name }}'s niche (admin)</div>{% endif %}
   <header class="mb-4">
     <div class="customer-niche-eyebrow mb-2">Your Niche</div>
-    <div class="d-flex align-items-center gap-3 flex-wrap"><h1 class="customer-niche-title mb-2">{{ niche_page.niche_name }}</h1>{% if niche_page.is_brand_owned and not niche_admin_operation %}<button class="btn btn-sm btn-outline-light" type="button" data-bs-toggle="modal" data-bs-target="#manageNicheChannelsModal">Manage channels</button>{% endif %}</div>
-    <div class="customer-niche-subtitle">{{ niche_page.pool_size }} creators Minti follows, checked by hand</div>
+    <div class="d-flex align-items-center gap-3 flex-wrap"><h1 class="customer-niche-title mb-2">{{ niche_page.niche_name }}</h1>{% if niche_page.is_brand_owned and not niche_admin_operation %}<button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="modal" data-bs-target="#manageNicheChannelsModal">Manage channels</button>{% endif %}</div>
+    <div class="customer-niche-subtitle">{% if niche_page.is_brand_owned %}{{ niche_page.pool_size }} channels in your niche{% else %}{{ niche_page.pool_size }} creators Minti follows, checked by hand{% endif %}</div>
     <div class="customer-niche-muted small mt-1">Updated {{ niche_page.as_of_display }} · refreshes every Monday</div>
   </header>
 
@@ -125,7 +125,7 @@
           {% endfor %}
         </div>
       {% else %}
-        <p class="customer-niche-muted">No standout Shorts are available this week.</p>
+        <p class="customer-niche-muted">No standout Shorts last week ({{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}).</p>
       {% endif %}
       {% if niche_page.pattern %}<p class="customer-niche-pattern mt-4 mb-3">{{ niche_page.pattern }}</p>{% endif %}
       {% if niche_page.selected_cohort %}<p class="customer-niche-muted small mb-0">Shorts posted {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}, measured after 7+ days · compared to each creator's own usual · next update {{ niche_page.next_update_display }}</p>{% endif %}
@@ -163,7 +163,7 @@
           {% endfor %}
         </div>
       {% else %}
-        <p class="customer-niche-muted mb-0">Your ideas are being prepared.</p>
+        <p class="customer-niche-muted mb-0">No ideas this week — they appear when your niche has a standout Short.</p>
       {% endif %}
     </div>
   </section>
@@ -207,7 +207,7 @@
   </section>
   {% endif %}
   {% else %}
-  <section class="card shadow-sm vs-card mb-4"><div class="card-body p-4"><p class="customer-niche-muted mb-0">Add at least 5 channels to see insights.</p></div></section>
+  <section class="card shadow-sm vs-card mb-4"><div class="card-body p-4"><p class="customer-niche-muted mb-0">{% if niche_page.is_brand_owned %}Add at least {{ 5 - niche_page.peer_count }} more peer channel{% if 5 - niche_page.peer_count != 1 %}s{% endif %} to see insights.{% else %}Add at least 5 channels to see insights.{% endif %}</p></div></section>
   {% endif %}
 </div>
 {% if not niche_admin_operation and not niche_page.is_brand_owned %}
@@ -235,8 +235,8 @@
     <div class="modal-body">
       <form id="manageChannelAddForm" class="d-flex gap-2 mb-4"><input class="form-control" name="channel" required placeholder="YouTube URL, @handle, or channel ID"><button class="btn btn-success text-nowrap" type="submit">Add channel</button></form>
       <div class="text-danger small mb-3" id="manageChannelError" hidden></div>
-      <div class="list-group list-group-flush">{% for channel in niche_page.managed_channels %}<div class="list-group-item bg-transparent text-light border-secondary d-flex align-items-center justify-content-between gap-3"><div><a class="text-light fw-bold" href="https://youtube.com/channel/{{ channel.channel_id }}" target="_blank" rel="noopener">{{ channel.name }}</a><div class="customer-niche-muted small">{{ channel.subscribers_display }} subscribers · {{ channel.added_by_label }}</div></div><button class="btn btn-sm btn-outline-danger" type="button" data-remove-niche-channel="{{ channel.channel_id }}">Remove</button></div>{% endfor %}</div>
-      <p class="customer-niche-muted small mt-3 mb-0">Up to 50 channels.</p>
+      <div class="list-group list-group-flush">{% for channel in niche_page.managed_channels %}<div class="list-group-item bg-transparent text-light border-secondary d-flex align-items-center justify-content-between gap-3"><div><a class="text-light fw-bold" href="https://youtube.com/channel/{{ channel.channel_id }}" target="_blank" rel="noopener">{{ channel.name }}</a><div class="customer-niche-muted small">{{ channel.subscribers_display }} subscribers · {{ channel.added_by_label }}</div></div>{% if not channel.is_own %}<button class="btn btn-sm btn-outline-danger" type="button" data-remove-niche-channel="{{ channel.channel_id }}">Remove</button>{% endif %}</div>{% endfor %}</div>
+      <p class="customer-niche-muted small mt-3 mb-0">Up to 50 peer channels.</p>
     </div>
   </div></div>
 </div>
