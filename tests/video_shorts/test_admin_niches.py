@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from flask import Flask, g
 
 from app.video_shorts import video_shorts_bp
@@ -53,3 +55,15 @@ def test_admin_niche_routes_are_separate_list_detail_and_suggestions():
     assert rules["/video_shorts/admin/niches"] == "video_shorts_bp.admin_niches"
     assert rules["/video_shorts/admin/niches/<slug>"] == "video_shorts_bp.admin_niche_detail"
     assert rules["/video_shorts/admin/niches/suggestions"] == "video_shorts_bp.admin_niche_suggestions"
+
+
+def test_channels_tab_uses_compact_controls_and_action_menu():
+    template = Path("app/video_shorts/templates/shorts_admin_niches.html").read_text()
+    assert "+ Add channels" in template
+    assert "Data from {{ snapshot_label }}" in template
+    assert 'id="niche-channel-search"' in template
+    assert "Filters ▾" in template
+    assert "niche-row-detail" in template
+    assert "Exclude…" in template and "Include…" in template
+    assert "Apply filters" not in template
+    assert 'class="niche-reason"' not in template

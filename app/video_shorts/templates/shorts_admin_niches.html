@@ -80,6 +80,46 @@
   .niche-danger { border-color: rgba(248,113,113,.3); }
   .niche-checks { display: grid; gap: 7px; margin: 10px 0 14px; }
   .niche-checks label { color: #cbd5e1; }
+  .niche-channel-panel { overflow: visible; }
+  .niche-channel-head { align-items: center; display: flex; justify-content: space-between; gap: 14px; padding: 14px 16px; }
+  .niche-channel-title-row { align-items: center; display: flex; gap: 10px; }
+  .niche-snapshot { position: relative; }
+  .niche-snapshot summary, .niche-filter-toggle { background: transparent; border: 0; color: rgba(255,255,255,.58); cursor: pointer; font-size: 12px; list-style: none; padding: 4px; }
+  .niche-snapshot summary::-webkit-details-marker, .niche-row-menu summary::-webkit-details-marker, .niche-filter-menu summary::-webkit-details-marker { display: none; }
+  .niche-snapshot-menu { background: #fff; border-radius: 9px; box-shadow: 0 16px 36px rgba(0,0,0,.38); left: 0; min-width: 155px; padding: 6px; position: absolute; top: 28px; z-index: 20; }
+  .niche-snapshot-menu button { background: transparent; border: 0; border-radius: 6px; color: #1f2937; cursor: pointer; display: block; padding: 7px 9px; text-align: left; width: 100%; }
+  .niche-snapshot-menu button:hover { background: #f0fdfa; }
+  .niche-add-panel { background: rgba(255,255,255,.025); border-top: 1px solid rgba(255,255,255,.08); padding: 14px 16px; }
+  .niche-add-panel[hidden] { display: none; }
+  .niche-add-panel form { align-items: end; display: grid; gap: 10px; grid-template-columns: 1fr auto; }
+  .niche-add-panel textarea { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; color: #111827; min-height: 76px; padding: 9px 10px; width: 100%; }
+  .niche-channel-controls { align-items: center; border-top: 1px solid rgba(255,255,255,.08); display: flex; gap: 14px; justify-content: space-between; padding: 10px 16px; }
+  .niche-channel-controls .niche-tabs { margin: 0; }
+  .niche-channel-tools { align-items: center; display: flex; gap: 8px; }
+  .niche-search { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.13); border-radius: 8px; color: #f8fafc; min-height: 34px; padding: 7px 10px; width: 210px; }
+  .niche-filter-menu { position: relative; }
+  .niche-filter-menu summary { border: 1px solid rgba(255,255,255,.13); border-radius: 8px; color: #cbd5e1; cursor: pointer; font-size: 12px; list-style: none; padding: 8px 10px; }
+  .niche-filter-popover { background: #111b27; border: 1px solid rgba(255,255,255,.13); border-radius: 12px; box-shadow: 0 18px 45px rgba(0,0,0,.45); display: grid; gap: 10px; padding: 12px; position: absolute; right: 0; top: 42px; width: 260px; z-index: 25; }
+  .niche-filter-popover select { background: #fff; border: 1px solid #cbd5e1; border-radius: 7px; color: #111827; padding: 7px 8px; width: 100%; }
+  .niche-channel-table { min-width: 850px; }
+  .niche-channel-table tbody tr.niche-channel-row { cursor: pointer; }
+  .niche-channel-table tbody tr.niche-channel-row:hover { background: rgba(45,212,191,.04); }
+  .niche-channel-table td { padding-bottom: 9px; padding-top: 9px; }
+  .niche-type-pill { background: rgba(125,211,252,.12); border-radius: 999px; color: #7dd3fc; display: inline-block; font-size: 10px; margin-top: 4px; padding: 2px 6px; }
+  .niche-row-detail[hidden] { display: none; }
+  .niche-row-detail td { background: rgba(255,255,255,.025); color: #94a3b8; padding: 10px 16px 13px; text-align: left; }
+  .niche-detail-grid { display: flex; flex-wrap: wrap; gap: 18px; }
+  .niche-detail-grid strong { color: #cbd5e1; font-size: 11px; margin-right: 4px; text-transform: uppercase; }
+  .niche-row-menu { display: inline-block; position: relative; }
+  .niche-row-menu summary { border: 1px solid rgba(255,255,255,.12); border-radius: 7px; color: #cbd5e1; cursor: pointer; font-size: 18px; line-height: 20px; list-style: none; padding: 2px 8px; }
+  .niche-row-menu-list { background: #fff; border-radius: 9px; box-shadow: 0 14px 32px rgba(0,0,0,.38); min-width: 165px; padding: 5px; position: absolute; right: 0; top: 32px; z-index: 18; }
+  .niche-menu-action, .niche-row-menu-list a, .niche-row-menu-list button { background: transparent; border: 0; border-radius: 6px; color: #1f2937; cursor: pointer; display: block; font-size: 12px; padding: 8px 9px; text-align: left; text-decoration: none; width: 100%; }
+  .niche-menu-action:hover, .niche-row-menu-list a:hover, .niche-row-menu-list button:hover { background: #f1f5f9; }
+  .niche-action-dialog { background: #111b27; border: 1px solid rgba(255,255,255,.14); border-radius: 14px; color: #f8fafc; max-width: 440px; padding: 20px; width: calc(100% - 32px); }
+  .niche-action-dialog::backdrop { background: rgba(0,0,0,.68); }
+  .niche-action-dialog h3 { margin: 0 0 6px; }
+  .niche-action-dialog textarea { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; color: #111827; margin: 14px 0; min-height: 82px; padding: 9px; width: 100%; }
+  .niche-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
   @media (max-width: 900px) { .niche-toolbar, .niche-filters, .niche-kpis { grid-template-columns: 1fr 1fr; } }
 </style>
 {% endblock %}
@@ -96,49 +136,6 @@
     <a class="niche-tab {% if section == 'ideas' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='ideas') }}">Ideas</a>
     <a class="niche-tab {% if section == 'settings' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='settings') }}">Settings</a>
   </div>
-  {% if section == 'channels' %}
-  <section class="niche-panel niche-add-channels">
-    <h2>Add YouTube channels</h2>
-    <div class="niche-muted">Paste channel links or @handles, one per line. {% if selected.owner_type != 'brand' %}New channels are checked against the niche definition.{% endif %}</div>
-    <form method="post" action="{{ url_for('video_shorts_bp.admin_niche_add_channels') }}">
-      <input type="hidden" name="niche" value="{{ selected.slug }}">
-      <div class="niche-field"><label for="channels">Channels</label><textarea id="channels" name="channels" required placeholder="@handle&#10;https://youtube.com/channel/UC..."></textarea></div>
-      <button class="niche-button include" type="submit">{{ 'Add channels' if selected.owner_type == 'brand' else 'Add & classify' }}</button>
-    </form>
-  </section>
-  <form class="niche-toolbar" method="get"><input type="hidden" name="tab" value="channels"><input type="hidden" name="channel_view" value="{{ tab }}">
-    <div class="niche-field"><label for="snapshot">Snapshot</label><select id="snapshot" name="snapshot" onchange="this.form.submit()">
-      {% for snapshot in snapshot_dates %}<option value="{{ snapshot }}" {% if selected and selected.snapshot_date == snapshot %}selected{% endif %}>{{ snapshot }}</option>{% endfor %}
-    </select></div>
-  </form>
-  {% if selected.owner_type != 'brand' %}
-  <div class="niche-tabs">
-    <a class="niche-tab {% if tab == 'pool' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='pool') }}">Pool ({{ pool_size }})</a>
-    <a class="niche-tab {% if tab == 'near_misses' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='near_misses') }}">Near misses ({{ near_miss_count }})</a>
-    {% if channel_type_enabled %}<a class="niche-tab {% if tab == 'faceless_story' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='faceless_story') }}">Faceless ({{ faceless_story_count }})</a>{% endif %}
-    <a class="niche-tab {% if tab == 'excluded' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='excluded') }}">Excluded ({{ excluded_count }})</a>
-  </div>
-  {% endif %}
-
-  {% if tab not in ['top_shorts', 'weekly_ideas', 'settings'] %}
-  <form class="niche-filters" method="get">
-    <input type="hidden" name="snapshot" value="{{ selected.snapshot_date }}"><input type="hidden" name="tab" value="channels"><input type="hidden" name="channel_view" value="{{ tab }}">
-    <div class="niche-field"><label for="subscriber_band">Subscriber band</label><select id="subscriber_band" name="subscriber_band">
-      <option value="">All subscribers</option><option value="1k_10k" {% if subscriber_band == '1k_10k' %}selected{% endif %}>1K–10K</option>
-      <option value="10k_100k" {% if subscriber_band == '10k_100k' %}selected{% endif %}>10K–100K</option><option value="100k_plus" {% if subscriber_band == '100k_plus' %}selected{% endif %}>100K+</option>
-    </select></div>
-    <div class="niche-field"><label for="outreach_status">Outreach status</label><select id="outreach_status" name="outreach_status">
-      <option value="">All statuses</option>{% for key, label in outreach_labels.items() %}<option value="{{ key }}" {% if outreach_status == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
-    </select></div>
-    <div><button class="niche-button" type="submit">Apply filters</button></div>
-  </form>
-  {% if channel_type_enabled %}<div class="niche-type-chips">
-    <a class="niche-tab {% if not channel_type_filter %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, snapshot=selected.snapshot_date, tab='channels', channel_view=tab, subscriber_band=subscriber_band, outreach_status=outreach_status) }}">All types</a>
-    {% for option in selected.channel_type_options %}<a class="niche-tab {% if channel_type_filter == option.key %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, snapshot=selected.snapshot_date, tab='channels', channel_view=tab, subscriber_band=subscriber_band, outreach_status=outreach_status, channel_type=option.key) }}">{{ option.key | replace('_', ' ') | title }} ({{ channel_type_counts.get(option.key, 0) }})</a>{% endfor %}
-  </div>{% endif %}
-  {% endif %}
-  {% endif %}
-
   {% if tab == 'top_shorts' %}
   <section class="niche-panel"><div class="niche-panel-head">
     <div><h2>{{ selected.name }} · Top Shorts</h2><div class="niche-muted" style="margin-top:4px">Updated: {{ outlier_as_of or 'Not yet computed' }} · Showing {{ outlier_rows | length }} of {{ outlier_total_count }}</div></div>
@@ -189,34 +186,18 @@
   {% if selected.owner_type != 'brand' %}<details class="niche-panel niche-definition" style="margin-top:16px"><summary>Advanced: classification settings</summary><form class="niche-definition-grid" method="post" action="{{ url_for('video_shorts_bp.admin_niche_definition_update') }}"><input type="hidden" name="niche" value="{{ selected.slug }}"><div class="niche-field"><label>Name</label><input name="name" value="{{ selected.name }}" required></div><div class="niche-field"><label>Language</label><input name="language" value="{{ selected.language }}" required></div><div class="niche-field"><label>Target focus key</label><input name="target_focus" value="{{ selected.target_focus }}" required></div><div class="niche-field"><label>Focus options (JSON)</label><textarea name="focus_options" required>{{ selected.focus_options | tojson(indent=2) }}</textarea></div><div class="niche-field"><label>Channel type options (JSON or null)</label><textarea name="channel_type_options">{{ selected.channel_type_options | tojson(indent=2) }}</textarea></div><div class="niche-field"><label>Allowed channel types (JSON or null)</label><textarea name="allowed_channel_types">{{ selected.allowed_channel_types | tojson(indent=2) }}</textarea></div><div class="niche-field"><label>Discovery search queries (one per line)</label><textarea name="search_queries">{{ selected.search_queries | join('\n') }}</textarea></div><div class="niche-field"><label>Description</label><textarea name="description" required>{{ selected.description }}</textarea></div><div class="niche-field"><label>Core topics</label><textarea name="core_topics" required>{{ selected.core_topics | join('\n') }}</textarea></div><div class="niche-field"><label>Adjacent topics</label><textarea name="adjacent_topics" required>{{ selected.adjacent_topics | join('\n') }}</textarea></div><div class="niche-field"><label>Excluded topics</label><textarea name="excluded_topics" required>{{ selected.excluded_topics | join('\n') }}</textarea></div><button class="niche-button include" type="submit">Save classification settings</button></form></details>{% endif %}
   <section class="niche-panel niche-settings-card niche-danger" style="margin-top:16px"><h2>Delete niche</h2><div class="niche-muted" style="margin-bottom:12px">Unassigns brands and permanently removes this niche and its stored admin data.</div><form method="post" action="{{ url_for('video_shorts_bp.admin_niche_delete') }}" onsubmit="return confirm('Delete this niche permanently?')"><input type="hidden" name="niche" value="{{ selected.slug }}"><div class="niche-field"><label>Type the niche name to confirm</label><input name="confirmation" required autocomplete="off"></div><button class="niche-button exclude" type="submit">Delete niche</button></form></section>
   {% else %}
-  <section class="niche-panel"><div class="niche-panel-head">
-    <h2>{{ selected.name }} · {{ tab | replace('_', ' ') | title }}</h2>
-    <span class="niche-muted">{{ rows | length }} shown · {{ pool_size }} in pool · Snapshot {{ selected.snapshot_date }}</span>
-  </div>
-  {% if rows %}<div class="niche-table-wrap"><table class="niche-table {% if selected.owner_type == 'brand' %}is-shorts{% endif %}"><thead><tr>
-    <th class="is-left">Channel</th><th>Subscribers</th><th>Views (90d)</th>{% if selected.owner_type == 'brand' %}<th class="is-left">Added by</th><th class="is-left">Remove</th>{% else %}<th class="is-left">Primary focus</th>{% if channel_type_enabled %}<th class="is-left">Channel type</th>{% endif %}<th>Core titles</th><th>Long / 90d</th><th>Shorts / 90d</th>{% if tab == 'pool' %}<th class="is-left">Best Short (30d)</th>{% endif %}<th class="is-left">Outreach</th><th class="is-left">Override</th>{% endif %}
-  </tr></thead><tbody>
-  {% for row in rows %}<tr>
-    <td class="is-left"><a class="niche-channel" href="{{ row.channel_url }}" target="_blank" rel="noopener">{{ row.title }}</a>{% if selected.owner_type != 'brand' and row.admin_include %}<div class="niche-subtext">Manually included</div>{% endif %}</td>
-    <td>{{ '{:,}'.format(row.subscriber_count | int) if row.subscriber_count is not none else '—' }}</td><td>{{ '{:,}'.format(row.views_90d | int) if row.views_90d is not none else '—' }}</td>
-    {% if selected.owner_type == 'brand' %}<td class="is-left"><span class="niche-badge {{ 'customer' if row.added_by == 'customer' else 'channel_type' }}">{{ 'Customer' if row.added_by == 'customer' else 'Minti' }}</span></td><td class="is-left"><form method="post" action="{{ url_for('video_shorts_bp.admin_brand_niche_remove_channel') }}"><input type="hidden" name="niche" value="{{ selected.slug }}"><input type="hidden" name="youtube_channel_id" value="{{ row.youtube_channel_id }}"><button class="niche-button exclude" type="submit">Remove</button></form></td>{% else %}
-    <td class="is-left">{{ row.primary_focus | replace('_', ' ') if row.primary_focus else '—' }}</td>
-    {% if channel_type_enabled %}<td class="is-left"><span class="niche-badge channel_type">{{ (row.channel_type or 'other') | replace('_', ' ') }}</span></td>{% endif %}
-    <td>core {{ row.on_topic_count | int }}/{{ row.classification_title_count | int }}</td>
-    <td>{{ row.longform_90d | int }}</td><td>{{ row.shorts_90d | int }}</td>
-    {% if tab == 'pool' %}<td class="is-left">{% if row.best_short_30d %}<a class="niche-channel" href="https://youtube.com/shorts/{{ row.best_short_30d.video_id }}" target="_blank" rel="noopener">{{ '%.1f'|format(row.best_short_30d.outlier_ratio) }}× · {{ '{:,}'.format(row.best_short_30d.views | int) }} views</a>{% else %}—{% endif %}</td>{% endif %}
-    <td class="is-left"><span class="niche-badge {{ row.outreach.key }}">{{ row.outreach.label }}</span>{% if row.outreach.emailed_at %}<div class="niche-subtext">{{ row.outreach.emailed_at.strftime('%b %-d, %Y') }}</div>{% endif %}</td>
-    <td class="is-left"><form class="niche-override" method="post" action="{{ url_for('video_shorts_bp.admin_niche_channel_update') }}">
-      <input type="hidden" name="niche" value="{{ selected.slug }}"><input type="hidden" name="youtube_channel_id" value="{{ row.youtube_channel_id }}"><input type="hidden" name="snapshot_date" value="{{ row.snapshot_date }}"><input type="hidden" name="return_to" value="{{ request.full_path }}">
-      <input class="niche-reason" name="reason" value="{{ row.exclude_reason or '' }}" maxlength="1000" placeholder="Reason required for include/exclude">
-      <div class="niche-override-actions"><button class="niche-button include" name="action" value="include" type="submit">Include</button><button class="niche-button exclude" name="action" value="exclude" type="submit">Exclude</button>{% if row.admin_include or row.admin_exclude %}<button class="niche-button clear" name="action" value="clear" type="submit">Clear</button>{% endif %}</div>
-    </form></td>{% endif %}
-  </tr>{% endfor %}
+  <section class="niche-panel niche-channel-panel">
+    <div class="niche-channel-head"><div class="niche-channel-title-row"><h2>Channels</h2><details class="niche-snapshot"><summary>Data from {{ snapshot_label }} ▾</summary><form class="niche-snapshot-menu" method="get"><input type="hidden" name="tab" value="channels"><input type="hidden" name="channel_view" value="{{ tab }}">{% for snapshot in snapshot_dates %}<button name="snapshot" value="{{ snapshot }}" type="submit">{{ snapshot.strftime('%b %-d, %Y') if snapshot.strftime is defined else snapshot }}</button>{% endfor %}</form></details></div><button class="niche-button include" id="niche-add-toggle" type="button">+ Add channels</button></div>
+    <div class="niche-add-panel" id="niche-add-panel" hidden><div class="niche-muted">Paste channel links or @handles, one per line. {% if selected.owner_type != 'brand' %}New channels are checked against the niche definition.{% endif %}</div><form method="post" action="{{ url_for('video_shorts_bp.admin_niche_add_channels') }}"><input type="hidden" name="niche" value="{{ selected.slug }}"><textarea id="channels" name="channels" required placeholder="@handle&#10;https://youtube.com/channel/UC..."></textarea><button class="niche-button include" type="submit">Add</button></form></div>
+    <div class="niche-channel-controls"><div class="niche-tabs">{% if selected.owner_type != 'brand' %}<a class="niche-tab {% if tab == 'pool' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='pool') }}">Pool ({{ pool_size }})</a><a class="niche-tab {% if tab == 'near_misses' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='near_misses') }}">Near misses ({{ near_miss_count }})</a>{% if channel_type_enabled %}<a class="niche-tab {% if tab == 'faceless_story' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='faceless_story') }}">Faceless ({{ faceless_story_count }})</a>{% endif %}<a class="niche-tab {% if tab == 'excluded' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels', channel_view='excluded') }}">Excluded ({{ excluded_count }})</a>{% endif %}</div><div class="niche-channel-tools"><input class="niche-search" id="niche-channel-search" type="search" placeholder="Search channels" autocomplete="off"><details class="niche-filter-menu"><summary>Filters ▾</summary><form class="niche-filter-popover" id="niche-filter-form" method="get"><input type="hidden" name="snapshot" value="{{ selected.snapshot_date }}"><input type="hidden" name="tab" value="channels"><input type="hidden" name="channel_view" value="{{ tab }}"><label class="niche-field">Subscriber band<select name="subscriber_band"><option value="">All subscribers</option><option value="1k_10k" {% if subscriber_band == '1k_10k' %}selected{% endif %}>1K–10K</option><option value="10k_100k" {% if subscriber_band == '10k_100k' %}selected{% endif %}>10K–100K</option><option value="100k_plus" {% if subscriber_band == '100k_plus' %}selected{% endif %}>100K+</option></select></label><label class="niche-field">Outreach status<select name="outreach_status"><option value="">All statuses</option>{% for key, label in outreach_labels.items() %}<option value="{{ key }}" {% if outreach_status == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>{% if channel_type_enabled %}<label class="niche-field">Channel type<select name="channel_type"><option value="">All types</option>{% for option in selected.channel_type_options %}<option value="{{ option.key }}" {% if channel_type_filter == option.key %}selected{% endif %}>{{ option.key | replace('_', ' ') | title }}</option>{% endfor %}</select></label>{% endif %}</form></details></div></div>
+  {% if rows %}<div class="niche-table-wrap"><table class="niche-table niche-channel-table"><thead><tr><th class="is-left">Channel</th><th>Subscribers</th><th>Views (90d)</th><th>Shorts (90d)</th><th class="is-left">Best Short (30d)</th><th class="is-left">Outreach</th><th>⋯</th></tr></thead><tbody>
+  {% for row in rows %}<tr class="niche-channel-row" data-channel-title="{{ row.title | lower }}" data-detail-id="niche-detail-{{ loop.index }}"><td class="is-left"><span class="niche-channel">{{ row.title }}</span><div><span class="niche-type-pill">{{ (row.channel_type or ('customer' if selected.owner_type == 'brand' else 'other')) | replace('_', ' ') }}</span></div></td><td>{{ row.subscriber_display }}</td><td>{{ row.views_90d_display }}</td><td>{{ row.shorts_90d_display }}</td><td class="is-left">{% if row.best_short_30d %}<a class="niche-channel" href="https://youtube.com/shorts/{{ row.best_short_30d.video_id }}" target="_blank" rel="noopener">{{ '%.1f'|format(row.best_short_30d.outlier_ratio) }}× · {{ row.best_short_30d.title[:32] }}{% if row.best_short_30d.title | length > 32 %}…{% endif %}</a>{% else %}—{% endif %}</td><td class="is-left"><span class="niche-badge {{ row.outreach.key }}">{{ row.outreach.label }}</span></td><td><details class="niche-row-menu"><summary aria-label="Channel actions">⋯</summary><div class="niche-row-menu-list">{% if selected.owner_type == 'brand' %}<form method="post" action="{{ url_for('video_shorts_bp.admin_brand_niche_remove_channel') }}"><input type="hidden" name="niche" value="{{ selected.slug }}"><input type="hidden" name="youtube_channel_id" value="{{ row.youtube_channel_id }}"><button type="submit">Remove</button></form>{% else %}<button class="niche-menu-action" type="button" data-action="{{ 'exclude' if tab == 'pool' else 'include' }}" data-channel-id="{{ row.youtube_channel_id }}" data-channel-name="{{ row.title }}" data-snapshot="{{ row.snapshot_date }}">{{ 'Exclude…' if tab == 'pool' else 'Include…' }}</button>{% endif %}<a href="{{ row.channel_url }}" target="_blank" rel="noopener">Open on YouTube</a></div></details></td></tr><tr class="niche-row-detail" id="niche-detail-{{ loop.index }}" data-channel-detail="{{ row.title | lower }}" hidden><td colspan="7"><div class="niche-detail-grid"><span><strong>Primary focus</strong>{{ row.primary_focus | replace('_', ' ') if row.primary_focus else '—' }}</span><span><strong>Core titles</strong>{{ row.on_topic_count | int }}/{{ row.classification_title_count | int }}</span><span><strong>Long videos (90d)</strong>{{ row.longform_90d | int }}</span>{% if selected.owner_type == 'brand' %}<span><strong>Added by</strong>{{ 'Customer' if row.added_by == 'customer' else 'Minti' }}</span>{% endif %}{% if row.exclude_reason %}<span><strong>Override reason</strong>{{ row.exclude_reason }}</span>{% endif %}</div></td></tr>{% endfor %}
   </tbody></table></div>{% else %}<div class="niche-empty">No channels match this view.</div>{% endif %}
   </section>
+  <dialog class="niche-action-dialog" id="niche-action-dialog"><form method="post" action="{{ url_for('video_shorts_bp.admin_niche_channel_update') }}"><input type="hidden" name="niche" value="{{ selected.slug }}"><input type="hidden" name="youtube_channel_id" id="niche-dialog-channel-id"><input type="hidden" name="snapshot_date" id="niche-dialog-snapshot"><input type="hidden" name="return_to" value="{{ request.full_path }}"><input type="hidden" name="action" id="niche-dialog-action"><h3 id="niche-dialog-title">Update channel</h3><div class="niche-muted">Add a reason for this manual override.</div><textarea name="reason" maxlength="1000" required placeholder="Reason required"></textarea><div class="niche-dialog-actions"><button class="niche-button clear" id="niche-dialog-cancel" type="button">Cancel</button><button class="niche-button include" id="niche-dialog-submit" type="submit">Save</button></div></form></dialog>
   {% endif %}
 {% endif %}
 <script>
-if(new URLSearchParams(location.search).get('focus')==='add'){document.getElementById('channels')?.focus()}
+(()=>{const addToggle=document.getElementById('niche-add-toggle'),addPanel=document.getElementById('niche-add-panel'),search=document.getElementById('niche-channel-search'),filterForm=document.getElementById('niche-filter-form'),dialog=document.getElementById('niche-action-dialog');if(addToggle&&addPanel)addToggle.addEventListener('click',()=>{addPanel.hidden=!addPanel.hidden;if(!addPanel.hidden)document.getElementById('channels')?.focus()});if(new URLSearchParams(location.search).get('focus')==='add'&&addPanel){addPanel.hidden=false;document.getElementById('channels')?.focus()}filterForm?.querySelectorAll('select').forEach(select=>select.addEventListener('change',()=>filterForm.submit()));search?.addEventListener('input',()=>{const needle=search.value.trim().toLowerCase();document.querySelectorAll('.niche-channel-row').forEach(row=>{const match=!needle||row.dataset.channelTitle.includes(needle);row.hidden=!match;const detail=document.getElementById(row.dataset.detailId);if(detail&&!match)detail.hidden=true})});document.querySelectorAll('.niche-channel-row').forEach(row=>row.addEventListener('click',event=>{if(event.target.closest('a,button,details,summary,form'))return;const detail=document.getElementById(row.dataset.detailId);if(detail)detail.hidden=!detail.hidden}));document.querySelectorAll('.niche-menu-action').forEach(button=>button.addEventListener('click',()=>{const action=button.dataset.action;document.getElementById('niche-dialog-channel-id').value=button.dataset.channelId;document.getElementById('niche-dialog-snapshot').value=button.dataset.snapshot;document.getElementById('niche-dialog-action').value=action;document.getElementById('niche-dialog-title').textContent=`${action==='exclude'?'Exclude':'Include'} ${button.dataset.channelName}?`;document.getElementById('niche-dialog-submit').textContent=action==='exclude'?'Exclude channel':'Include channel';dialog.showModal()}));document.getElementById('niche-dialog-cancel')?.addEventListener('click',()=>dialog.close())})();
 </script>
 {% endblock %}

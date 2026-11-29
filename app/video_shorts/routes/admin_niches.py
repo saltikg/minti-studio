@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 
 from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
@@ -42,6 +43,7 @@ from app.video_shorts.services.brand_owned_niches import (
     remove_brand_niche_channel,
     niche_build_status,
 )
+from app.video_shorts.services.customer_niche import compact_number
 
 
 @video_shorts_bp.app_context_processor
@@ -333,10 +335,12 @@ def admin_niche_detail(slug: str):
     attach_outreach_statuses(conn, tab_rows)
     for rank, row in enumerate(tab_rows, start=1):
         row["rank"] = rank
-        if tab == "pool":
-            row["best_short_30d"] = best_by_channel.get(
-                str(row.get("youtube_channel_id") or "")
-            )
+        row["best_short_30d"] = best_by_channel.get(
+            str(row.get("youtube_channel_id") or "")
+        )
+        row["subscriber_display"] = compact_number(row.get("subscriber_count")) if int(row.get("subscriber_count") or 0) else "—"
+        row["views_90d_display"] = compact_number(row.get("views_90d")) if int(row.get("views_90d") or 0) else "—"
+        row["shorts_90d_display"] = compact_number(row.get("shorts_90d")) if int(row.get("shorts_90d") or 0) else "—"
     subscriber_band = str(request.args.get("subscriber_band") or "").strip()
     outreach_status = str(request.args.get("outreach_status") or "").strip()
     channel_type_filter = str(request.args.get("channel_type") or "").strip()
@@ -350,6 +354,14 @@ def admin_niche_detail(slug: str):
             if str(row.get("channel_type") or "other") == channel_type_filter
         ]
     snapshot_dates = load_snapshot_dates(conn, selected["id"]) if selected else []
+    snapshot_value = selected.get("snapshot_date") if selected else None
+    if hasattr(snapshot_value, "strftime"):
+        snapshot_label = snapshot_value.strftime("%b %-d")
+    else:
+        try:
+            snapshot_label = datetime.fromisoformat(str(snapshot_value)).strftime("%b %-d")
+        except (TypeError, ValueError):
+            snapshot_label = str(snapshot_value or "")
     return render_template(
         "shorts_admin_niches.html",
         admin_title="Niches",
@@ -357,6 +369,7 @@ def admin_niche_detail(slug: str):
         niches=niches,
         selected=selected,
         snapshot_dates=snapshot_dates,
+        snapshot_label=snapshot_label,
         rows=visible_rows,
         pool_size=len(pool),
         kpis=pool_kpis(pool),
