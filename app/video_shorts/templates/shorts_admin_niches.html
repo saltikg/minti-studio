@@ -77,7 +77,8 @@
 <details class="niche-panel niche-definition" style="margin-bottom:16px">
   <summary>New niche for a customer</summary>
   <form class="niche-definition-grid" method="post" action="{{ url_for('video_shorts_bp.admin_create_customer_niche') }}">
-    <div class="niche-field"><label>Customer / brand</label><select name="brand_id" required><option value="">Choose a brand…</option>{% for brand in customer_brands %}<option value="{{ brand.id }}">{{ brand.name }}{% if brand.email %} · {{ brand.email }}{% endif %}</option>{% endfor %}</select></div>
+    <div class="niche-field"><label for="customer-brand-search">Search customer (name, email, or brand)</label><input id="customer-brand-search" type="search" placeholder="Start typing…" autocomplete="off"></div>
+    <div class="niche-field"><label>Customer / brand</label><select id="customer-brand-select" name="brand_id" required><option value="">Choose a brand…</option>{% for brand in customer_brands %}<option value="{{ brand.id }}" data-search="{{ (brand.name ~ ' ' ~ brand.email ~ ' ' ~ brand.customer_name) | lower }}">{{ brand.name }}{% if brand.email %} · {{ brand.email }}{% endif %}</option>{% endfor %}</select></div>
     <div class="niche-field"><label>Niche name</label><input name="name" required maxlength="120" placeholder="e.g. Women's strength after 40"></div>
     <div><button class="niche-button include" type="submit">Create &amp; assign niche</button></div>
   </form>
@@ -238,4 +239,8 @@
   </section>
   {% endif %}
 {% endif %}
+<script>
+const customerBrandSearch=document.getElementById('customer-brand-search');
+if(customerBrandSearch){customerBrandSearch.addEventListener('input',function(){const needle=customerBrandSearch.value.trim().toLowerCase();document.querySelectorAll('#customer-brand-select option[data-search]').forEach(function(option){option.hidden=Boolean(needle)&&!option.dataset.search.includes(needle)})})}
+</script>
 {% endblock %}

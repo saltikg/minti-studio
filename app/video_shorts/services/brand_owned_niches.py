@@ -48,7 +48,7 @@ def list_customer_brands(conn: Any, query: str = "") -> list[dict[str, str]]:
                    COALESCE(u.email,''),COALESCE(u.name,'')
             FROM shorts_brands b LEFT JOIN shorts_users u
               ON CAST(u.id AS VARCHAR)=CAST(b.owner_user_id AS VARCHAR)
-            WHERE 1=1 {where} ORDER BY lower(b.name) LIMIT 50""", params,
+            WHERE 1=1 {where} ORDER BY lower(b.name) LIMIT 2000""", params,
     )
     return [
         {"id": str(row[0]), "name": str(row[1] or "Brand"), "owner_user_id": str(row[2]),
