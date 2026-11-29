@@ -1,0 +1,264 @@
+<section class="niche-section" id="your-niche" aria-labelledby="niche-title" data-niche-demo>
+  <style>
+    .niche-section {
+      --niche-mint: #02e5c4;
+      --niche-bg: #080d13;
+      --niche-card: #0d151e;
+      --niche-line: rgba(255, 255, 255, .09);
+      padding-block: clamp(4.8rem, 9vw, 8rem);
+      border-block: 1px solid rgba(255, 255, 255, .055);
+      background: radial-gradient(circle at 75% 45%, rgba(2, 229, 196, .075), transparent 34%);
+      color: #f4f8f8;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      scroll-margin-top: 132px;
+    }
+    .niche-wrap { width: min(1180px, calc(100% - 2.5rem)); margin-inline: auto; }
+    .niche-head { max-width: 720px; margin-bottom: clamp(2.2rem, 5vw, 3.6rem); }
+    .niche-eyebrow { margin: 0 0 1rem; color: var(--niche-mint); font-size: .73rem; font-weight: 760; letter-spacing: .15em; text-transform: uppercase; }
+    .niche-head h2 { margin: 0; color: #f4f8f8; font-size: clamp(2.1rem, 4.8vw, 3.8rem); font-weight: 650; line-height: 1.02; letter-spacing: -.055em; text-wrap: balance; }
+    .niche-head p:last-child { margin: 1rem 0 0; color: #91a3ad; font-size: clamp(1rem, 1.8vw, 1.13rem); line-height: 1.7; }
+    .niche-demo { display: grid; grid-template-columns: minmax(220px, .58fr) minmax(0, 1.42fr); gap: clamp(1.5rem, 5vw, 4.5rem); align-items: center; }
+    .niche-tabs { display: grid; gap: .55rem; }
+    .niche-tab { position: relative; overflow: hidden; display: grid; grid-template-columns: 2rem 1fr; column-gap: .8rem; padding: 1rem 1rem 1.15rem; border: 1px solid transparent; border-radius: 15px; background: transparent; color: #72848e; text-align: left; cursor: pointer; transition: background .2s ease, border-color .2s ease, color .2s ease; }
+    .niche-tab:hover, .niche-tab:focus-visible { color: #dce8e9; background: rgba(255,255,255,.035); outline: none; }
+    .niche-tab[aria-selected="true"] { color: #f4f8f8; border-color: rgba(2,229,196,.2); background: rgba(2,229,196,.07); }
+    .niche-tab-number { color: var(--niche-mint); font-size: .72rem; font-weight: 750; line-height: 1.5rem; }
+    .niche-tab strong { display: block; font-size: .98rem; line-height: 1.45; }
+    .niche-tab small { display: block; margin-top: .2rem; color: #71848d; font-size: .75rem; line-height: 1.45; }
+    .niche-progress { position: absolute; right: 1rem; bottom: 0; left: 3.8rem; height: 2px; overflow: hidden; border-radius: 99px; background: rgba(255,255,255,.07); opacity: 0; }
+    .niche-progress::after { content: ""; display: block; width: 100%; height: 100%; background: var(--niche-mint); transform-origin: left; }
+    .niche-tab[aria-selected="true"] .niche-progress { opacity: 1; }
+    .niche-section.is-running .niche-tab[aria-selected="true"] .niche-progress::after { animation: nicheProgress 3.5s linear both; }
+    .niche-section.is-paused .niche-progress::after { animation-play-state: paused !important; }
+    @keyframes nicheProgress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+    .niche-window { position: relative; min-height: 515px; overflow: hidden; border: 1px solid rgba(255,255,255,.11); border-radius: 24px; background: linear-gradient(145deg, #101923, #080d13); box-shadow: 0 30px 75px rgba(0,0,0,.34); outline: none; }
+    .niche-window:focus-visible { border-color: rgba(2,229,196,.6); box-shadow: 0 0 0 3px rgba(2,229,196,.12), 0 30px 75px rgba(0,0,0,.34); }
+    .niche-window-bar { height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 1rem; border-bottom: 1px solid var(--niche-line); background: rgba(255,255,255,.018); }
+    .niche-window-bar i { width: 7px; height: 7px; border-radius: 50%; background: #33424c; }
+    .niche-window-bar span { margin-left: .45rem; color: #657984; font-size: .68rem; font-style: normal; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
+    .niche-panels { position: relative; min-height: 469px; }
+    .niche-panel { position: absolute; inset: 0; padding: clamp(1.25rem, 3vw, 2rem); opacity: 0; visibility: hidden; transform: translateY(10px); transition: opacity .32s ease, transform .32s ease, visibility .32s; }
+    .niche-panel.is-active { opacity: 1; visibility: visible; transform: translateY(0); }
+    .niche-panel-label { margin: 0 0 .35rem; color: var(--niche-mint); font-size: .69rem; font-weight: 760; letter-spacing: .12em; text-transform: uppercase; }
+    .niche-panel h3 { margin: 0; color: #f4f8f8; font-size: clamp(1.15rem, 2.4vw, 1.45rem); font-weight: 650; }
+    .niche-panel-sub { margin: .35rem 0 1.35rem; color: #768b95; font-size: .8rem; }
+    .niche-rank { margin: .75rem 0 1.25rem; color: #f5fbfb; font-size: clamp(2.55rem, 6vw, 4rem); font-weight: 700; line-height: 1; letter-spacing: -.06em; }
+    .niche-rank span { color: #7d9099; font-size: .38em; letter-spacing: -.02em; }
+    .niche-rank-list { display: grid; gap: .38rem; }
+    .niche-rank-row { display: grid; grid-template-columns: 2rem 1fr auto; gap: .7rem; align-items: center; min-height: 42px; padding: .5rem .7rem; border-radius: 10px; color: #9aacb3; font-size: .76rem; }
+    .niche-rank-row.is-you { border: 1px solid rgba(2,229,196,.25); background: rgba(2,229,196,.09); color: #e9fffb; }
+    .niche-rank-row.is-gap { min-height: 22px; color: #53656e; }
+    .niche-you { color: var(--niche-mint); font-size: .65rem; font-weight: 750; }
+    .niche-working-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .65rem; margin-top: 1.3rem; }
+    .niche-working-card { min-width: 0; padding: .65rem; border: 1px solid var(--niche-line); border-radius: 14px; background: rgba(255,255,255,.025); }
+    .niche-tile { height: 95px; margin-bottom: .75rem; border-radius: 9px; background: linear-gradient(145deg, var(--tile), color-mix(in srgb, var(--tile), #000 35%)); }
+    .niche-badge { display: inline-block; padding: .25rem .43rem; border-radius: 6px; background: rgba(2,229,196,.12); color: var(--niche-mint); font-size: .63rem; font-weight: 800; opacity: 0; transform: scale(.78); }
+    .niche-panel.is-active .niche-badge { animation: nichePop .3s ease forwards; }
+    .niche-working-card:nth-child(2) .niche-badge { animation-delay: .12s; }
+    .niche-working-card:nth-child(3) .niche-badge { animation-delay: .24s; }
+    @keyframes nichePop { to { opacity: 1; transform: scale(1); } }
+    .niche-working-card h4 { min-height: 3.4em; margin: .55rem 0 .35rem; color: #e3ecee; font-size: .77rem; line-height: 1.45; }
+    .niche-working-card p { margin: 0; color: #70838d; font-size: .66rem; }
+    .niche-pattern { margin: 1.15rem 0 0; padding-top: .85rem; border-top: 1px solid var(--niche-line); color: #8ea0a8; font-size: .73rem; }
+    .niche-insight { margin: 1.15rem 0 1rem; padding: .8rem .9rem; border-left: 2px solid var(--niche-mint); border-radius: 0 9px 9px 0; background: rgba(2,229,196,.045); color: #9babb2; font-size: .75rem; line-height: 1.55; }
+    .niche-version { padding: 1rem; border: 1px solid var(--niche-line); border-radius: 14px; background: rgba(255,255,255,.025); }
+    .niche-version-label { color: var(--niche-mint); font-size: .65rem; font-weight: 750; text-transform: uppercase; letter-spacing: .1em; }
+    .niche-version h4 { margin: .55rem 0 .8rem; font-size: 1.05rem; }
+    .niche-first-line { min-height: 2.6em; margin: 0 0 .8rem; color: #dce6e8; font-size: .8rem; line-height: 1.45; }
+    .niche-cursor::after { content: ""; display: inline-block; width: 1px; height: 1em; margin-left: 2px; background: var(--niche-mint); vertical-align: -.12em; animation: nicheBlink .7s step-end infinite; }
+    @keyframes nicheBlink { 50% { opacity: 0; } }
+    .niche-version ul { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
+    .niche-version li { color: #82969f; font-size: .73rem; opacity: 0; transform: translateY(5px); }
+    .niche-panel.is-active .niche-version li { animation: nicheReveal .3s ease forwards; }
+    .niche-panel.is-active .niche-version li:nth-child(2) { animation-delay: .15s; }
+    .niche-panel.is-active .niche-version li:nth-child(3) { animation-delay: .3s; }
+    @keyframes nicheReveal { to { opacity: 1; transform: translateY(0); } }
+    .niche-version li::before { content: "✓"; margin-right: .5rem; color: var(--niche-mint); }
+    .niche-length { margin: .8rem 0 0; color: #80939c; font-size: .7rem; }
+    .niche-bars { display: grid; gap: 1.4rem; margin-top: 2.5rem; }
+    .niche-bar-copy { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: .55rem; color: #aebdc2; font-size: .78rem; }
+    .niche-bar-copy strong { color: #effafa; }
+    .niche-bar-track { height: 18px; overflow: hidden; border-radius: 99px; background: rgba(255,255,255,.055); }
+    .niche-bar-fill { width: var(--bar); height: 100%; border-radius: inherit; background: linear-gradient(90deg, #087f72, var(--niche-mint)); transform: scaleX(0); transform-origin: left; }
+    .niche-panel.is-active .niche-bar-fill { animation: nicheGrow .8s cubic-bezier(.2,.75,.25,1) forwards; }
+    .niche-bar:nth-child(2) .niche-bar-fill { animation-delay: .16s; }
+    @keyframes nicheGrow { to { transform: scaleX(1); } }
+    @media (max-width: 760px) {
+      .niche-section { scroll-margin-top: 76px; }
+      .niche-demo { grid-template-columns: 1fr; gap: 1rem; }
+      .niche-tabs { display: flex; overflow-x: auto; padding-bottom: .25rem; scrollbar-width: none; }
+      .niche-tabs::-webkit-scrollbar { display: none; }
+      .niche-tab { min-width: max-content; display: block; padding: .6rem .85rem .7rem; border-color: var(--niche-line); border-radius: 999px; font-size: .82rem; }
+      .niche-tab-number, .niche-tab small { display: none; }
+      .niche-tab strong { font-size: .78rem; }
+      .niche-progress { right: .75rem; bottom: 2px; left: .75rem; }
+      .niche-window { width: 100%; min-height: 520px; }
+    }
+    @media (max-width: 430px) {
+      .niche-wrap { width: calc(100% - 1.35rem); }
+      .niche-window { min-height: 545px; border-radius: 19px; }
+      .niche-panels { min-height: 499px; }
+      .niche-panel { padding: 1rem; }
+      .niche-working-grid { gap: .4rem; }
+      .niche-working-card { padding: .48rem; }
+      .niche-tile { height: 72px; }
+      .niche-working-card h4 { font-size: .68rem; }
+      .niche-rank-row { grid-template-columns: 1.7rem 1fr auto; gap: .4rem; padding-inline: .5rem; font-size: .7rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .niche-panel, .niche-tab, .niche-badge, .niche-version li, .niche-bar-fill { transition: none !important; animation: none !important; }
+      .niche-panel.is-active .niche-badge, .niche-panel.is-active .niche-version li { opacity: 1; transform: none; }
+      .niche-panel.is-active .niche-bar-fill { transform: scaleX(1); }
+      .niche-cursor::after, .niche-progress { display: none; }
+    }
+  </style>
+
+  <div class="niche-wrap">
+    <div class="niche-head">
+      <p class="niche-eyebrow">Your niche</p>
+      <h2 id="niche-title">We watch your niche, so you don't have to.</h2>
+      <p>See where you stand, what's taking off, and your version of it — every week.</p>
+    </div>
+
+    <div class="niche-demo">
+      <div class="niche-tabs" role="tablist" aria-label="Your niche report">
+        <button class="niche-tab" type="button" role="tab" id="niche-tab-place" aria-controls="niche-panel-place" aria-selected="true" data-niche-tab="0"><span class="niche-tab-number">01</span><span><strong>Your place</strong><small>See your rank among similar creators.</small></span><i class="niche-progress" aria-hidden="true"></i></button>
+        <button class="niche-tab" type="button" role="tab" id="niche-tab-working" aria-controls="niche-panel-working" aria-selected="false" tabindex="-1" data-niche-tab="1"><span class="niche-tab-number">02</span><span><strong>What's working</strong><small>Spot the topics outperforming now.</small></span><i class="niche-progress" aria-hidden="true"></i></button>
+        <button class="niche-tab" type="button" role="tab" id="niche-tab-version" aria-controls="niche-panel-version" aria-selected="false" tabindex="-1" data-niche-tab="2"><span class="niche-tab-number">03</span><span><strong>Your version</strong><small>Turn the pattern into your own idea.</small></span><i class="niche-progress" aria-hidden="true"></i></button>
+        <button class="niche-tab" type="button" role="tab" id="niche-tab-shorts" aria-controls="niche-panel-shorts" aria-selected="false" tabindex="-1" data-niche-tab="3"><span class="niche-tab-number">04</span><span><strong>Your Shorts</strong><small>Compare your results with the niche.</small></span><i class="niche-progress" aria-hidden="true"></i></button>
+      </div>
+
+      <div class="niche-window" tabindex="0" aria-label="Interactive preview of the Your Niche report" data-niche-window>
+        <div class="niche-window-bar" aria-hidden="true"><i></i><i></i><i></i><span>Minti Studio · Your Niche</span></div>
+        <div class="niche-panels">
+          <article class="niche-panel is-active" role="tabpanel" id="niche-panel-place" aria-labelledby="niche-tab-place" data-niche-panel="0">
+            <p class="niche-panel-label">Your place</p><h3>Midlife Health</h3><p class="niche-panel-sub">146 creators Minti follows</p>
+            <div class="niche-rank">#<b data-niche-count>146</b> <span>of 146</span></div>
+            <div class="niche-rank-list"><div class="niche-rank-row"><span>#1</span><span>Midlife Clinic MD</span><strong>412K</strong></div><div class="niche-rank-row is-gap"><span>⋮</span><span></span><span></span></div><div class="niche-rank-row"><span>#32</span><span>Hormone Talk</span><strong>27.9K</strong></div><div class="niche-rank-row is-you"><span>#33</span><span>Dr. Sarah Lee <em class="niche-you">[You]</em></span><strong>27.4K</strong></div><div class="niche-rank-row"><span>#34</span><span>The Balance Doc</span><strong>26.8K</strong></div></div>
+          </article>
+          <article class="niche-panel" role="tabpanel" id="niche-panel-working" aria-labelledby="niche-tab-working" data-niche-panel="1" hidden>
+            <p class="niche-panel-label">What's working</p><h3>Shorts taking off this week</h3>
+            <div class="niche-working-grid"><div class="niche-working-card"><div class="niche-tile" style="--tile:#315d62"></div><span class="niche-badge">7.4× usual</span><h4>Why your 40s feel so different</h4><p>Hormone Talk</p></div><div class="niche-working-card"><div class="niche-tile" style="--tile:#5d455f"></div><span class="niche-badge">5.6× usual</span><h4>3 signs it's not just stress</h4><p>Second Spring</p></div><div class="niche-working-card"><div class="niche-tile" style="--tile:#485f3e"></div><span class="niche-badge">4.0× usual</span><h4>The lab test most people skip</h4><p>Well After 40</p></div></div>
+            <p class="niche-pattern">Last week's pattern: most top Shorts ran 25–55s.</p>
+          </article>
+          <article class="niche-panel" role="tabpanel" id="niche-panel-version" aria-labelledby="niche-tab-version" data-niche-panel="2" hidden>
+            <p class="niche-panel-label">Your version</p><h3>Make the pattern yours</h3>
+            <p class="niche-insight"><strong>Why it worked:</strong> Opened with a question in the first 2 seconds and named three symptoms by second 10.</p>
+            <div class="niche-version"><span class="niche-version-label">Your version</span><h4>Why your 40s feel so different</h4><p class="niche-first-line"><strong>First line</strong><br><span data-niche-type data-text="Ever feel like your body changed the rules overnight?"></span></p><ul><li>Name the change your viewer feels</li><li>Give three recognizable symptoms</li><li>End with one useful next step</li></ul><p class="niche-length">Ideal length: 25–40s</p></div>
+          </article>
+          <article class="niche-panel" role="tabpanel" id="niche-panel-shorts" aria-labelledby="niche-tab-shorts" data-niche-panel="3" hidden>
+            <p class="niche-panel-label">Your Shorts</p><h3>Your momentum this month</h3><p class="niche-panel-sub">How your best Short compares with the niche.</p>
+            <div class="niche-bars"><div class="niche-bar"><div class="niche-bar-copy"><span>Your best this month</span><strong>3.8× your usual</strong></div><div class="niche-bar-track"><div class="niche-bar-fill" style="--bar:51%"></div></div></div><div class="niche-bar"><div class="niche-bar-copy"><span>Top in your niche</span><strong>7.4×</strong></div><div class="niche-bar-track"><div class="niche-bar-fill" style="--bar:100%"></div></div></div></div>
+          </article>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.currentScript.closest("[data-niche-demo]");
+      if (!root) return;
+      const tabs = [...root.querySelectorAll("[data-niche-tab]")];
+      const panels = [...root.querySelectorAll("[data-niche-panel]")];
+      const card = root.querySelector("[data-niche-window]");
+      const count = root.querySelector("[data-niche-count]");
+      const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+      let active = 0, timer = 0, typeTimer = 0, started = false, paused = false;
+
+      const typeLine = () => {
+        clearInterval(typeTimer);
+        const line = root.querySelector("[data-niche-type]");
+        if (!line) return;
+        const text = line.dataset.text;
+        line.textContent = reduce.matches || active !== 2 ? (active === 2 ? text : "") : "";
+        line.classList.toggle("niche-cursor", !reduce.matches && active === 2);
+        if (reduce.matches || active !== 2) return;
+        let i = 0;
+        typeTimer = setInterval(() => {
+          line.textContent = text.slice(0, ++i);
+          if (i >= text.length) { clearInterval(typeTimer); line.classList.remove("niche-cursor"); }
+        }, 28);
+      };
+
+      const schedule = () => {
+        clearTimeout(timer);
+        root.classList.toggle("is-running", started && !paused && !reduce.matches);
+        if (started && !paused && !reduce.matches) timer = setTimeout(() => show((active + 1) % tabs.length), 3500);
+      };
+
+      const show = (index, focus = false) => {
+        active = index;
+        tabs.forEach((tab, i) => {
+          const selected = i === index;
+          tab.setAttribute("aria-selected", selected ? "true" : "false");
+          tab.tabIndex = selected ? 0 : -1;
+          if (selected && focus) tab.focus();
+        });
+        panels.forEach((panel, i) => {
+          const selected = i === index;
+          panel.setAttribute("aria-hidden", selected ? "false" : "true");
+          if (selected) {
+            panel.hidden = false;
+            void panel.offsetWidth;
+            panel.classList.add("is-active");
+          } else {
+            panel.classList.remove("is-active");
+            setTimeout(() => {
+              if (Number(panel.dataset.nichePanel) !== active) panel.hidden = true;
+            }, 330);
+          }
+        });
+        typeLine();
+        root.classList.remove("is-running");
+        void root.offsetWidth;
+        schedule();
+      };
+
+      const animateCount = () => {
+        if (!count || reduce.matches) { if (count) count.textContent = "33"; return; }
+        const start = performance.now();
+        const tick = now => {
+          const progress = Math.min((now - start) / 1050, 1);
+          count.textContent = String(Math.round(146 - (113 * (1 - Math.pow(1 - progress, 3)))));
+          if (progress < 1) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      };
+
+      tabs.forEach((tab, index) => {
+        tab.addEventListener("click", () => show(index));
+        tab.addEventListener("keydown", event => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+          show(next, true);
+        });
+      });
+      const pause = () => { paused = true; root.classList.add("is-paused"); schedule(); };
+      const resume = event => {
+        if (event?.type === "focusout" && card.contains(event.relatedTarget)) return;
+        paused = false; root.classList.remove("is-paused"); schedule();
+      };
+      card.addEventListener("mouseenter", pause);
+      card.addEventListener("mouseleave", resume);
+      card.addEventListener("focusin", pause);
+      card.addEventListener("focusout", resume);
+      reduce.addEventListener?.("change", () => { show(active); if (reduce.matches && count) count.textContent = "33"; });
+
+      const begin = () => {
+        if (started) return;
+        started = true;
+        animateCount();
+        typeLine();
+        schedule();
+      };
+      if ("IntersectionObserver" in window) {
+        const observer = new IntersectionObserver(entries => {
+          if (entries.some(entry => entry.isIntersecting)) { begin(); observer.disconnect(); }
+        }, { threshold: .25 });
+        observer.observe(root);
+      } else begin();
+    })();
+  </script>
+</section>

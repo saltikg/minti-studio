@@ -1,14 +1,15 @@
 {% extends "vs_marketing_base.html" %}
 {% set marketing_active_nav = 'autopilot' %}
+{% set hide_marketing_footer_cta = true %}
 
 {% block title %}Minti Studio Autopilot — Your long videos, turned into Shorts{% endblock %}
-{% block meta_description %}You make the long videos. Minti Studio Autopilot handles clipping, editing, review, and publishing prep for your Shorts.{% endblock %}
+{% block meta_description %}Minti Studio Autopilot tracks your niche and handles clipping, editing, review, and publishing your Shorts from long videos.{% endblock %}
 
 {% block seo_meta %}
   {{ super() }}
   <meta property="og:type" content="website">
   <meta property="og:title" content="Minti Studio Autopilot — Your long videos, turned into Shorts">
-  <meta property="og:description" content="You make the long videos. Minti Studio Autopilot handles clipping, editing, review, and publishing prep for your Shorts.">
+  <meta property="og:description" content="Minti Studio Autopilot tracks your niche and handles clipping, editing, review, and publishing your Shorts from long videos.">
   <meta property="og:url" content="{{ canonical_url }}">
 {% endblock %}
 
@@ -553,7 +554,7 @@
   .ap-steps {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 0.8rem;
     margin: 0;
     padding: 0;
@@ -1231,7 +1232,7 @@
       <div class="ap-hero-copy">
         <p class="ap-kicker">Minti Studio Autopilot</p>
         <h1 id="autopilot-hero-title">You make the long videos. <span>We handle the Shorts.</span></h1>
-        <p class="ap-hero-subtitle">An editor turns every long video into ready-to-post Shorts. You review, we publish — so you stay consistent without the extra work.</p>
+        <p class="ap-hero-subtitle">Like having a researcher, an editor and a publisher behind your channel. We track your niche, turn your long videos into Shorts, and publish them — so you stay consistent without the extra work.</p>
         <div class="ap-actions">
           <a
             class="ap-button ap-button-primary"
@@ -1269,6 +1270,7 @@
   <nav class="ap-secondary-nav" aria-label="Autopilot sections">
     <div class="ap-container ap-secondary-nav-inner">
       <a href="#how-it-works">How it works</a>
+      <a href="#your-niche">Your niche</a>
       <a href="#what-we-handle">What we handle</a>
       <a href="#product">Product</a>
       <a href="#pricing">Pricing</a>
@@ -1295,23 +1297,30 @@
           <h3>We turn it into multiple Shorts</h3>
         </li>
         <li class="ap-step">
-          <div class="ap-step-icon"><i class="bi bi-check2-square" aria-hidden="true"></i></div>
+          <div class="ap-step-icon"><i class="bi bi-binoculars" aria-hidden="true"></i></div>
           <span class="ap-step-number">03</span>
+          <h3>We track your niche and spot what's working</h3>
+        </li>
+        <li class="ap-step">
+          <div class="ap-step-icon"><i class="bi bi-check2-square" aria-hidden="true"></i></div>
+          <span class="ap-step-number">04</span>
           <h3>You review, change or remove</h3>
         </li>
         <li class="ap-step">
           <div class="ap-step-icon"><i class="bi bi-calendar2-week" aria-hidden="true"></i></div>
-          <span class="ap-step-number">04</span>
+          <span class="ap-step-number">05</span>
           <h3>We publish consistently</h3>
         </li>
         <li class="ap-step">
           <div class="ap-step-icon"><i class="bi bi-bar-chart-line" aria-hidden="true"></i></div>
-          <span class="ap-step-number">05</span>
+          <span class="ap-step-number">06</span>
           <h3>You receive monthly reports</h3>
         </li>
       </ol>
     </div>
   </section>
+
+  {% include "_your_niche_section.html" %}
 
   <section class="ap-section" id="what-we-handle" aria-labelledby="handle-title">
     <div class="ap-container ap-handles-layout">
@@ -1401,7 +1410,7 @@
         <article class="ap-compare-card is-autopilot">
           <h3>Autopilot</h3>
           <strong>Fully handled, at a fair price</strong>
-          <p>An editor does the work; you review, change or remove</p>
+          <p>An editor does the work and tracks your niche; you review, change or remove</p>
           <span class="ap-compare-cost">From $49/mo</span>
         </article>
       </div>
@@ -1431,6 +1440,7 @@
           <li><i class="bi bi-check-lg"></i><span>Captions, titles and your branding</span></li>
           <li><i class="bi bi-check-lg"></i><span>Review, change or remove any Short before it goes live</span></li>
           <li><i class="bi bi-check-lg"></i><span>Scheduled &amp; published to YouTube and Instagram</span></li>
+          <li><i class="bi bi-check-lg"></i><span>Weekly niche report: your rank and what's working</span></li>
           <li><i class="bi bi-check-lg"></i><span>Monthly performance report</span></li>
         </ul>
         <p class="ap-pricing-value">About $3 per Short. Editors typically charge $50+ per Short.</p>
