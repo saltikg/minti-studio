@@ -286,16 +286,24 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     finally:
         runner.close()
     from app.video_shorts.services.niche_outliers import (
-        classify_cohort_metadata, classify_niche_outlier_topics, generate_niche_outlier_pattern,
+        NicheOutlierError, classify_cohort_metadata, classify_niche_outlier_topics,
+        generate_niche_outlier_pattern,
         persist_cohort_metadata, persist_niche_outlier_pattern, persist_niche_outlier_topics,
         refresh_compute_and_persist,
     )
     result = refresh_compute_and_persist(str(niche[0]), date.today())
     classify_niche_outlier_topics(result); persist_niche_outlier_topics(result)
-    classify_cohort_metadata(result); persist_cohort_metadata(result)
-    pattern = generate_niche_outlier_pattern(result)
-    if pattern:
-        persist_niche_outlier_pattern(pattern)
+    optional_errors = []
+    try:
+        classify_cohort_metadata(result); persist_cohort_metadata(result)
+    except NicheOutlierError as exc:
+        optional_errors.append(f"cohort metadata: {exc}")
+    try:
+        pattern = generate_niche_outlier_pattern(result)
+        if pattern:
+            persist_niche_outlier_pattern(pattern)
+    except NicheOutlierError as exc:
+        optional_errors.append(f"pattern: {exc}")
     from app.video_shorts.services.niche_short_ideas import (
         NicheShortIdeasError, compute_niche_short_ideas,
     )
@@ -313,7 +321,8 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     if pending and str(pending[1]) == "queued":
         enqueue_niche_build(niche_id, mark_change=False)
     return {"niche_id": str(niche_id), "revision": revision,
-            "channels": channel_refresh, "rows": len(result.get("rows") or []), "ideas": ideas}
+            "channels": channel_refresh, "rows": len(result.get("rows") or []),
+            "ideas": ideas, "optional_errors": optional_errors}
 
 
 def mark_niche_build_failed(niche_id: Any, error: Any) -> None:
