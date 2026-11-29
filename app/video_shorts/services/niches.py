@@ -38,6 +38,14 @@ def _clean(value: Any) -> str:
     return str(value or "").strip()
 
 
+def niche_views_floor(niche: dict[str, Any] | None) -> int:
+    """Return the effective Shorts floor for Minti- and brand-owned niches."""
+    definition = niche or {}
+    if str(definition.get("owner_type") or "minti") == "brand":
+        return 1_000
+    return int(definition.get("shorts_views_floor") or 10_000)
+
+
 def _latest_datetime(*values: Any) -> Any:
     present = [value for value in values if value is not None]
     if not present:

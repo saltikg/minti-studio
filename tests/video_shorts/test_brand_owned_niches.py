@@ -8,6 +8,7 @@ from app.video_shorts.services.brand_owned_niches import (
     ensure_brand_niche_own_channel,
 )
 from app.video_shorts.services.niches import is_final_niche_pool_row
+from app.video_shorts.services.niches import niche_views_floor
 from app.video_shorts.services import brand_niches, brand_owned_niches, niche_outliers
 
 
@@ -20,6 +21,11 @@ def test_brand_owned_niche_includes_every_non_removed_channel():
     }
     assert is_final_niche_pool_row(unclassified, niche) is True
     assert is_final_niche_pool_row({**unclassified, "admin_exclude": True}, niche) is False
+
+
+def test_brand_owned_niche_uses_one_thousand_view_floor():
+    assert niche_views_floor({"owner_type": "brand", "shorts_views_floor": 10_000}) == 1_000
+    assert niche_views_floor({"owner_type": "minti", "shorts_views_floor": 50_000}) == 50_000
 
 
 @pytest.mark.parametrize(

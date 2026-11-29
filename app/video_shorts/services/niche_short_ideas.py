@@ -14,6 +14,7 @@ from app.video_shorts.services.niche_outliers import (
     customer_visible_outlier_rows,
     load_latest_niche_outliers,
 )
+from app.video_shorts.services.niches import niche_views_floor
 
 
 IDEAS_TABLE = "niche_brand_short_ideas"
@@ -301,7 +302,7 @@ def _source_rows(niche_slug: str) -> tuple[dict[str, Any], str, list[dict[str, A
             row for row in rows
             if str(row.get("youtube_channel_id") or "") in pool_by_channel
         ],
-        views_floor=int(niche.get("shorts_views_floor") or 10_000),
+        views_floor=niche_views_floor(niche),
     )[:2]
     for row in eligible:
         channel = pool_by_channel.get(str(row.get("youtube_channel_id") or "")) or {}

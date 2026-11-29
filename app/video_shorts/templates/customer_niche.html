@@ -60,6 +60,7 @@
   .customer-niche-page .recent-short-ratio { font-variant-numeric:tabular-nums; font-weight:800; }
   .customer-niche-page .recent-short-ratio.outlier { color:#5EEAD4; }
   .customer-niche-page .recent-short-ratio.muted { color:#64748B; }
+  .customer-niche-page .customer-niche-best { color:#E8EDF2; font-weight:700; }
   @media (max-width: 991px) { .customer-niche-page .customer-niche-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 767px) { .customer-niche-page .customer-niche-idea-grid { grid-template-columns:1fr; } }
   @media (max-width: 575px) { .customer-niche-page .customer-niche-cards { grid-template-columns: 1fr; } }
@@ -181,7 +182,7 @@
           <p class="customer-niche-muted mb-2">Not enough Shorts yet on {{ platform.platform_name }}.</p>
           <p class="customer-niche-muted small mb-3">At least 3 Shorts posted 7–60 days ago are needed for a baseline.</p>
         {% else %}
-          <p class="mb-3"><strong>Your best this month: {{ platform.best_ratio_display }} your usual</strong>{% if platform.platform == 'youtube' %} <span class="customer-niche-muted ms-2">Top in your niche: {{ platform.top_in_niche_display }}</span>{% endif %}</p>
+          <p class="mb-3"><span class="customer-niche-best">Your best this month: <span class="recent-short-ratio outlier">{{ platform.best_ratio_display }}</span> your usual</span>{% if platform.platform == 'youtube' and platform.top_in_niche_available %} <span class="customer-niche-muted ms-2">Top in your niche: {{ platform.top_in_niche_display }}</span>{% endif %}</p>
         {% endif %}
           {% if platform.display_rows %}
           <div class="table-responsive">
@@ -242,11 +243,13 @@
 </div>
 {% endif %}
 <script>
+document.addEventListener('DOMContentLoaded',function(){
 document.querySelectorAll('[data-bs-toggle="popover"]').forEach(function(element){new bootstrap.Popover(element,{sanitize:false})});
-document.querySelectorAll('[data-niche-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-niche-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-niche-panel]').forEach(function(panel){panel.hidden=panel.dataset.nichePanel!==button.dataset.nicheTab})})});
+document.querySelectorAll('[data-niche-tab]').forEach(function(button){button.addEventListener('click',function(){var section=button.closest('.vs-card');section.querySelectorAll('[data-niche-tab]').forEach(function(item){var active=item===button;item.classList.toggle('is-active',active);item.setAttribute('aria-selected',String(active))});section.querySelectorAll('[data-niche-panel]').forEach(function(panel){panel.hidden=panel.dataset.nichePanel!==button.dataset.nicheTab})})});
 document.querySelectorAll('[data-recent-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-recent-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-recent-panel]').forEach(function(panel){panel.hidden=panel.dataset.recentPanel!==button.dataset.recentTab})})});
 document.querySelectorAll('[data-recent-expand]').forEach(function(button){button.addEventListener('click',function(){var panel=button.closest('[data-recent-panel]');var expanded=button.getAttribute('aria-expanded')==='true';panel.querySelectorAll('[data-recent-extra]').forEach(function(row){row.hidden=expanded});button.setAttribute('aria-expanded',String(!expanded));button.textContent=expanded?'Show all ('+button.dataset.total+')':'Show less'})});
 var suggestForm=document.getElementById('suggestChannelForm');if(suggestForm){suggestForm.addEventListener('submit',async function(event){event.preventDefault();var button=suggestForm.querySelector('[type="submit"]');var error=document.getElementById('suggestChannelError');button.disabled=true;error.hidden=true;try{var response=await fetch('{{ url_for("video_shorts_bp.customer_niche_suggestion_submit") }}',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({channel:suggestForm.channel.value,note:suggestForm.note.value})});var payload=await response.json();if(!response.ok||!payload.ok)throw new Error(payload.message||'Could not send suggestion.');bootstrap.Modal.getOrCreateInstance(document.getElementById('suggestChannelModal')).hide();suggestForm.reset();bootstrap.Toast.getOrCreateInstance(document.getElementById('suggestChannelToast')).show()}catch(err){error.textContent=err.message;error.hidden=false}finally{button.disabled=false}})}
 var manageForm=document.getElementById('manageChannelAddForm');if(manageForm){manageForm.addEventListener('submit',async function(event){event.preventDefault();var error=document.getElementById('manageChannelError');error.hidden=true;try{var response=await fetch('{{ url_for("video_shorts_bp.customer_brand_niche_add_channel") }}',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({channel:manageForm.channel.value})});var payload=await response.json();if(!response.ok||!payload.ok)throw new Error(payload.message||'Could not add channel.');window.location.reload()}catch(err){error.textContent=err.message;error.hidden=false}});document.querySelectorAll('[data-remove-niche-channel]').forEach(function(button){button.addEventListener('click',async function(){button.disabled=true;var response=await fetch('{{ url_for("video_shorts_bp.customer_brand_niche_remove_channel", channel_id="CHANNEL_ID") }}'.replace('CHANNEL_ID',encodeURIComponent(button.dataset.removeNicheChannel)),{method:'DELETE',credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest'}});var payload=await response.json();if(response.ok&&payload.ok){window.location.reload()}else{error.textContent=payload.message||'Could not remove channel.';error.hidden=false;button.disabled=false}})})}
+});
 </script>
 {% endblock %}

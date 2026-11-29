@@ -98,7 +98,7 @@ def create_brand_niche(*, brand_id: str, name: str) -> dict[str, Any]:
                     status,search_queries,shorts_views_floor,owner_type,owner_brand_id)
                    VALUES (?,?,'customer',CURRENT_TIMESTAMP,'',CAST('[]' AS JSON),CAST('[]' AS JSON),
                            CAST('[]' AS JSON),1,'en','customer',CAST('[]' AS JSON),'active',
-                           CAST('[]' AS JSON),10000,'brand',?) RETURNING id""",
+                           CAST('[]' AS JSON),1000,'brand',?) RETURNING id""",
                 [niche_slug, clean_name, brand_id],
             ).fetchone()[0]
         conn.execute("UPDATE shorts_brands SET niche_id=?,updated_at=CURRENT_TIMESTAMP WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)", [niche_id, brand_id])

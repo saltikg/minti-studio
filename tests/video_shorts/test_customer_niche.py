@@ -61,6 +61,12 @@ def test_rank_row_uses_dash_for_zero_views_and_ratio():
     assert row["views_90d_display"] == "—"
     assert row["views_per_subscriber"] is None
 
+    whole_ratio = customer_niche._display_rank_row({
+        "youtube_channel_id": "UC-WHOLE", "title": "Whole Ratio",
+        "subscriber_count": 1, "views_90d": 488,
+    }, 5, set())
+    assert whole_ratio["views_per_subscriber_display"] == "488"
+
 
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():
     assert customer_niche.display_short_title("Estrogen facts #menopause #HRT!!!") == "Estrogen facts"

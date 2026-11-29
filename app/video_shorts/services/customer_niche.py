@@ -22,7 +22,11 @@ from app.video_shorts.services.niche_weekly_ideas import (
     load_brand_weekly_ideas,
 )
 from app.video_shorts.services.niche_rising_topics import load_rising_topics  # legacy test/extension hook
-from app.video_shorts.services.niches import final_niche_pool, load_niche_snapshot
+from app.video_shorts.services.niches import (
+    final_niche_pool,
+    load_niche_snapshot,
+    niche_views_floor,
+)
 from app.video_shorts.services.brand_owned_niches import niche_build_status
 
 
@@ -91,7 +95,8 @@ def _display_rank_row(row: dict[str, Any], rank: int, own_channel_ids: set[str])
         "views_90d_display": compact_number(views_90d) if views_90d > 0 else "—",
         "views_per_subscriber": (views_90d / subscribers) if subscribers > 0 and views_90d > 0 else None,
         "views_per_subscriber_display": (
-            f"{views_90d / subscribers:.1f}" if subscribers > 0 and views_90d > 0 else "—"
+            f"{views_90d / subscribers:.1f}".rstrip("0").rstrip(".")
+            if subscribers > 0 and views_90d > 0 else "—"
         ),
         "best_views_per_subscriber": False,
         "is_you": channel_id in own_channel_ids,
@@ -273,7 +278,7 @@ def load_customer_niche_page(
         outlier_rows,
         pool_by_channel=pool_by_channel,
         own_channel_ids=own_channel_ids,
-        views_floor=int(niche.get("shorts_views_floor") or 10_000),
+        views_floor=niche_views_floor(niche),
     )
     pattern = ""
     if as_of and table_columns(conn, "niche_outlier_patterns"):
@@ -287,7 +292,7 @@ def load_customer_niche_page(
     early_as_of, early_rows = load_latest_niche_outliers(conn, niche["id"], signal_type="early")
     early_cards = _top_outlier_cards(
         early_rows, pool_by_channel=pool_by_channel, own_channel_ids=own_channel_ids, early=True,
-        views_floor=int(niche.get("shorts_views_floor") or 10_000),
+        views_floor=niche_views_floor(niche),
     )
     ideas_as_of, short_ideas = load_niche_short_ideas(conn, niche["id"], brand_id)
     recent_shorts = load_brand_recent_shorts(conn, brand_id, niche["id"])
@@ -299,6 +304,7 @@ def load_customer_niche_page(
     for platform in recent_shorts["platforms"]:
         if platform["platform"] == "youtube":
             platform["top_in_niche_display"] = top_in_niche_display
+            platform["top_in_niche_available"] = top_in_niche_ratio > 0
     archive_ideas_enabled = archive_match_customer_enabled()
     _archive_as_of, archive_weekly_ideas = (
         load_brand_weekly_ideas(conn, niche["id"], brand_id)

@@ -17,7 +17,11 @@ import requests
 
 from app.video_shorts.config import OPENAI_MODEL, _openai_client
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
-from app.video_shorts.services.niches import final_niche_pool, load_niche_snapshot
+from app.video_shorts.services.niches import (
+    final_niche_pool,
+    load_niche_snapshot,
+    niche_views_floor,
+)
 from app.video_shorts.services.niche_definitions import definition_prompt, load_niche_definition
 from app.video_shorts.services.youtube_quota import (
     record_youtube_data_api_call,
@@ -410,7 +414,7 @@ def compute_niche_outlier_shorts(
             age_days = max(0.01, (run_start - published_pt).total_seconds() / 86400)
             speed_ratio = (views / age_days) / (baseline / 7)
             score = ratio if signal_type == "weekly" else speed_ratio
-            views_floor = int(niche_row.get("shorts_views_floor") or 10_000)
+            views_floor = niche_views_floor(niche_row)
             if views < views_floor or score < 3:
                 continue
             likes = int(item.get("likes") or 0)
@@ -450,7 +454,7 @@ def compute_niche_outlier_shorts(
         "outlier_count": len(output),
         "cohort_start": cohort_start.date().isoformat(),
         "cohort_end": (cohort_end.date() - timedelta(days=1)).isoformat(),
-        "views_floor": int(niche_row.get("shorts_views_floor") or 10_000),
+        "views_floor": niche_views_floor(niche_row),
         "rows": output,
     }
 
@@ -621,9 +625,17 @@ def load_latest_niche_outliers(
     )
     columns = [str(item[0]) for item in (result.description or [])]
     rows = [dict(zip(columns, row)) for row in result.fetchall()]
+    brand_owned = False
+    if "owner_type" in table_columns(conn, "niches"):
+        ownership = conn.execute(
+            "SELECT COALESCE(owner_type,'minti') FROM niches WHERE id=?", [niche_id]
+        ).fetchone()
+        brand_owned = bool(ownership and str(ownership[0]) == "brand")
     for row in rows:
         override = str(row.get("topic_override") or "")
-        if override in {"on_topic", "off_topic"}:
+        if brand_owned:
+            in_category = True
+        elif override in {"on_topic", "off_topic"}:
             in_category = override == "on_topic"
         else:
             in_category = row.get("llm_in_category") is not False
@@ -1123,7 +1135,7 @@ def classify_and_persist_latest_topics(
     usage = classify_niche_outlier_topics(result, cache_root=cache_root, client=client)
     persist_niche_outlier_topics(result)
     current_niche, pool = _current_pool(niche)
-    result["views_floor"] = int(current_niche.get("shorts_views_floor") or 10_000)
+    result["views_floor"] = niche_views_floor(current_niche)
     pool_ids = {str(row.get("youtube_channel_id") or "") for row in pool}
     result["pattern_rows"] = [
         row for row in rows
@@ -1190,7 +1202,7 @@ def generate_and_persist_latest_pattern(
             "niche_id": niche_row[0],
             "as_of": as_of,
             "rows": rows,
-            "views_floor": int(current_niche.get("shorts_views_floor") or 10_000),
+            "views_floor": niche_views_floor(current_niche),
             "pattern_rows": [
                 row for row in rows
                 if str(row.get("youtube_channel_id") or "") in pool_ids
