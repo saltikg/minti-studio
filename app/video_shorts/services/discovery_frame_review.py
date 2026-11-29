@@ -40,9 +40,11 @@ LEAD_TIMEOUT_SECONDS = 90
 CACHE_DAYS = 14
 FRAME_WIDTH = 240
 FRAME_TARGET_BYTES = 15 * 1024
-VISION_PROMPT = """Inspect these five real frames from one YouTube video. Is the same person talking to camera in most frames? Interviews and podcasts with visible speakers count. Slides-only, b-roll, faceless videos, gameplay, and crafts close-ups do not.
+VISION_PROMPT = """Inspect these five real frames from one YouTube video in the order provided. Evaluate every frame independently; different visible people are expected in interviews and podcasts and must not count against the video.
 
-Return strict JSON only: {"label":"PROMOTE|DON'T PROMOTE","reason":"one short reason"}."""
+For each frame, report whether a real person appears to be talking on camera and classify its format as exactly one of: solo, interview_or_podcast, slides_or_screen, broll_or_footage, other.
+
+Return strict JSON only: {"frames":[{"person_talking_on_camera":true,"format":"solo"},{"person_talking_on_camera":false,"format":"broll_or_footage"}],"reason":"one short overall observation"}. The frames array must contain exactly five entries in the same order as the images."""
 
 
 def _safe_error(error: Any) -> str:
@@ -411,7 +413,20 @@ def _stream_info(video_id: str) -> tuple[str, Dict[str, str], str]:
 
 def _extract_frames(video: Dict[str, Any], work_dir: Path, deadline: float) -> list[Dict[str, Any]]:
     duration = int(video.get("duration_seconds") or 0)
-    stream_url, headers, proxy_url = _stream_info(str(video.get("video_id") or ""))
+    video_id = str(video.get("video_id") or "")
+    for stream_attempt in range(3):
+        try:
+            stream_url, headers, proxy_url = _stream_info(video_id)
+            break
+        except Exception as exc:
+            is_bot_check = "not a bot" in str(exc).lower()
+            if not is_bot_check or stream_attempt >= 2 or deadline - time.monotonic() <= 1:
+                raise
+            logger.warning(
+                "Discovery frame stream bot check video_id=%s; retrying with a new proxy session (%s/2)",
+                video_id,
+                stream_attempt + 1,
+            )
     header_blob = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
     def extract_one(percentage: int) -> Dict[str, Any]:
         remaining = deadline - time.monotonic()
@@ -600,17 +615,25 @@ def _ai_review(frames: list[Dict[str, Any]], deadline: float) -> Dict[str, Any]:
         temperature=0,
     )
     payload = json.loads(str(response.choices[0].message.content or "").strip())
-    label = str(payload.get("label") or "").strip().upper().replace("’", "'")
-    if label in {"DONT PROMOTE", "DO NOT PROMOTE"}:
-        label = "DON'T PROMOTE"
-    if label not in {"PROMOTE", "DON'T PROMOTE"}:
-        raise ValueError(f"invalid AI label: {label!r}")
+    frame_results = payload.get("frames") if isinstance(payload.get("frames"), list) else []
+    qualifying_formats = {"solo", "interview_or_podcast"}
+    qualifying_count = sum(
+        1
+        for item in frame_results[: len(FRAME_PERCENTAGES)]
+        if isinstance(item, dict)
+        and item.get("person_talking_on_camera") is True
+        and str(item.get("format") or "").strip().lower() in qualifying_formats
+    )
+    label = "PROMOTE" if qualifying_count >= 3 else "DON'T PROMOTE"
     usage = getattr(response, "usage", None)
     input_tokens = int(getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", None) or 0)
     output_tokens = int(getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", None) or 0)
     return {
         "label": label,
-        "reason": str(payload.get("reason") or "").strip()[:300],
+        "reason": str(payload.get("reason") or "").strip()[:300] or (
+            f"{qualifying_count} of {len(FRAME_PERCENTAGES)} frames show a person talking on camera "
+            "in a solo, interview, or podcast format."
+        ),
         "model": model,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
