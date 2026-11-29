@@ -100,11 +100,20 @@ def build_monthly_report_email(
     month: date,
     headline: str,
     dashboard_url: str,
+    niche_name: str = "",
+    niche_creator_count: int = 0,
 ) -> dict[str, str]:
     label = month_label(month)
     greeting = str(first_name or "").strip() or "there"
     clean_headline = " ".join(str(headline or "").split()) or "Your Shorts kept building your audience this month."
     subject = f"Your Shorts report — {label}"
+    niche_copy = (
+        f'New: a "Your niche" page — where you rank among {int(niche_creator_count)} creators in '
+        f'{str(niche_name).strip()} and which Shorts won this month.'
+        if str(niche_name).strip() and int(niche_creator_count or 0) > 0
+        else ""
+    )
+    niche_html = f'<p style="margin:0 0 24px">{html.escape(niche_copy)}</p>' if niche_copy else ""
     email_html = f"""<!doctype html>
 <html><body style="margin:0;background:#f5f7f8;color:#1f2a2e;font-family:Arial,sans-serif">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f7f8"><tr><td style="padding:24px 12px">
@@ -112,6 +121,7 @@ def build_monthly_report_email(
 <p style="margin:0 0 18px">Hi {html.escape(greeting)},</p>
 <p style="margin:0 0 18px">Here’s how your Shorts did in {html.escape(label)}. Your full report is attached.</p>
 <p style="margin:0 0 24px"><strong>{html.escape(clean_headline)}</strong></p>
+{niche_html}
 <p style="margin:0 0 24px"><a href="{html.escape(dashboard_url, quote=True)}" style="display:inline-block;background:#14b8a6;color:#fff;text-decoration:none;font-weight:700;padding:12px 18px;border-radius:8px">See your dashboard</a></p>
 <p style="margin:22px 0 0">— The Minti Studio team</p>
 </td></tr></table></td></tr></table>
@@ -120,6 +130,7 @@ def build_monthly_report_email(
         f"Hi {greeting},\n\n"
         f"Here’s how your Shorts did in {label}. Your full report is attached.\n\n"
         f"{clean_headline}\n\n"
+        f"{niche_copy + chr(10) + chr(10) if niche_copy else ''}"
         f"See your dashboard: {dashboard_url}\n\n"
         "— The Minti Studio team"
     )

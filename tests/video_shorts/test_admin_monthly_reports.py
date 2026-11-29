@@ -225,6 +225,8 @@ def test_mocked_zoho_message_has_report_attachment_and_headers(monkeypatch):
         month=date(2026, 11, 1),
         headline="Search is bringing new viewers.",
         dashboard_url="https://mintistudio.com/video_shorts/r/token",
+        niche_name="Menopause & hormones",
+        niche_creator_count=146,
     )
     result = reports.send_monthly_report_email(
         to_email="shelley@example.com",
@@ -240,6 +242,7 @@ def test_mocked_zoho_message_has_report_attachment_and_headers(monkeypatch):
     assert message["From"].addresses[0].addr_spec == "info@mintistudio.com"
     assert message["Reply-To"].addresses[0].addr_spec == "info@mintistudio.com"
     assert str(message["Subject"]) == "Your Shorts report — November 2026"
+    assert 'where you rank among 146 creators in Menopause &amp; hormones' in message.get_body(preferencelist=("html",)).get_content()
     assert attachment.get_filename() == "Minti-Shelley-2026-11.pdf"
     assert attachment.get_content_type() == "application/pdf"
     assert attachment.get_payload(decode=True) == b"%PDF-attachment"

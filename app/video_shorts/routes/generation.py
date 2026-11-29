@@ -28571,6 +28571,10 @@ def _resolve_customer_notification_payload(scope: Dict[str, str], video_pk: int)
         last_notified_at = latest_successful_notification(
             conn, video_pk=video_pk, owner_user_id=scope["owner_user_id"], brand_id=scope["brand_id"]
         )
+        niche_row = conn.execute(
+            "SELECT niche_id FROM shorts_brands WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR) LIMIT 1",
+            [scope["brand_id"]],
+        ).fetchone()
     finally:
         conn.close()
     if not short_items:
@@ -28589,6 +28593,7 @@ def _resolve_customer_notification_payload(scope: Dict[str, str], video_pk: int)
         "video_title": str(video[0] or "Untitled video").strip() or "Untitled video",
         "short_titles": short_items,
         "youtube_connected": bool(connection and not connection.get("reauth_required")),
+        "has_niche": bool(niche_row and niche_row[0]),
         "last_notified_at": last_notified_at,
     }
 
@@ -28615,10 +28620,16 @@ def admin_operation_notify_customer(brand_id: str, video_pk: int):
     click_token = generate_click_token() if request.method == "POST" else "preview"
     my_videos_url = build_dashboard_url()
     tracking_url = f"{my_videos_url.rsplit('/', 1)[0]}/n/{click_token}"
+    base_url = str(current_app.config.get("BASE_URL") or request.url_root).rstrip("/")
+    niche_url = (
+        f"{base_url}{url_for('video_shorts_bp.customer_niche_page')}"
+        if payload.get("has_niche")
+        else ""
+    )
     email = build_customer_shorts_email(
         first_name=payload["first_name"], video_title=payload["video_title"],
         short_titles=payload["short_titles"], youtube_connected=payload["youtube_connected"],
-        tracking_url=tracking_url, personal_note=personal_note,
+        tracking_url=tracking_url, personal_note=personal_note, niche_url=niche_url,
     )
     last_notified_label = format_pt_date(payload.get("last_notified_at"))
     if request.method == "GET":

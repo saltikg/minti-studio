@@ -40,18 +40,18 @@ OUTREACH_EMAIL_TEMPLATES: dict[str, OutreachEmailTemplate] = {
         subject="I turned your video into Shorts",
         text="""Hi [Name],
 
-I'm the founder of Minti Studio, based in San Francisco. Minti is a tool that turns long videos into ready-to-post Shorts — and I run it for you, so you never have to learn or touch anything.
+I'm the founder of Minti Studio, based in San Francisco. We run Shorts for long-form creators: our team picks the best moments from each new video, turns them into captioned Shorts and gets them ready to post. You just keep making your videos.
 
-Instead of explaining, I pointed it at one of your recent videos and made you a batch of Shorts. Here's the first:
+Instead of explaining, we made you a batch of Shorts from one of your recent videos. Here's the first:
 
 [video_title]
 [link]
 
 [signal]
 
-You keep making your long videos; we turn the best moments into captioned Shorts and email them to you ready to post — you just publish. First month free, no account access, cancel anytime.
+Every week we also track creators in your niche and show you which Shorts are working right now, so you always know what to post next.
 
-Take a look at your first Short — the rest are inside. Or reply with any questions.
+First month free, no account access needed, cancel anytime.
 
 Best,
 Gokhan Saltik
@@ -85,17 +85,14 @@ mintistudio.com""",
     ),
     "FOLLOWUP_EN": OutreachEmailTemplate(
         key="FOLLOWUP_EN",
-        subject="Shorts from your other videos?",
+        subject="More Shorts from your next video?",
         text="""Hi [Name],
 
-Quick follow-up on the [generated_shorts_phrase] we made from "[video_title]". [generated_availability_sentence]: [link]
+Quick follow-up on the [generated_shorts_phrase] we made from "[video_title]": [link]
 
-If you'd rather pick the video yourself, we opened up the same engine as a free tool.
-Paste any of your YouTube links and you'll get an edited, captioned Short in a few minutes. No sign-up needed to try it:
+When your next video goes up, we can do the same for it: pick the moments, edit, caption and schedule them. You only remove the ones you don't like.
 
-[free_tool_url]
-
-Happy to make more for you if it's useful.
+Reply "yes" and we'll set it up. First month is free.
 
 Gokhan
 Minti Studio""",
@@ -419,10 +416,16 @@ def _render_followup_en_email(
         normalized_sequence = 2
     if normalized_sequence >= 3:
         subject = f"One last idea for {safe_channel_name}"
-        text_template = text_template.replace(
-            'Quick follow-up on the [generated_shorts_phrase] we made from "[video_title]". [generated_availability_sentence]: [link]',
-            'One last idea on the [generated_shorts_phrase] we made from "[video_title]". [generated_availability_sentence]: [link]',
-        )
+        text_template = """Hi [Name],
+
+Last note from me. Your Shorts from "[video_title]" are still here: [link]
+
+If Shorts are on your list but there's no time for them, that's exactly what we handle: every new video, edited, captioned and scheduled for you.
+
+First month free. Just reply "yes".
+
+Gokhan
+Minti Studio"""
     text = _normalize_template_spacing(
         text_template.replace("Hi [Name],", greeting_line)
         .replace("[generated_shorts_phrase]", _format_followup_generated_shorts_phrase(generated_count))

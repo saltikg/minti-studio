@@ -235,6 +235,21 @@ def test_email_content_and_note_limit():
         notifications.normalize_personal_note("x" * 301)
 
 
+def test_email_adds_niche_link_only_when_supplied():
+    without_niche = notifications.build_customer_shorts_email(
+        first_name="Matt", video_title="Source", short_titles=["First"],
+        youtube_connected=True, tracking_url="https://mintistudio.com/video_shorts/n/token",
+    )
+    with_niche = notifications.build_customer_shorts_email(
+        first_name="Matt", video_title="Source", short_titles=["First"],
+        youtube_connected=True, tracking_url="https://mintistudio.com/video_shorts/n/token",
+        niche_url="https://mintistudio.com/video_shorts/niche",
+    )
+    assert "See what's working in your niche this week" not in without_niche["text"]
+    assert "See what's working in your niche this week: https://mintistudio.com/video_shorts/niche" in with_niche["text"]
+    assert "https://mintistudio.com/video_shorts/niche" in with_niche["html"]
+
+
 def test_email_video_title_removes_pipe_suffix_and_truncates_at_word_boundary():
     assert notifications.shorten_video_title_for_email(
         "5 Haftada 14 Kilo Verdi! Gerçek Bir Değişim Hikayesi | Prof. Dr. Osman Karakaya"

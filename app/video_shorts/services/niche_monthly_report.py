@@ -521,7 +521,7 @@ def load_monthly_niche_report(
                     "ratio_display": f"{ratio_display}× usual",
                     "thumbnail_url": f"https://i.ytimg.com/vi/{row['video_id']}/hqdefault.jpg"})
     return {
-        "niche_name": niche_name, "place": place, "winners": winners,
+        "niche_name": niche_name, "pool_size": len(pool), "place": place, "winners": winners,
         "period_start": period_start, "period_end": period_end,
         "period_label": f"{period_start:%b %-d} – {period_end:%b %-d, %Y}",
         "snapshot_date": selected_date,

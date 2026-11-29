@@ -322,6 +322,7 @@ def build_customer_shorts_email(
     youtube_connected: bool,
     tracking_url: str,
     personal_note: str = "",
+    niche_url: str = "",
 ) -> Dict[str, str]:
     items = [
         item if isinstance(item, dict) else {"title": _clean(item) or "Untitled Short", "state": "unscheduled"}
@@ -342,6 +343,12 @@ def build_customer_shorts_email(
         if note
         else '<p data-customer-note style="margin:22px 0 0;white-space:pre-wrap;display:none"></p>'
     )
+    niche_html = (
+        f'<p style="margin:0 0 24px">See what\'s working in your niche this week: '
+        f'<a href="{html.escape(niche_url, quote=True)}">{html.escape(niche_url)}</a></p>'
+        if niche_url
+        else ""
+    )
     email_html = f"""<!doctype html>
 <html><body style="margin:0;background:#f5f7f8;color:#17202a;font-family:Arial,sans-serif">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f7f8"><tr><td style="padding:24px 12px">
@@ -351,16 +358,18 @@ def build_customer_shorts_email(
 <div style="margin:0 0 20px;padding:8px 0 8px 14px;border-left:3px solid #cbd5e1;color:#334155"><strong>{html.escape(clean_video_title)}</strong></div>
 <p style="margin:0 0 24px">{html.escape(connection_copy)}</p>
 <p style="margin:0 0 24px"><a href="{html.escape(tracking_url, quote=True)}" style="display:inline-block;background:#14b8a6;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 18px;border-radius:8px">Watch your Shorts</a></p>
+{niche_html}
 {note_html}
 <p style="margin:22px 0 0">— The Minti Studio team</p>
 </td></tr></table></td></tr></table>
 </body></html>"""
     note_text = f"\n\n{note}" if note else ""
+    niche_text = f"\nSee what's working in your niche this week: {niche_url}" if niche_url else ""
     text = (
         f"Hi {greeting_name},\n\n"
         f"Your video is now {count} Shorts:\n\n"
         f"{clean_video_title}\n\n"
-        f"{connection_copy}\n\nWatch your Shorts: {tracking_url}"
+        f"{connection_copy}\n\nWatch your Shorts: {tracking_url}{niche_text}"
         f"{note_text}\n\n— The Minti Studio team"
     )
     return {"subject": subject, "html": email_html, "text": text}

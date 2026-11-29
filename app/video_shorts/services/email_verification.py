@@ -388,26 +388,28 @@ def send_onboarding_magic_link_welcome_email(
 
 def send_welcome_email(*, to_email: str, recipient_name: str = "") -> dict[str, object]:
     dashboard_url = build_dashboard_url()
+    autopilot_url = f"{dashboard_url}{'&' if '?' in dashboard_url else '?'}intent=autopilot"
     greeting = recipient_name.strip() or "there"
-    subject = "Welcome to MintiStudio 🎬"
+    subject = "Welcome to Minti Studio"
     html_body = f"""
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
       <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
-        <p style="margin:0 0 12px;">Hi {greeting},</p>
-        <p style="margin:0 0 16px;">Welcome to MintiStudio. Your account is active and ready to use.</p>
-        <p style="margin:0 0 20px;">
-          <a href="{dashboard_url}" style="display:inline-block;padding:12px 18px;border-radius:999px;background:#5df0d2;color:#07161d;text-decoration:none;font-weight:700;">Open dashboard</a>
-        </p>
-        <p style="margin:0;color:#475569;font-size:14px;">You can now start turning long videos into Shorts and schedule them from your dashboard.</p>
+        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
+        <p style="margin:0 0 12px;">Hi {html.escape(greeting)},</p>
+        <p style="margin:0 0 16px;">Your Minti Studio account is ready.</p>
+        <p style="margin:0 0 16px;">Want us to handle it? With Autopilot, our team turns each new long video into Shorts, schedules them, and shows you what's working in your niche every week.<br>Choose Autopilot: <a href="{html.escape(autopilot_url, quote=True)}">{html.escape(autopilot_url)}</a></p>
+        <p style="margin:0 0 16px;">Prefer to do it yourself? Paste a video in your dashboard: <a href="{html.escape(dashboard_url, quote=True)}">{html.escape(dashboard_url)}</a></p>
+        <p style="margin:0;">— The Minti Studio team</p>
       </div>
     </div>
     """.strip()
     text_body = (
         f"Hi {greeting},\n\n"
-        "Welcome to MintiStudio. Your account is active and ready to use.\n\n"
-        f"Open dashboard: {dashboard_url}\n\n"
-        "You can now start turning long videos into Shorts and schedule them from your dashboard."
+        "Your Minti Studio account is ready.\n\n"
+        "Want us to handle it? With Autopilot, our team turns each new long video into Shorts, schedules them, and shows you what's working in your niche every week.\n"
+        f"Choose Autopilot: {autopilot_url}\n\n"
+        f"Prefer to do it yourself? Paste a video in your dashboard: {dashboard_url}\n\n"
+        "— The Minti Studio team"
     )
     return send_resend_email(
         to_email=to_email,
@@ -553,18 +555,19 @@ def send_autopilot_customer_confirmation_email(
         )
     else:
         subject = "Your Shorts are on the way 🎬"
+        dashboard_url = build_dashboard_url()
+        base_url = dashboard_url.split("/video_shorts/", 1)[0].rstrip("/")
+        connect_url = f"{base_url}{url_for('video_shorts_bp.youtube_connect')}"
+        escaped_connect_url = html.escape(connect_url, quote=True)
         password_html = (
             f"""
-            <p style="margin:0 0 12px;">You're already signed in on this device. To set a password for future logins, use this link:</p>
-            <p style="margin:0 0 20px;">
-              <a href="{escaped_password_url}" style="display:inline-block;padding:12px 18px;border-radius:999px;background:#5df0d2;color:#07161d;text-decoration:none;font-weight:700;">Set your password</a>
-            </p>
+            <p style="margin:0 0 12px;">To set a password for future logins:<br><a href="{escaped_password_url}">{escaped_password_url}</a></p>
             """
             if escaped_password_url
             else ""
         )
         password_text = (
-            "To set a password for future logins, use this link:\n"
+            "To set a password for future logins:\n"
             f"{set_password_url.strip()}\n\n"
             if set_password_url.strip()
             else ""
@@ -572,21 +575,24 @@ def send_autopilot_customer_confirmation_email(
         html_body = f"""
         <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
           <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-            <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+            <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
             <p style="margin:0 0 12px;">Hi {escaped_greeting},</p>
-            <p style="margin:0 0 16px;">You're all set with Minti Autopilot! We're preparing your first Shorts and will email you in 1–2 days when they're ready to view.</p>
-            <p style="margin:0 0 16px;">In the meantime, just keep making your long videos — we'll take care of the rest.</p>
+            <p style="margin:0 0 16px;">You're all set with Minti Autopilot. We're preparing your first Shorts and will email you in 1–2 days when they're ready.</p>
+            <p style="margin:0 0 16px;">One step that helps: connect your YouTube channel so we can schedule your Shorts for you.<br>Connect: <a href="{escaped_connect_url}">{html.escape(connect_url)}</a></p>
+            <p style="margin:0 0 16px;">We'll also start tracking creators in your niche. You'll see what's working each week under "Your Niche" in your dashboard.</p>
             {password_html}
-            <p style="margin:0;">Best,<br>Gokhan<br>Minti Studio</p>
+            <p style="margin:0;">— The Minti Studio team</p>
           </div>
         </div>
         """.strip()
         text_body = (
             f"Hi {greeting},\n\n"
-            "You're all set with Minti Autopilot! We're preparing your first Shorts and will email you in 1–2 days when they're ready to view.\n\n"
-            "In the meantime, just keep making your long videos — we'll take care of the rest.\n\n"
+            "You're all set with Minti Autopilot. We're preparing your first Shorts and will email you in 1–2 days when they're ready.\n\n"
+            "One step that helps: connect your YouTube channel so we can schedule your Shorts for you.\n"
+            f"Connect: {connect_url}\n\n"
+            "We'll also start tracking creators in your niche. You'll see what's working each week under \"Your Niche\" in your dashboard.\n\n"
             f"{password_text}"
-            "Best,\nGokhan\nMinti Studio"
+            "— The Minti Studio team"
         )
     return send_resend_email(
         to_email=to_email,

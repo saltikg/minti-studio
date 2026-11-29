@@ -30,7 +30,7 @@ from app.video_shorts.services.autopilot_monthly_reports import (
 from app.video_shorts.services.dashboard_metrics import load_monthly_report_metrics
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.stats_report import issue_report_grant, render_report_pdf
-from app.video_shorts.services.niche_monthly_report import seed_report_period_snapshot
+from app.video_shorts.services.niche_monthly_report import load_monthly_niche_report, seed_report_period_snapshot
 from app.video_shorts.services.storage import get_media_storage
 
 
@@ -306,6 +306,15 @@ def admin_send_monthly_report(brand_id: str, month: str):
     try:
         scope = _scope_or_403(conn, brand_id)
         record = _record_or_403(conn, scope, report_month)
+        report_start = record.get("period_start") or month_range(report_month)[0]
+        report_end = record.get("period_end") or month_range(report_month)[1]
+        try:
+            niche_email_context = load_monthly_niche_report(
+                conn, scope["brand_id"], report_start, report_end
+            )
+        except Exception:
+            current_app.logger.exception("Monthly report niche email context failed brand_id=%s", brand_id)
+            niche_email_context = None
     finally:
         conn.close()
     start_date = record.get("period_start") or month_range(report_month)[0]
@@ -335,6 +344,8 @@ def admin_send_monthly_report(brand_id: str, month: str):
         month=report_month,
         headline=str(record.get("headline") or ""),
         dashboard_url=tracking_url,
+        niche_name=str((niche_email_context or {}).get("niche_name") or ""),
+        niche_creator_count=int((niche_email_context or {}).get("pool_size") or 0),
     )
     filename = safe_report_filename(
         scope["brand_name"], _report_filename_month(record, report_month)
