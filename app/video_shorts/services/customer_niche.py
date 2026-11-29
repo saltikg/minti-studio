@@ -13,6 +13,7 @@ from app.video_shorts.services.niche_outliers import (
     customer_visible_outlier_rows,
     list_niche_cohorts,
     load_latest_niche_outliers,
+    niche_signal_windows,
     _whole_percentile,
 )
 from app.video_shorts.services.niche_short_ideas import load_niche_short_ideas
@@ -310,6 +311,7 @@ def load_customer_niche_page(
         load_brand_weekly_ideas(conn, niche["id"], brand_id)
         if archive_ideas_enabled else ("", [])
     )
+    signal_windows = niche_signal_windows(_pacific_today())
     return {
         "brand_id": str(brand[0]),
         "brand_name": str(brand[1] or "Customer"),
@@ -347,6 +349,7 @@ def load_customer_niche_page(
         "selected_cohort": selected_cohort,
         "cohort_start_display": date.fromisoformat(selected_cohort).strftime("%b %-d") if selected_cohort else "",
         "cohort_end_display": (date.fromisoformat(selected_cohort) + timedelta(days=6)).strftime("%b %-d") if selected_cohort else "",
+        "early_start_display": signal_windows["early_start"].strftime("%b %-d"),
         "next_update_display": (
             _pacific_today() + timedelta(days=7 - _pacific_today().weekday())
         ).strftime("%b %-d") if selected_cohort else "",

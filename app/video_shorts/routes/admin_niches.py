@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes.auth import require_admin
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
-from app.video_shorts.services.niche_outliers import list_niche_cohorts, load_latest_niche_outliers
+from app.video_shorts.services.niche_outliers import (
+    list_niche_cohorts,
+    load_latest_niche_outliers,
+    niche_signal_windows,
+)
 from app.video_shorts.services.niche_weekly_ideas import load_admin_weekly_ideas
 from app.video_shorts.services.niche_definitions import (
     parse_focus_options,
@@ -244,6 +248,15 @@ def admin_niche_detail(slug: str):
     }
     cohort_options = list_niche_cohorts(conn, selected["id"]) if selected else []
     selected_cohort = str(request.args.get("cohort") or (cohort_options[0] if cohort_options else ""))
+    if selected_cohort:
+        selected_cohort_date = datetime.fromisoformat(selected_cohort)
+        winners_view_label = (
+            f"Winners · {selected_cohort_date:%b %-d}–"
+            f"{selected_cohort_date + timedelta(days=6):%b %-d}"
+        )
+    else:
+        winners_view_label = "Winners"
+    early_view_label = f"Since {niche_signal_windows()['early_start']:%b %-d} · early signal"
     short_view = str(request.args.get("short_view") or "weekly").strip()
     if short_view not in {"weekly", "early"}:
         short_view = "weekly"
@@ -403,6 +416,8 @@ def admin_niche_detail(slug: str):
         shorts_show_all=shorts_show_all,
         cohort_options=cohort_options,
         selected_cohort=selected_cohort,
+        winners_view_label=winners_view_label,
+        early_view_label=early_view_label,
         short_view=short_view,
         ideas_as_of=ideas_as_of,
         weekly_ideas=weekly_ideas,

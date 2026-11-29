@@ -93,6 +93,23 @@ def _as_of_date(value: date | datetime | str | None) -> date:
     return date.fromisoformat(str(value).strip())
 
 
+def niche_signal_windows(
+    as_of: date | datetime | str | None = None,
+) -> dict[str, datetime]:
+    """Return the settled cohort and its continuous early-signal window in Pacific time."""
+    run_start = datetime.combine(_as_of_date(as_of), time.min, tzinfo=PACIFIC)
+    this_monday = run_start - timedelta(days=run_start.weekday())
+    cohort_start = this_monday - timedelta(days=14)
+    cohort_end = cohort_start + timedelta(days=7)
+    return {
+        "run_start": run_start,
+        "cohort_start": cohort_start,
+        "cohort_end": cohort_end,
+        "early_start": cohort_end,
+        "early_end": run_start - timedelta(days=2),
+    }
+
+
 def _parse_timestamp(value: Any) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
@@ -353,14 +370,14 @@ def compute_niche_outlier_shorts(
         if include_non_pool
         else {str(row.get("youtube_channel_id") or "") for row in pool}
     )
-    run_start = datetime.combine(as_of_date, time.min, tzinfo=PACIFIC)
-    this_monday = run_start - timedelta(days=run_start.weekday())
-    cohort_start = this_monday - timedelta(days=14)
-    cohort_end = cohort_start + timedelta(days=7)
+    windows = niche_signal_windows(as_of_date)
+    run_start = windows["run_start"]
+    cohort_start = windows["cohort_start"]
+    cohort_end = windows["cohort_end"]
     baseline_start = run_start - timedelta(days=60)
     baseline_end = run_start - timedelta(days=7)
-    early_start = run_start - timedelta(days=7)
-    early_end = run_start - timedelta(days=2)
+    early_start = windows["early_start"]
+    early_end = windows["early_end"]
     videos = manifest.get("videos") or {}
     eligible_channels = 0
     output: list[dict[str, Any]] = []
@@ -454,6 +471,8 @@ def compute_niche_outlier_shorts(
         "outlier_count": len(output),
         "cohort_start": cohort_start.date().isoformat(),
         "cohort_end": (cohort_end.date() - timedelta(days=1)).isoformat(),
+        "early_start": early_start.date().isoformat(),
+        "early_end": early_end.date().isoformat(),
         "views_floor": niche_views_floor(niche_row),
         "rows": output,
     }

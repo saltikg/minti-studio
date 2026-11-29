@@ -28,6 +28,7 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
                 {"video_id": "hit", "title": "Working now", "published_at": "2026-11-15T18:00:00Z"},
                 {"video_id": "duet", "title": "#Duet with someone", "published_at": "2026-11-16T18:00:00Z"},
                 {"video_id": "tiny", "title": "A six second clip", "published_at": "2026-11-17T18:00:00Z"},
+                {"video_id": "early", "title": "Early winner", "published_at": "2026-11-20T18:00:00Z"},
                 {"video_id": "young", "title": "Too young", "published_at": "2026-11-23T18:00:00Z"},
             ],
             "channel-b": [
@@ -42,6 +43,7 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
             "hit": {"duration_s": 90, "views": 10000, "likes": 400, "comments": 100},
             "duet": {"duration_s": 60, "views": 100000, "likes": 100, "comments": 10},
             "tiny": {"duration_s": 6, "views": 100000, "likes": 100, "comments": 10},
+            "early": {"duration_s": 35, "views": 20000, "likes": 500, "comments": 50},
             "young": {"duration_s": 30, "views": 50000, "likes": 500, "comments": 50},
             "b1": {"duration_s": 30, "views": 100, "likes": 0, "comments": 0},
             "b2": {"duration_s": 30, "views": 5000, "likes": 0, "comments": 0},
@@ -58,15 +60,19 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
     )
 
     assert result["channels_with_3_shorts"] == 1
-    assert result["outlier_count"] == 1
-    assert result["rows"][0]["video_id"] == "hit"
-    assert result["rows"][0]["baseline"] == 100
-    assert result["rows"][0]["outlier_ratio"] == 100
-    assert result["rows"][0]["engagement"] == 0.05
-    assert result["rows"][0]["baseline_engagement"] == 0.01
+    assert result["outlier_count"] == 2
+    weekly = next(row for row in result["rows"] if row["signal_type"] == "weekly")
+    early = next(row for row in result["rows"] if row["signal_type"] == "early")
+    assert weekly["video_id"] == "hit"
+    assert weekly["baseline"] == 100
+    assert weekly["outlier_ratio"] == 100
+    assert weekly["engagement"] == 0.05
+    assert weekly["baseline_engagement"] == 0.01
+    assert early["video_id"] == "early"
     assert result["cohort_start"] == "2026-11-09"
     assert result["cohort_end"] == "2026-11-15"
-    assert result["rows"][0]["signal_type"] == "weekly"
+    assert result["early_start"] == "2026-11-16"
+    assert result["early_end"] == "2026-11-23"
 
 
 @pytest.mark.parametrize(

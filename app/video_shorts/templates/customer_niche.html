@@ -108,8 +108,8 @@
     <div class="card-body p-4">
       <h2 class="customer-niche-section-title mb-1">What's working in your niche</h2>
       <div class="customer-niche-tabs mb-4" role="tablist">
-        <button class="customer-niche-tab is-active" type="button" data-niche-tab="weekly">Last week · {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}</button>
-        <button class="customer-niche-tab" type="button" data-niche-tab="early">This week · early signal</button>
+        <button class="customer-niche-tab is-active" type="button" data-niche-tab="weekly">Winners · {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}</button>
+        <button class="customer-niche-tab" type="button" data-niche-tab="early">Since {{ niche_page.early_start_display }} · early signal</button>
       </div>
       <div class="customer-niche-panel" data-niche-panel="weekly">
       {% if niche_page.cohorts | length > 1 %}<form class="mb-3" method="get"><label class="customer-niche-muted small me-2" for="niche-week">Week</label><select id="niche-week" name="week" class="form-select form-select-sm d-inline-block w-auto" onchange="this.form.submit()">{% for week in niche_page.cohorts %}<option value="{{ week }}" {% if week == niche_page.selected_cohort %}selected{% endif %}>{{ week }}</option>{% endfor %}</select></form>{% endif %}
@@ -129,7 +129,7 @@
         <p class="customer-niche-muted">No standout Shorts last week ({{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}).</p>
       {% endif %}
       {% if niche_page.pattern %}<p class="customer-niche-pattern mt-4 mb-3">{{ niche_page.pattern }}</p>{% endif %}
-      {% if niche_page.selected_cohort %}<p class="customer-niche-muted small mb-0">Shorts posted {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}, measured after 7+ days · compared to each creator's own usual · next update {{ niche_page.next_update_display }}</p>{% endif %}
+      {% if niche_page.selected_cohort %}<p class="customer-niche-muted small mb-0">Shorts posted {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}, measured after 7+ days · next update {{ niche_page.next_update_display }}</p>{% endif %}
       </div>
       <div class="customer-niche-panel" data-niche-panel="early" hidden>
         <p class="customer-niche-muted mb-3">Early — may still change.</p>

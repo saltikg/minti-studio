@@ -192,6 +192,7 @@ def test_brand_niche_uses_expected_empty_cohort_and_counts_only_peers(monkeypatc
     assert page["selected_cohort"] == "2026-11-09"
     assert page["cohort_start_display"] == "Nov 9"
     assert page["cohort_end_display"] == "Nov 15"
+    assert page["early_start_display"] == "Nov 16"
     assert page["as_of_display"] == "Nov 28, 2026"
     own = next(channel for channel in page["managed_channels"] if channel["is_own"])
     assert own["added_by_label"] == "Your channel"
