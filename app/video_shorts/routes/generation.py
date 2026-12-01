@@ -21212,6 +21212,7 @@ def _load_admin_share_links(
     has_trial_days = "trial_days" in share_link_columns
     has_followup_sent = "followup_sent" in share_link_columns
     has_followup_sent_at = "followup_sent_at" in share_link_columns
+    has_outreach_sending_mailbox = "outreach_sending_mailbox" in share_link_columns
     has_magic_link_user_id = "user_id" in onboarding_magic_link_columns
     has_click_engagement_tracking = {"clicked_at", "engaged_at"}.issubset(onboarding_magic_link_columns)
     has_outreach_scheduled_emails = bool(outreach_scheduled_email_columns)
@@ -21558,6 +21559,7 @@ def _load_admin_share_links(
               {("COALESCE(sl.trial_days, 90)" if has_trial_days else "90")} AS trial_days,
               COALESCE(NULLIF(sl.recipient_name, ''), '—') AS recipient_name,
               COALESCE(NULLIF(sl.recipient_email, ''), '—') AS recipient_email,
+              {("COALESCE(NULLIF(sl.outreach_sending_mailbox, ''), '—')" if has_outreach_sending_mailbox else "'—'")} AS outreach_sending_mailbox,
               {("sl.emailed_at" if has_emailed_at else "NULL")} AS emailed_at,
               {("coalesce(sl.archived, false)" if has_archived else "FALSE")} AS archived,
               {("coalesce(sl.declined, false)" if has_declined else "FALSE")} AS declined,
@@ -21598,6 +21600,7 @@ def _load_admin_share_links(
               {("sl.trial_days," if has_trial_days else "")}
               sl.recipient_name,
               sl.recipient_email,
+              {("sl.outreach_sending_mailbox," if has_outreach_sending_mailbox else "")}
               {("sl.emailed_at," if has_emailed_at else "")}
               {("sl.archived," if has_archived else "")}
               {("sl.declined," if has_declined else "")}
@@ -21848,7 +21851,8 @@ def _load_admin_share_links(
           CASE WHEN {reached_trial_condition_sql} THEN 1 ELSE 0 END AS funnel_reached_trial_card,
           CASE WHEN {requested_condition_sql} THEN 1 ELSE 0 END AS funnel_requested,
           CASE WHEN {converted_condition_sql} THEN 1 ELSE 0 END AS funnel_converted,
-          CASE WHEN {clicked_condition_sql} THEN 1 ELSE 0 END AS funnel_clicked
+          CASE WHEN {clicked_condition_sql} THEN 1 ELSE 0 END AS funnel_clicked,
+          sr.outreach_sending_mailbox
         FROM share_rows sr
         LEFT JOIN latest_share_cta lsc
           ON lsc.share_link_id = sr.id
@@ -22004,6 +22008,7 @@ def _load_admin_share_links(
                 "trial_duration_label": _trial_duration_label(trial_days, language),
                 "recipient_name": row[5],
                 "recipient_email": row[6],
+                "outreach_sending_mailbox": str(row[61] or "").strip(),
                 "emailed_at": emailed_at,
                 "emailed_at_pst": _format_datetime_pst(emailed_at),
                 "emailed": bool(emailed_at),

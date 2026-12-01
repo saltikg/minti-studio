@@ -606,6 +606,9 @@
                       {% if link.emailed_at_pst %}
                         <span class="admin-share-links-sent-time">{{ link.emailed_at_pst }}</span>
                       {% endif %}
+                      {% if link.outreach_sending_mailbox and link.outreach_sending_mailbox != '—' %}
+                        <span class="admin-share-links-sent-time" title="Sending mailbox">{{ link.outreach_sending_mailbox }}</span>
+                      {% endif %}
                     </span>
                   </label>
                 </form>

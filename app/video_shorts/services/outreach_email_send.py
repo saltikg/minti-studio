@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 import os
 import smtplib
 import ssl
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import policy
 from email.generator import BytesGenerator
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
+from html import escape
 from io import BytesIO
 from typing import Any
 from urllib.parse import urlencode
@@ -36,6 +38,8 @@ SCHEDULED_OUTREACH_BACKOFF_MINUTES = 5
 OUTREACH_RESEND_GUARD_MINUTES = 10
 OUTREACH_ZOHO_FROM_EMAIL = "info@mintistudio.com"
 OUTREACH_ZOHO_FROM_NAME = "Gokhan Saltik"
+OUTREACH_GMAIL_HOST = "smtp.gmail.com"
+OUTREACH_GMAIL_PORT = 465
 OUTREACH_SEQUENCE_MAX_SENDS = 3
 OUTREACH_SEQUENCE_DAY_OFFSETS = {2: 3, 3: 7}
 OUTREACH_SLOT_MINUTES = (0, 7, 15, 22, 30, 37, 45, 52)
@@ -378,6 +382,172 @@ def _outreach_mailer() -> str:
     return value or "zoho"
 
 
+def _outreach_postal_address() -> str:
+    return str(os.getenv("OUTREACH_POSTAL_ADDRESS") or "").strip()
+
+
+def _append_outreach_footer(*, text: str, html: str) -> tuple[str, str]:
+    postal_address = _outreach_postal_address()
+    footer_text = (
+        f'Minti Studio · {postal_address}\n'
+        'Not interested? Just reply "no" and I won\'t email you again.'
+    )
+    footer_html = (
+        '<div style="margin-top:24px;color:#666;font-size:12px;line-height:1.5">'
+        f'Minti Studio · {escape(postal_address)}<br>'
+        'Not interested? Just reply &quot;no&quot; and I won\'t email you again.'
+        '</div>'
+    )
+    return f"{str(text or '').rstrip()}\n\n{footer_text}\n", f"{str(html or '').rstrip()}\n{footer_html}"
+
+
+def _parse_gmail_warmup_start(value: object) -> date:
+    clean_value = str(value or "").strip()
+    for pattern in ("%Y-%m-%d", "%m-%d-%Y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(clean_value, pattern).date()
+        except ValueError:
+            continue
+    raise RuntimeError(f"Invalid Gmail warmup_start: {clean_value or '<empty>'}")
+
+
+def outreach_gmail_accounts() -> list[dict[str, Any]]:
+    raw_value = str(os.getenv("OUTREACH_GMAIL_ACCOUNTS") or "").strip()
+    if not raw_value:
+        return []
+    try:
+        payload = json.loads(raw_value)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("OUTREACH_GMAIL_ACCOUNTS must be valid JSON") from exc
+    if not isinstance(payload, list):
+        raise RuntimeError("OUTREACH_GMAIL_ACCOUNTS must be a JSON list")
+    accounts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in payload:
+        if not isinstance(item, dict):
+            raise RuntimeError("Each Gmail outreach account must be an object")
+        email = str(item.get("email") or "").strip().lower()
+        password = "".join(str(item.get("app_password") or "").split())
+        if not email or "@" not in email or not password:
+            raise RuntimeError("Each Gmail outreach account requires email and app_password")
+        if email in seen:
+            raise RuntimeError(f"Duplicate Gmail outreach account: {email}")
+        seen.add(email)
+        accounts.append(
+            {
+                "email": email,
+                "app_password": password,
+                "warmup_start": _parse_gmail_warmup_start(item.get("warmup_start")),
+            }
+        )
+    return accounts
+
+
+def gmail_mailbox_daily_cap(account: dict[str, Any], *, today: date | None = None) -> int:
+    current_day = today or datetime.now(timezone.utc).astimezone(OUTREACH_PACIFIC_ZONE).date()
+    full_weeks = max(0, (current_day - account["warmup_start"]).days // 7)
+    return min(25, 5 + (5 * full_weeks))
+
+
+def _select_gmail_outreach_account(conn, *, now: datetime | None = None) -> dict[str, Any]:
+    accounts = outreach_gmail_accounts()
+    if not accounts:
+        raise RuntimeError("OUTREACH_GMAIL_ACCOUNTS is empty")
+    now_utc = _as_utc(now) if now is not None else datetime.now(timezone.utc)
+    day_start_utc, day_end_utc = _pacific_day_bounds_utc(now_utc)
+    counts = {account["email"]: 0 for account in accounts}
+    rows = conn.execute(
+        """
+        SELECT lower(trim(outreach_sending_mailbox)), COUNT(*)
+        FROM short_share_links
+        WHERE emailed_at >= ? AND emailed_at < ?
+          AND NULLIF(trim(coalesce(outreach_sending_mailbox, '')), '') IS NOT NULL
+        GROUP BY lower(trim(outreach_sending_mailbox))
+        """,
+        [day_start_utc, day_end_utc],
+    ).fetchall()
+    for row in rows:
+        mailbox = str(row[0] or "").strip().lower()
+        if mailbox in counts:
+            counts[mailbox] = int(row[1] or 0)
+    available = [
+        account
+        for account in accounts
+        if counts[account["email"]] < gmail_mailbox_daily_cap(
+            account,
+            today=now_utc.astimezone(OUTREACH_PACIFIC_ZONE).date(),
+        )
+    ]
+    if not available:
+        raise RuntimeError("All Gmail outreach mailboxes reached their daily cap")
+    last_row = conn.execute(
+        """
+        SELECT lower(trim(outreach_sending_mailbox))
+        FROM short_share_links
+        WHERE NULLIF(trim(coalesce(outreach_sending_mailbox, '')), '') IS NOT NULL
+        ORDER BY emailed_at DESC NULLS LAST, id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    last_mailbox = str(last_row[0] or "").strip().lower() if last_row else ""
+    account_order = [account["email"] for account in accounts]
+    start_index = (account_order.index(last_mailbox) + 1) % len(accounts) if last_mailbox in account_order else 0
+    for offset in range(len(accounts)):
+        candidate = accounts[(start_index + offset) % len(accounts)]
+        if candidate in available:
+            return candidate
+    return available[0]
+
+
+def _gmail_account_for_mailbox(mailbox: object) -> dict[str, Any]:
+    normalized = str(mailbox or "").strip().lower()
+    for account in outreach_gmail_accounts():
+        if account["email"] == normalized:
+            return account
+    raise RuntimeError(f"Gmail outreach mailbox is not configured: {normalized or '<empty>'}")
+
+
+def send_gmail_outreach_email(
+    *,
+    account: dict[str, Any],
+    to_email: str,
+    subject: str,
+    html: str,
+    text: str,
+) -> dict[str, object]:
+    recipient = str(to_email or "").strip()
+    if not recipient or "@" not in recipient:
+        raise RuntimeError("Outreach recipient email is missing")
+    from_email = str(account["email"])
+    message_id = make_msgid(domain=from_email.split("@", 1)[-1])
+    message = EmailMessage(policy=policy.SMTP.clone(mangle_from_=False))
+    message["From"] = formataddr((OUTREACH_ZOHO_FROM_NAME, from_email))
+    message["To"] = recipient
+    message["Reply-To"] = from_email
+    message["Subject"] = str(subject or "").strip()
+    message["Date"] = formatdate(localtime=False, usegmt=True)
+    message["Message-ID"] = message_id
+    message.set_content(str(text or ""))
+    message.add_alternative(str(html or ""), subtype="html")
+    raw_message = _serialize_zoho_message(message)
+    with smtplib.SMTP_SSL(
+        OUTREACH_GMAIL_HOST,
+        OUTREACH_GMAIL_PORT,
+        context=ssl.create_default_context(),
+        timeout=20,
+    ) as smtp:
+        smtp.login(from_email, account["app_password"])
+        refused = smtp.sendmail(from_email, [recipient], raw_message)
+    if refused:
+        raise RuntimeError(f"Gmail SMTP refused recipient: {refused}")
+    return {
+        "status_code": 250,
+        "request_id": message_id,
+        "message_id": message_id,
+        "transport": "gmail",
+    }
+
+
 def _zoho_smtp_settings() -> dict[str, Any]:
     required = {
         "ZOHO_SMTP_HOST": str(os.getenv("ZOHO_SMTP_HOST") or "").strip(),
@@ -545,7 +715,8 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
           COALESCE(NULLIF(yv.title, ''), NULLIF(gv.source_video_id, '')) AS source_video_title,
           COALESCE(sl.archived, false) AS archived,
           sl.autopilot_lead_id,
-          COALESCE(NULLIF(l.creator_name, ''), NULLIF(sl.recipient_name, '')) AS channel_name
+          COALESCE(NULLIF(l.creator_name, ''), NULLIF(sl.recipient_name, '')) AS channel_name,
+          NULLIF(trim(sl.outreach_sending_mailbox), '') AS outreach_sending_mailbox
         FROM short_share_links sl
         LEFT JOIN autopilot_leads l
           ON NULLIF(CAST(sl.autopilot_lead_id AS VARCHAR), '') IS NOT NULL
@@ -623,6 +794,7 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         "first_email_template_key": str(row[7] or "").strip(),
         "followup_sent_at": row[9],
         "followup_template_key": str(row[10] or "").strip(),
+        "outreach_sending_mailbox": str(row[15] or "").strip().lower(),
     }
 
 
@@ -661,6 +833,7 @@ def send_share_link_outreach_email(
     recipient_email_override: str = "",
     sequence_number: object = None,
     bucket_at_send: str = "",
+    sending_mailbox_override: str = "",
 ) -> dict[str, Any]:
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_sequence = _normalize_outreach_sequence_number(sequence_number, stage=normalized_stage)
@@ -704,31 +877,77 @@ def send_share_link_outreach_email(
 
     mailer = _outreach_mailer()
     recipient_email = override_to_email or rendered["recipient_email"]
-    if mailer == "zoho":
+    rendered_text, rendered_html = _append_outreach_footer(
+        text=rendered_email["text"],
+        html=rendered_email["html"],
+    )
+    persisted_mailbox = str(rendered.get("outreach_sending_mailbox") or "").strip().lower()
+    forced_mailbox = str(sending_mailbox_override or "").strip().lower()
+    effective_mailer = mailer
+    if normalized_stage == "followup" and persisted_mailbox:
+        if persisted_mailbox == OUTREACH_ZOHO_FROM_EMAIL:
+            effective_mailer = "zoho"
+        elif persisted_mailbox == "hello@mintistudio.com":
+            effective_mailer = "resend"
+        else:
+            effective_mailer = "gmail"
+    if forced_mailbox:
+        effective_mailer = "gmail"
+
+    selected_mailbox = persisted_mailbox
+    if effective_mailer == "zoho":
         send_result = send_zoho_outreach_email(
             to_email=recipient_email,
             subject=rendered_email["subject"],
-            html=rendered_email["html"],
-            text=rendered_email["text"],
+            html=rendered_html,
+            text=rendered_text,
         )
         requested_from_email = OUTREACH_ZOHO_FROM_EMAIL
+        selected_mailbox = requested_from_email
         verified_sender = True
-    elif mailer == "resend":
+    elif effective_mailer == "gmail":
+        if not _outreach_postal_address():
+            current_app.logger.warning(
+                "Gmail outreach send blocked because OUTREACH_POSTAL_ADDRESS is empty (share_link_id=%s)",
+                share_link_id,
+            )
+            return {
+                "ok": False,
+                "error": "outreach_postal_address_missing",
+                "transport": "gmail",
+            }
+        account = (
+            _gmail_account_for_mailbox(forced_mailbox or persisted_mailbox)
+            if (forced_mailbox or persisted_mailbox)
+            else _select_gmail_outreach_account(conn)
+        )
+        send_result = send_gmail_outreach_email(
+            account=account,
+            to_email=recipient_email,
+            subject=rendered_email["subject"],
+            html=rendered_html,
+            text=rendered_text,
+        )
+        requested_from_email = str(account["email"])
+        selected_mailbox = requested_from_email
+        verified_sender = True
+    elif effective_mailer == "resend":
         requested_from_email = "hello@mintistudio.com"
+        selected_mailbox = requested_from_email
         verified_sender = resend_sender_domain_verified(requested_from_email)
         outreach_from_email = requested_from_email if verified_sender else ""
         send_result = send_resend_email(
             to_email=recipient_email,
             subject=rendered_email["subject"],
-            html=rendered_email["html"],
-            text=rendered_email["text"],
+            html=rendered_html,
+            text=rendered_text,
             from_display_name="Gokhan Saltik",
             from_email=outreach_from_email,
             reply_to_email="hello@mintistudio.com",
             error_message="Outreach email could not be sent.",
         )
     else:
-        raise RuntimeError(f"Unsupported OUTREACH_MAILER: {mailer}")
+        raise RuntimeError(f"Unsupported OUTREACH_MAILER: {effective_mailer}")
     provider_message_id = str(send_result.get("request_id") or "").strip()
     if override_to_email:
         return {
@@ -740,7 +959,7 @@ def send_share_link_outreach_email(
             "from_email": requested_from_email if verified_sender else os.getenv("MAIL_FROM", ""),
             "info_sender_verified": verified_sender,
             "recipient_email_override": override_to_email,
-            "transport": mailer,
+            "transport": effective_mailer,
         }
     if normalized_stage == "followup":
         conn.execute(
@@ -760,10 +979,11 @@ def send_share_link_outreach_email(
             UPDATE short_share_links
                SET emailed_at = COALESCE(emailed_at, CURRENT_TIMESTAMP),
                    first_email_provider_message_id = ?,
-                   first_email_template_key = ?
+                   first_email_template_key = ?,
+                   outreach_sending_mailbox = COALESCE(NULLIF(outreach_sending_mailbox, ''), ?)
              WHERE id = ?
             """,
-            [provider_message_id or None, template_key, share_link_id],
+            [provider_message_id or None, template_key, selected_mailbox or None, share_link_id],
         )
     lead_id = str(rendered["row"][13] or "").strip()
     if lead_id:
@@ -792,7 +1012,7 @@ def send_share_link_outreach_email(
         "provider_message_id": provider_message_id,
         "from_email": requested_from_email if verified_sender else os.getenv("MAIL_FROM", ""),
         "info_sender_verified": verified_sender,
-        "transport": mailer,
+        "transport": effective_mailer,
     }
 
 
