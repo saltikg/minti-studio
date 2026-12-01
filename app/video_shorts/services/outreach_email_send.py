@@ -4,7 +4,7 @@ import json
 import os
 import smtplib
 import ssl
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from email import policy
 from email.generator import BytesGenerator
 from email.message import EmailMessage
@@ -26,6 +26,7 @@ from app.video_shorts.services.outreach_email_templates import (
     normalize_outreach_template_language,
     normalize_outreach_template_stage,
     render_bucket_followup_outreach_email,
+    render_first_outreach_email_variant,
     render_outreach_clipboard_text,
     render_outreach_email,
 )
@@ -47,6 +48,9 @@ OUTREACH_FOLLOWUP_SLOT_HOUR_PT = 10
 OUTREACH_PACIFIC_ZONE = ZoneInfo("America/Los_Angeles")
 OUTREACH_DAILY_NEW_CAP_DEFAULT = 8
 OUTREACH_DAILY_TOTAL_CAP_DEFAULT = 40
+OUTREACH_GMAIL_DAILY_CAP_DEFAULT = 3
+OUTREACH_SEND_WINDOW_START_HOUR_PT = 7
+OUTREACH_SEND_WINDOW_END_HOUR_PT = 16
 
 
 def _positive_env_int(name: str, default: int) -> int:
@@ -341,6 +345,32 @@ def ensure_outreach_scheduled_email_schema(conn) -> None:
         pass
 
 
+def ensure_outreach_seed_send_schema(conn) -> None:
+    backend_name = getattr(conn, "backend_name", "")
+    id_sql = "BIGSERIAL PRIMARY KEY" if backend_name == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    timestamp_sql = "TIMESTAMPTZ" if backend_name == "postgres" else "TIMESTAMP"
+    now_sql = "now()" if backend_name == "postgres" else "CURRENT_TIMESTAMP"
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS outreach_seed_sends (
+            id {id_sql},
+            seed_date DATE NOT NULL,
+            sending_mailbox VARCHAR NOT NULL,
+            recipient_email VARCHAR NOT NULL,
+            subject_id VARCHAR,
+            variant_ids VARCHAR,
+            provider_message_id VARCHAR,
+            status VARCHAR NOT NULL DEFAULT 'processing',
+            error TEXT,
+            sent_at {timestamp_sql},
+            created_at {timestamp_sql} NOT NULL DEFAULT {now_sql},
+            updated_at {timestamp_sql} NOT NULL DEFAULT {now_sql},
+            UNIQUE(seed_date, sending_mailbox, recipient_email)
+        )
+        """
+    )
+
+
 def _share_public_url(token: str) -> str:
     base_url = (current_app.config.get("BASE_URL") or "https://mintistudio.com").rstrip("/")
     return f"{base_url}/w/{token}"
@@ -443,16 +473,14 @@ def outreach_gmail_accounts() -> list[dict[str, Any]]:
     return accounts
 
 
-def gmail_mailbox_daily_cap(account: dict[str, Any], *, today: date | None = None) -> int:
-    current_day = today or datetime.now(timezone.utc).astimezone(OUTREACH_PACIFIC_ZONE).date()
-    full_weeks = max(0, (current_day - account["warmup_start"]).days // 7)
-    return min(25, 5 + (5 * full_weeks))
+def gmail_mailbox_daily_cap() -> int:
+    return _positive_env_int("OUTREACH_GMAIL_DAILY_CAP", OUTREACH_GMAIL_DAILY_CAP_DEFAULT)
 
 
-def _select_gmail_outreach_account(conn, *, now: datetime | None = None) -> dict[str, Any]:
+def _select_gmail_outreach_account(conn, *, now: datetime | None = None) -> dict[str, Any] | None:
     accounts = outreach_gmail_accounts()
     if not accounts:
-        raise RuntimeError("OUTREACH_GMAIL_ACCOUNTS is empty")
+        return None
     now_utc = _as_utc(now) if now is not None else datetime.now(timezone.utc)
     day_start_utc, day_end_utc = _pacific_day_bounds_utc(now_utc)
     counts = {account["email"]: 0 for account in accounts}
@@ -473,13 +501,10 @@ def _select_gmail_outreach_account(conn, *, now: datetime | None = None) -> dict
     available = [
         account
         for account in accounts
-        if counts[account["email"]] < gmail_mailbox_daily_cap(
-            account,
-            today=now_utc.astimezone(OUTREACH_PACIFIC_ZONE).date(),
-        )
+        if counts[account["email"]] < gmail_mailbox_daily_cap()
     ]
     if not available:
-        raise RuntimeError("All Gmail outreach mailboxes reached their daily cap")
+        return None
     last_row = conn.execute(
         """
         SELECT lower(trim(outreach_sending_mailbox))
@@ -716,7 +741,10 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
           COALESCE(sl.archived, false) AS archived,
           sl.autopilot_lead_id,
           COALESCE(NULLIF(l.creator_name, ''), NULLIF(sl.recipient_name, '')) AS channel_name,
-          NULLIF(trim(sl.outreach_sending_mailbox), '') AS outreach_sending_mailbox
+          NULLIF(trim(sl.outreach_sending_mailbox), '') AS outreach_sending_mailbox,
+          COALESCE(NULLIF(gv.generated_title, ''), NULLIF(gv.clip_filename, ''), 'Your Short') AS short_title,
+          NULLIF(trim(sl.outreach_subject_id), '') AS outreach_subject_id,
+          NULLIF(trim(sl.outreach_variant_ids), '') AS outreach_variant_ids
         FROM short_share_links sl
         LEFT JOIN autopilot_leads l
           ON NULLIF(CAST(sl.autopilot_lead_id AS VARCHAR), '') IS NOT NULL
@@ -748,6 +776,7 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
     source_video_title = str(row[11] or "").strip()
     lead_id = str(row[13] or "").strip()
     channel_name = str(row[14] or "").strip()
+    short_title = str(row[16] or "").strip() or "Your Short"
     generated_count = _generated_count_for_share_link(conn, share_link_id=share_link_id, lead_id=lead_id)
     free_tool_url = _free_tool_url_for_lead(lead_id)
     discovery_signal = load_share_link_discovery_signal(conn, row[13])
@@ -763,21 +792,14 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         generated_count=generated_count,
         free_tool_url=free_tool_url,
         channel_name=channel_name,
+        short_title=short_title,
+        postal_address=_outreach_postal_address(),
+        variant_ids=row[18],
     )
-    return {
-        "row": row,
-        "recipient_email": recipient_email,
-        "recipient_name": recipient_name,
-        "share_url": share_url,
-        "trial_days": trial_days,
-        "video_title": source_video_title,
-        "lead_id": lead_id,
-        "generated_count": generated_count,
-        "free_tool_url": free_tool_url,
-        "channel_name": channel_name,
-        "discovery_signal": discovery_signal,
-        "email": rendered_email,
-        "clipboard_text": render_outreach_clipboard_text(
+    if normalized_stage == "first" and normalized_language == "EN":
+        clipboard_text = f"Subject: {rendered_email['subject']}\n\n{rendered_email['text']}"
+    else:
+        clipboard_text = render_outreach_clipboard_text(
             stage=normalized_stage,
             language=normalized_language,
             recipient_name=recipient_name,
@@ -789,12 +811,29 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
             generated_count=generated_count,
             free_tool_url=free_tool_url,
             channel_name=channel_name,
-        ),
+        )
+    return {
+        "row": row,
+        "recipient_email": recipient_email,
+        "recipient_name": recipient_name,
+        "share_url": share_url,
+        "trial_days": trial_days,
+        "video_title": source_video_title,
+        "lead_id": lead_id,
+        "generated_count": generated_count,
+        "free_tool_url": free_tool_url,
+        "channel_name": channel_name,
+        "short_title": short_title,
+        "discovery_signal": discovery_signal,
+        "email": rendered_email,
+        "clipboard_text": clipboard_text,
         "emailed_at": row[6],
         "first_email_template_key": str(row[7] or "").strip(),
         "followup_sent_at": row[9],
         "followup_template_key": str(row[10] or "").strip(),
         "outreach_sending_mailbox": str(row[15] or "").strip().lower(),
+        "outreach_subject_id": str(row[17] or "").strip().upper(),
+        "outreach_variant_ids": str(row[18] or "").strip().upper(),
     }
 
 
@@ -877,13 +916,17 @@ def send_share_link_outreach_email(
 
     mailer = _outreach_mailer()
     recipient_email = override_to_email or rendered["recipient_email"]
-    rendered_text, rendered_html = _append_outreach_footer(
-        text=rendered_email["text"],
-        html=rendered_email["html"],
-    )
+    if normalized_stage == "first" and rendered_email.get("language") == "EN":
+        rendered_text, rendered_html = rendered_email["text"], rendered_email["html"]
+    else:
+        rendered_text, rendered_html = _append_outreach_footer(
+            text=rendered_email["text"],
+            html=rendered_email["html"],
+        )
     persisted_mailbox = str(rendered.get("outreach_sending_mailbox") or "").strip().lower()
     forced_mailbox = str(sending_mailbox_override or "").strip().lower()
     effective_mailer = mailer
+    selected_gmail_account: dict[str, Any] | None = None
     if normalized_stage == "followup" and persisted_mailbox:
         if persisted_mailbox == OUTREACH_ZOHO_FROM_EMAIL:
             effective_mailer = "zoho"
@@ -892,7 +935,10 @@ def send_share_link_outreach_email(
         else:
             effective_mailer = "gmail"
     if forced_mailbox:
-        effective_mailer = "gmail"
+        effective_mailer = "zoho" if forced_mailbox == OUTREACH_ZOHO_FROM_EMAIL else "gmail"
+    elif normalized_stage == "first" and not persisted_mailbox and mailer != "resend":
+        selected_gmail_account = _select_gmail_outreach_account(conn)
+        effective_mailer = "gmail" if selected_gmail_account else "zoho"
 
     selected_mailbox = persisted_mailbox
     if effective_mailer == "zoho":
@@ -906,21 +952,13 @@ def send_share_link_outreach_email(
         selected_mailbox = requested_from_email
         verified_sender = True
     elif effective_mailer == "gmail":
-        if not _outreach_postal_address():
-            current_app.logger.warning(
-                "Gmail outreach send blocked because OUTREACH_POSTAL_ADDRESS is empty (share_link_id=%s)",
-                share_link_id,
-            )
-            return {
-                "ok": False,
-                "error": "outreach_postal_address_missing",
-                "transport": "gmail",
-            }
         account = (
             _gmail_account_for_mailbox(forced_mailbox or persisted_mailbox)
             if (forced_mailbox or persisted_mailbox)
-            else _select_gmail_outreach_account(conn)
+            else selected_gmail_account or _select_gmail_outreach_account(conn)
         )
+        if account is None:
+            raise RuntimeError("No Gmail outreach mailbox has available capacity")
         send_result = send_gmail_outreach_email(
             account=account,
             to_email=recipient_email,
@@ -960,6 +998,8 @@ def send_share_link_outreach_email(
             "info_sender_verified": verified_sender,
             "recipient_email_override": override_to_email,
             "transport": effective_mailer,
+            "subject_id": str(rendered_email.get("subject_id") or ""),
+            "variant_ids": str(rendered_email.get("variant_ids") or ""),
         }
     if normalized_stage == "followup":
         conn.execute(
@@ -980,10 +1020,19 @@ def send_share_link_outreach_email(
                SET emailed_at = COALESCE(emailed_at, CURRENT_TIMESTAMP),
                    first_email_provider_message_id = ?,
                    first_email_template_key = ?,
-                   outreach_sending_mailbox = COALESCE(NULLIF(outreach_sending_mailbox, ''), ?)
+                   outreach_sending_mailbox = COALESCE(NULLIF(outreach_sending_mailbox, ''), ?),
+                   outreach_subject_id = ?,
+                   outreach_variant_ids = ?
              WHERE id = ?
             """,
-            [provider_message_id or None, template_key, selected_mailbox or None, share_link_id],
+            [
+                provider_message_id or None,
+                template_key,
+                selected_mailbox or None,
+                str(rendered_email.get("subject_id") or "") or None,
+                str(rendered_email.get("variant_ids") or "") or None,
+                share_link_id,
+            ],
         )
     lead_id = str(rendered["row"][13] or "").strip()
     if lead_id:
@@ -1000,6 +1049,8 @@ def send_share_link_outreach_email(
                 "language": rendered_email["language"],
                 "template_key": template_key,
                 "provider_message_id": provider_message_id,
+                "subject_id": str(rendered_email.get("subject_id") or ""),
+                "variant_ids": str(rendered_email.get("variant_ids") or ""),
             },
         )
     return {
@@ -1013,6 +1064,8 @@ def send_share_link_outreach_email(
         "from_email": requested_from_email if verified_sender else os.getenv("MAIL_FROM", ""),
         "info_sender_verified": verified_sender,
         "transport": effective_mailer,
+        "subject_id": str(rendered_email.get("subject_id") or ""),
+        "variant_ids": str(rendered_email.get("variant_ids") or ""),
     }
 
 
@@ -1465,12 +1518,144 @@ def mark_scheduled_outreach_failed(conn, *, job: dict[str, Any], error: str) -> 
     )
 
 
+def outreach_seed_addresses() -> list[str]:
+    addresses: list[str] = []
+    for value in str(os.getenv("OUTREACH_SEED_ADDRESSES") or "").split(","):
+        email = normalize_outreach_recipient_email(value)
+        if email and "@" in email and email not in addresses:
+            addresses.append(email)
+    return addresses
+
+
+def process_daily_outreach_seed_emails(conn, *, now: datetime | None = None) -> bool:
+    now_utc = _as_utc(now) if now is not None else datetime.now(timezone.utc)
+    now_pacific = now_utc.astimezone(OUTREACH_PACIFIC_ZONE)
+    if not (OUTREACH_SEND_WINDOW_START_HOUR_PT <= now_pacific.hour < OUTREACH_SEND_WINDOW_END_HOUR_PT):
+        return False
+    recipients = outreach_seed_addresses()
+    seed_link = str(os.getenv("OUTREACH_SEED_LINK") or "").strip()
+    if not recipients or not seed_link:
+        return False
+    if not seed_link.startswith(("https://", "http://")):
+        current_app.logger.warning("OUTREACH_SEED_LINK must be an absolute HTTP(S) URL")
+        return False
+
+    ensure_outreach_seed_send_schema(conn)
+    seed_date = now_pacific.date()
+    mailbox_entries: list[tuple[str, dict[str, Any] | None]] = [
+        (str(account["email"]), account) for account in outreach_gmail_accounts()
+    ]
+    mailbox_entries.append((OUTREACH_ZOHO_FROM_EMAIL, None))
+    processed_any = False
+    for mailbox, gmail_account in mailbox_entries:
+        for recipient in recipients:
+            existing = conn.execute(
+                """
+                SELECT status
+                FROM outreach_seed_sends
+                WHERE seed_date = ? AND sending_mailbox = ? AND recipient_email = ?
+                LIMIT 1
+                """,
+                [seed_date, mailbox, recipient],
+            ).fetchone()
+            existing_status = str(existing[0] or "").strip().lower() if existing else ""
+            if existing_status in {"sent", "processing", "failed"}:
+                continue
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE outreach_seed_sends
+                    SET status = 'processing', error = NULL, updated_at = CURRENT_TIMESTAMP
+                    WHERE seed_date = ? AND sending_mailbox = ? AND recipient_email = ?
+                    """,
+                    [seed_date, mailbox, recipient],
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO outreach_seed_sends (
+                        seed_date, sending_mailbox, recipient_email, status
+                    ) VALUES (?, ?, ?, 'processing')
+                    """,
+                    [seed_date, mailbox, recipient],
+                )
+            conn.commit()
+            processed_any = True
+            rendered = render_first_outreach_email_variant(
+                recipient_name="Gokhan",
+                share_url=seed_link,
+                video_title="How to Turn Long Videos Into Shorts",
+                short_title="3 Ways to Make Better Shorts",
+                postal_address=_outreach_postal_address(),
+            )
+            try:
+                if gmail_account is None:
+                    send_result = send_zoho_outreach_email(
+                        to_email=recipient,
+                        subject=rendered["subject"],
+                        html=rendered["html"],
+                        text=rendered["text"],
+                    )
+                else:
+                    send_result = send_gmail_outreach_email(
+                        account=gmail_account,
+                        to_email=recipient,
+                        subject=rendered["subject"],
+                        html=rendered["html"],
+                        text=rendered["text"],
+                    )
+                provider_message_id = str(send_result.get("request_id") or "").strip()
+                conn.execute(
+                    """
+                    UPDATE outreach_seed_sends
+                    SET status = 'sent', subject_id = ?, variant_ids = ?,
+                        provider_message_id = ?, sent_at = CURRENT_TIMESTAMP,
+                        error = NULL, updated_at = CURRENT_TIMESTAMP
+                    WHERE seed_date = ? AND sending_mailbox = ? AND recipient_email = ?
+                    """,
+                    [
+                        rendered["subject_id"],
+                        rendered["variant_ids"],
+                        provider_message_id or None,
+                        seed_date,
+                        mailbox,
+                        recipient,
+                    ],
+                )
+                conn.commit()
+                current_app.logger.info(
+                    "Outreach seed sent mailbox=%s recipient=%s variants=%s sent_at=%s",
+                    mailbox,
+                    recipient,
+                    rendered["variant_ids"],
+                    datetime.now(timezone.utc).isoformat(),
+                )
+            except Exception as exc:
+                conn.execute(
+                    """
+                    UPDATE outreach_seed_sends
+                    SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE seed_date = ? AND sending_mailbox = ? AND recipient_email = ?
+                    """,
+                    [str(exc)[:2000], seed_date, mailbox, recipient],
+                )
+                conn.commit()
+                current_app.logger.exception(
+                    "Outreach seed failed mailbox=%s recipient=%s variants=%s",
+                    mailbox,
+                    recipient,
+                    rendered["variant_ids"],
+                )
+    return processed_any
+
+
 def process_due_scheduled_outreach_email() -> bool:
     conn = get_db()
     try:
+        seed_processed = process_daily_outreach_seed_emails(conn)
         job = claim_due_scheduled_outreach_email(conn)
         if not job:
-            return False
+            return seed_processed
         try:
             if is_share_link_recipient_declined(
                 conn,

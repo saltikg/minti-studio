@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Literal
 
@@ -32,6 +33,32 @@ LONGFORM_NO_SHORTS_SIGNAL_EN = (
     "I noticed you seem to publish long-form consistently, while Shorts don't look like a regular "
     "part of the rhythm yet. That's exactly the gap Minti is built to handle."
 )
+
+FIRST_OUTREACH_SUBJECTS = {
+    "S1": "I turned your video into Shorts",
+    "S2": "{first_name}, your Shorts are ready",
+    "S3": 'Made some Shorts from "{video_title_short}"',
+    "S4": "Edited Shorts from your video",
+    "S5": "Shorts, without the editing hours",
+}
+FIRST_OUTREACH_OPEN_BLOCKS = {
+    "O1": "We took one of your recent videos and edited a few Shorts from it.",
+    "O2": "Minti Studio picked one of your recent videos and turned it into a few ready-to-post Shorts.",
+    "O3": "Instead of explaining what Minti Studio does, we made a few Shorts from one of your recent videos.",
+}
+FIRST_OUTREACH_LINK_BLOCKS = {
+    "L1": "Here's the first one: {short_title}\n{link}",
+    "L2": "Take a look at the first one: {short_title}\n{link}",
+}
+FIRST_OUTREACH_WHAT_BLOCKS = {
+    "W1": "Making Shorts takes hours most creators don't have. We pick the best moments from your long videos and edit them into ready-to-post Shorts every month.",
+    "W2": "Shorts bring in viewers who'd never find your long videos. We turn your best moments into finished Shorts every month, so your channel keeps reaching new people.",
+    "W3": "Not just an AI clipping tool. Our editors use AI to find the best moments, then finish each Short by hand: hook title, captions, clean cuts, and a final review before it goes out.",
+}
+FIRST_OUTREACH_CLOSE_BLOCKS = {
+    "C1": 'Want the rest? Just reply "yes". The first month is free.',
+    "C2": 'Reply "yes" and we\'ll send the others over. The first month is on us.',
+}
 
 
 OUTREACH_EMAIL_TEMPLATES: dict[str, OutreachEmailTemplate] = {
@@ -378,6 +405,87 @@ def _simple_html_email(*, subject: str, body_text: str) -> str:
     return "\n".join(paragraphs)
 
 
+def shorten_outreach_video_title(value: object, *, max_chars: int = 40) -> str:
+    title = re.sub(r"\s+", " ", str(value or "")).strip() or "your video"
+    if len(title) <= max_chars:
+        return title
+    prefix = title[: max_chars - 1].rstrip()
+    if " " in prefix:
+        prefix = prefix.rsplit(" ", 1)[0].rstrip()
+    return f"{prefix or title[: max_chars - 1].rstrip()}…"
+
+
+def _first_outreach_variant_selection(
+    *,
+    first_name: str,
+    variant_ids: object = None,
+) -> tuple[str, str, str, str, str]:
+    requested = [part.strip().upper() for part in str(variant_ids or "").split("/") if part.strip()]
+    requested_by_prefix = {part[:1]: part for part in requested}
+
+    def choose(prefix: str, options: dict[str, str]) -> str:
+        requested_id = requested_by_prefix.get(prefix, "")
+        if requested_id in options and not (requested_id == "S2" and not first_name):
+            return requested_id
+        available = [key for key in options if not (key == "S2" and not first_name)]
+        return secrets.choice(available)
+
+    return (
+        choose("S", FIRST_OUTREACH_SUBJECTS),
+        choose("O", FIRST_OUTREACH_OPEN_BLOCKS),
+        choose("L", FIRST_OUTREACH_LINK_BLOCKS),
+        choose("W", FIRST_OUTREACH_WHAT_BLOCKS),
+        choose("C", FIRST_OUTREACH_CLOSE_BLOCKS),
+    )
+
+
+def render_first_outreach_email_variant(
+    *,
+    recipient_name: object,
+    share_url: str,
+    video_title: object,
+    short_title: object,
+    postal_address: object = "",
+    variant_ids: object = None,
+) -> dict[str, str]:
+    first_name = outreach_greeting_name(recipient_name, language="EN")
+    subject_id, open_id, link_id, what_id, close_id = _first_outreach_variant_selection(
+        first_name=first_name,
+        variant_ids=variant_ids,
+    )
+    clean_video_title = shorten_outreach_video_title(video_title)
+    clean_short_title = re.sub(r"\s+", " ", str(short_title or "")).strip() or "Your Short"
+    clean_link = str(share_url or "").strip()
+    subject = FIRST_OUTREACH_SUBJECTS[subject_id].format(
+        first_name=first_name,
+        video_title_short=clean_video_title,
+    )
+    blocks = [
+        f"Hi {first_name}," if first_name else "Hi there,",
+        FIRST_OUTREACH_OPEN_BLOCKS[open_id],
+        FIRST_OUTREACH_LINK_BLOCKS[link_id].format(short_title=clean_short_title, link=clean_link),
+        FIRST_OUTREACH_WHAT_BLOCKS[what_id],
+        FIRST_OUTREACH_CLOSE_BLOCKS[close_id],
+        "Gokhan Saltik\nMinti Studio",
+    ]
+    clean_postal_address = re.sub(r"\s+", " ", str(postal_address or "")).strip()
+    if clean_postal_address:
+        blocks.append(clean_postal_address)
+    blocks.append('Not interested? Just reply "no" and we won\'t email you again.')
+    text = "\n\n".join(blocks)
+    selected_ids = "/".join((subject_id, open_id, link_id, what_id, close_id))
+    return {
+        "key": "FIRST_EN_VARIANT",
+        "stage": "first",
+        "language": "EN",
+        "subject": subject,
+        "text": text,
+        "html": _simple_html_email(subject=subject, body_text=text),
+        "subject_id": subject_id,
+        "variant_ids": selected_ids,
+    }
+
+
 def _format_followup_generated_shorts_phrase(value: object) -> str:
     try:
         count = int(value or 0)
@@ -469,11 +577,23 @@ def render_outreach_email(
     generated_count: object = None,
     free_tool_url: object = "",
     channel_name: object = "",
+    short_title: object = "",
+    postal_address: object = "",
+    variant_ids: object = None,
 ) -> dict[str, str]:
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_language = normalize_outreach_template_language(language)
     key = outreach_template_key(stage=normalized_stage, language=normalized_language)
     template = OUTREACH_EMAIL_TEMPLATES.get(key) or OUTREACH_EMAIL_TEMPLATES["FIRST_EN"]
+    if normalized_stage == "first" and normalized_language == "EN":
+        return render_first_outreach_email_variant(
+            recipient_name=recipient_name,
+            share_url=share_url,
+            video_title=video_title,
+            short_title=short_title,
+            postal_address=postal_address,
+            variant_ids=variant_ids,
+        )
     if normalized_stage == "followup" and normalized_language == "EN":
         return _render_followup_en_email(
             template=template,

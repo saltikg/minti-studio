@@ -21213,6 +21213,8 @@ def _load_admin_share_links(
     has_followup_sent = "followup_sent" in share_link_columns
     has_followup_sent_at = "followup_sent_at" in share_link_columns
     has_outreach_sending_mailbox = "outreach_sending_mailbox" in share_link_columns
+    has_outreach_subject_id = "outreach_subject_id" in share_link_columns
+    has_outreach_variant_ids = "outreach_variant_ids" in share_link_columns
     has_magic_link_user_id = "user_id" in onboarding_magic_link_columns
     has_click_engagement_tracking = {"clicked_at", "engaged_at"}.issubset(onboarding_magic_link_columns)
     has_outreach_scheduled_emails = bool(outreach_scheduled_email_columns)
@@ -21560,6 +21562,8 @@ def _load_admin_share_links(
               COALESCE(NULLIF(sl.recipient_name, ''), '—') AS recipient_name,
               COALESCE(NULLIF(sl.recipient_email, ''), '—') AS recipient_email,
               {("COALESCE(NULLIF(sl.outreach_sending_mailbox, ''), '—')" if has_outreach_sending_mailbox else "'—'")} AS outreach_sending_mailbox,
+              {("COALESCE(NULLIF(sl.outreach_subject_id, ''), '—')" if has_outreach_subject_id else "'—'")} AS outreach_subject_id,
+              {("COALESCE(NULLIF(sl.outreach_variant_ids, ''), '—')" if has_outreach_variant_ids else "'—'")} AS outreach_variant_ids,
               {("sl.emailed_at" if has_emailed_at else "NULL")} AS emailed_at,
               {("coalesce(sl.archived, false)" if has_archived else "FALSE")} AS archived,
               {("coalesce(sl.declined, false)" if has_declined else "FALSE")} AS declined,
@@ -21601,6 +21605,8 @@ def _load_admin_share_links(
               sl.recipient_name,
               sl.recipient_email,
               {("sl.outreach_sending_mailbox," if has_outreach_sending_mailbox else "")}
+              {("sl.outreach_subject_id," if has_outreach_subject_id else "")}
+              {("sl.outreach_variant_ids," if has_outreach_variant_ids else "")}
               {("sl.emailed_at," if has_emailed_at else "")}
               {("sl.archived," if has_archived else "")}
               {("sl.declined," if has_declined else "")}
@@ -21852,7 +21858,9 @@ def _load_admin_share_links(
           CASE WHEN {requested_condition_sql} THEN 1 ELSE 0 END AS funnel_requested,
           CASE WHEN {converted_condition_sql} THEN 1 ELSE 0 END AS funnel_converted,
           CASE WHEN {clicked_condition_sql} THEN 1 ELSE 0 END AS funnel_clicked,
-          sr.outreach_sending_mailbox
+          sr.outreach_sending_mailbox,
+          sr.outreach_subject_id,
+          sr.outreach_variant_ids
         FROM share_rows sr
         LEFT JOIN latest_share_cta lsc
           ON lsc.share_link_id = sr.id
@@ -22009,6 +22017,8 @@ def _load_admin_share_links(
                 "recipient_name": row[5],
                 "recipient_email": row[6],
                 "outreach_sending_mailbox": str(row[61] or "").strip(),
+                "outreach_subject_id": str(row[62] or "").strip(),
+                "outreach_variant_ids": str(row[63] or "").strip(),
                 "emailed_at": emailed_at,
                 "emailed_at_pst": _format_datetime_pst(emailed_at),
                 "emailed": bool(emailed_at),

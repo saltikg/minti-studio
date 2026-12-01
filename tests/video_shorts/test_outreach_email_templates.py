@@ -1,7 +1,9 @@
 from app.video_shorts.services.outreach_email_templates import (
     LONGFORM_NO_SHORTS_SIGNAL_EN,
     render_bucket_followup_outreach_email,
+    render_first_outreach_email_variant,
     render_outreach_email,
+    shorten_outreach_video_title,
     should_include_longform_no_shorts_signal,
 )
 
@@ -14,49 +16,61 @@ def test_longform_no_shorts_signal_condition_is_conservative():
     assert not should_include_longform_no_shorts_signal(language="TR", longform_last_60d=2, shorts_last_15d=0)
 
 
-def test_first_en_includes_signal_without_counts_when_condition_matches():
-    rendered = render_outreach_email(
-        stage="first",
-        language="EN",
+def test_first_en_variants_have_exactly_one_link_and_requested_copy():
+    rendered = render_first_outreach_email_variant(
         recipient_name="Alex",
         share_url="https://mintistudio.com/w/test",
-        trial_days=30,
-        video_title="A useful webinar",
-        longform_last_60d=4,
-        shorts_last_15d=0,
+        video_title="A useful webinar about making better content",
+        short_title="The best moment",
+        postal_address="123 Test Street",
+        variant_ids="S3/O2/L1/W3/C1",
     )
 
-    assert LONGFORM_NO_SHORTS_SIGNAL_EN in rendered["text"]
-    assert "4" not in LONGFORM_NO_SHORTS_SIGNAL_EN
-    assert "0" not in LONGFORM_NO_SHORTS_SIGNAL_EN
-    assert "[signal]" not in rendered["text"]
+    assert rendered["variant_ids"] == "S3/O2/L1/W3/C1"
+    assert rendered["subject"] == 'Made some Shorts from "A useful webinar about making better…"'
+    assert rendered["text"].startswith("Hi Alex,")
+    assert "Minti Studio picked" in rendered["text"]
+    assert "Not just an AI clipping tool" in rendered["text"]
+    assert rendered["text"].count("https://mintistudio.com/w/test") == 1
+    assert rendered["html"].count('href="https://mintistudio.com/w/test"') == 1
+    assert "mintistudio.com" not in rendered["text"].replace("https://mintistudio.com/w/test", "")
+    assert "123 Test Street\n\nNot interested?" in rendered["text"]
 
 
-def test_first_en_omits_signal_when_data_missing_or_shorts_present():
-    rendered = render_outreach_email(
-        stage="first",
-        language="EN",
+def test_first_en_missing_name_never_uses_subject_two():
+    for _ in range(30):
+        rendered = render_first_outreach_email_variant(
+            recipient_name="THE CHANNEL TEAM",
+            share_url="https://example.com/watch",
+            video_title="A useful webinar",
+            short_title="A useful Short",
+            variant_ids="S2/O1/L2/W1/C2",
+        )
+        assert rendered["subject_id"] != "S2"
+        assert rendered["text"].startswith("Hi there,")
+
+
+def test_first_en_title_shortening_uses_word_boundary():
+    shortened = shorten_outreach_video_title(
+        "A very useful webinar explaining a thoughtful content system for creators"
+    )
+
+    assert len(shortened) <= 40
+    assert shortened.endswith("…")
+    assert not shortened[:-1].endswith("conte")
+
+
+def test_first_en_without_postal_address_places_footer_after_signature():
+    rendered = render_first_outreach_email_variant(
         recipient_name="Alex",
         share_url="https://mintistudio.com/w/test",
-        trial_days=30,
         video_title="A useful webinar",
-        longform_last_60d=4,
-        shorts_last_15d=2,
-    )
-    missing_data = render_outreach_email(
-        stage="first",
-        language="EN",
-        recipient_name="Alex",
-        share_url="https://mintistudio.com/w/test",
-        trial_days=30,
-        video_title="A useful webinar",
+        short_title="A useful Short",
+        postal_address="",
+        variant_ids="S1/O1/L1/W1/C1",
     )
 
-    assert LONGFORM_NO_SHORTS_SIGNAL_EN not in rendered["text"]
-    assert LONGFORM_NO_SHORTS_SIGNAL_EN not in missing_data["text"]
-    assert "[signal]" not in rendered["text"]
-    assert "\n\n\n" not in rendered["text"]
-    assert "\n\n\n" not in missing_data["text"]
+    assert "Gokhan Saltik\nMinti Studio\n\nNot interested?" in rendered["text"]
 
 
 def test_bucket_followup_en_day_three_uses_service_copy():
@@ -151,8 +165,7 @@ def test_first_en_without_safe_name_uses_plain_hi():
         video_title="A useful webinar",
     )
 
-    assert rendered["text"].splitlines()[0] == "Hi"
-    assert "Hi there" not in rendered["text"]
+    assert rendered["text"].splitlines()[0] == "Hi there,"
     assert "Hi ," not in rendered["text"]
 
 
