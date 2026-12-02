@@ -75,7 +75,7 @@
     .verdict-value.long { font-size:15px; }
     .verdict-context { color:var(--grey); font-size:13px; line-height:1.3; }
 
-    .performance-page { gap:20px; }
+    .performance-page { gap:14px; }
     .best-card { min-height:202px; padding:11px 22px; border:1px solid var(--line); border-radius:16px; background:var(--teal-soft); display:grid; grid-template-columns:110px 1fr; gap:22px; align-items:center; }
     .best-thumb { width:110px; height:180px; border-radius:11px; object-fit:cover; background:#D7E4E2; }
     .best-title { margin:8px 0 7px; font:600 23px/1.18 "Space Grotesk",sans-serif; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
@@ -84,14 +84,14 @@
     .best-total { font:700 30px/1 "Space Grotesk",sans-serif; }
     .best-platforms { color:var(--grey); font-size:10px; line-height:1.65; }
     .watch-link { color:var(--teal-dark); font-size:11px; font-weight:700; text-decoration:none; }
-    .cumulative-card { height:320px; }
-    .cumulative-chart { position:relative; height:290px; border-bottom:1px solid var(--line); }
-    .cumulative-chart svg { width:100%; height:276px; overflow:visible; }
-    .chart-label { position:absolute; bottom:-1px; color:#6B7280; font-size:8px; white-space:nowrap; transform:translateX(-50%); }
-    .chart-label.is-first { transform:none; }
-    .chart-label.is-last { text-align:right; transform:translateX(-100%); }
-    .chart-end-value { position:absolute; top:4px; right:4px; padding:4px 7px; border-radius:7px; color:var(--teal-dark); background:#E8F7F4; font-size:10px; font-weight:700; }
-    .source-block { min-height:70px; }
+    .daily-card { height:278px; }
+    .chart-heading { min-width:0; }
+    .chart-subtitle { min-height:14px; margin-top:3px; color:var(--grey); font-size:9px; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .daily-chart { height:235px; border:1px solid var(--line); border-radius:11px; background:#fff; overflow:hidden; }
+    .daily-chart svg { display:block; width:100%; height:100%; }
+    .axis-label { fill:#6B7280; font:8px Inter,sans-serif; }
+    .peak-label { fill:var(--ink); font:700 9px Inter,sans-serif; }
+    .source-block { min-height:65px; }
     .stacked-track { height:34px; display:flex; overflow:hidden; border-radius:10px; background:var(--track); }
     .seg-youtube { background:var(--youtube); }
     .seg-instagram { background:var(--instagram); }
@@ -103,9 +103,10 @@
     table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:9px; }
     th { padding:7px 8px; color:#6B7280; background:#F8FAFB; font-size:8px; text-align:right; text-transform:uppercase; letter-spacing:.05em; }
     th:first-child,td:first-child { text-align:left; }
-    td { height:40px; padding:8px; border-top:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
+    td { height:29px; padding:5px 8px; border-top:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
     .short-cell { overflow:hidden; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
-    .more-row { color:var(--grey); text-align:center!important; font-weight:700; }
+    .table-note { margin:6px 2px 0; color:#6B7280; font-size:8px; }
+    .table-continuation-page { gap:22px; }
 
     .insights-page { gap:48px; }
     .traffic-list { display:flex; flex-direction:column; gap:8px; }
@@ -172,8 +173,9 @@
 </head>
 <body>
 {% macro fmt(value) -%}{% if value is none %}Pending{% elif value is string %}{{ value }}{% else %}{{ "{:,}".format(value|int) }}{% endif %}{%- endmacro %}
-{% macro chrome(page) -%}<div class="page-header"><div class="brand-lockup"><img class="report-logo" src="{{ url_for('video_shorts_bp.static', filename='img/logo/MintiStudio Mint Logo.png') }}" alt="Minti Studio"></div><div>{{ brand_name }} · {{ month_label }}</div></div><div class="page-footer"><div>Prepared by your Minti Studio team · mintistudio.com</div><div>Page {{ page }} of {{ 5 if niche_report else 4 }}</div></div>{%- endmacro %}
+{% macro chrome(page) -%}<div class="page-header"><div class="brand-lockup"><img class="report-logo" src="{{ url_for('video_shorts_bp.static', filename='img/logo/MintiStudio Mint Logo.png') }}" alt="Minti Studio"></div><div>{{ brand_name }} · {{ month_label }}</div></div><div class="page-footer"><div>Prepared by your Minti Studio team · mintistudio.com</div><div>Page {{ page }} of {{ report_page_count }}</div></div>{%- endmacro %}
 {% macro mom(key) -%}{% set item = monthly_comparison[key] %}<div class="mom mom-{{ item.direction }}">{{ item.label }}</div>{%- endmacro %}
+{% macro short_table(rows) -%}<div class="short-table"><div class="section-head"><h3>Every Short this month</h3><span class="muted" style="font-size:9px">Sorted by views</span></div><div class="table-wrap"><table><thead><tr><th style="width:39%">Short</th><th style="width:14%">Published</th><th>YouTube</th><th>Instagram</th>{% if connections.facebook and not facebook_unavailable_message %}<th>Facebook</th>{% endif %}<th>Total</th></tr></thead><tbody>{% for row in rows %}<tr><td class="short-cell" title="{{ row.video_title }}">{{ row.video_title }}</td><td>{{ row.publish_at.strftime('%b %-d') if row.publish_at else '—' }}</td><td>{{ fmt(row.youtube_views) }}</td><td>{{ fmt(row.instagram_views) }}</td>{% if connections.facebook and not facebook_unavailable_message %}<td>{{ fmt(row.facebook_views) }}</td>{% endif %}<td><strong>{{ fmt(row.views) }}</strong></td></tr>{% endfor %}</tbody></table></div><div class="table-note">Shorts published late in the month are still growing.</div></div>{%- endmacro %}
 
 <section class="report-page">
   {{ chrome(1) }}
@@ -186,7 +188,7 @@
       <div class="kpi"><div class="kpi-label">Likes</div><div class="kpi-value num">{{ fmt(current_totals.all.likes) }}</div><div class="kpi-detail">{% for p in connected_platforms %}{{ platform_labels[p] }} {{ fmt(current_totals[p].likes) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{{ mom('likes') }}</div>
     </div>
     <div class="verdict"><h2>The verdict</h2><div class="verdict-table">{% for row in report_summary.verdict_rows %}<div class="verdict-row"><span class="pill pill-{{ row.kind }}">{{ row.tag }}</span><div class="verdict-metric">{{ 'Subscribers from Shorts' if row.metric == 'Subscriber conversion' else row.metric }}</div><div class="verdict-value{% if row.value|length > 7 %} long{% endif %}">{{ row.value }}</div><div class="verdict-context">{{ row.context }}</div></div>{% endfor %}</div></div>
-    <div class="best-card">{% if best_short %}{% if best_short.thumbnail_url %}<img class="best-thumb" src="{{ best_short.thumbnail_url }}" alt="">{% else %}<div class="best-thumb"></div>{% endif %}<div><div class="eyebrow caps" style="font-size:10px;margin:0">Best Short of the month</div><div class="best-title">{{ best_short.video_title }}</div><div class="best-meta">{{ best_short.publish_at.strftime('%b %-d, %Y') if best_short.publish_at else 'Publication pending' }} · {% for p in connected_platforms if best_short[p ~ '_views'] not in ['Not connected','Pending',none] %}{{ platform_labels[p] }}{% if not loop.last %}, {% endif %}{% endfor %}</div><div class="best-view-grid"><div><div class="best-total num">{{ fmt(best_short.views) }}</div><div class="muted" style="font-size:9px">in-period views</div></div><div class="best-platforms">{% for p in connected_platforms %}{{ platform_labels[p] }} {{ fmt(best_short[p ~ '_views']) }}{% if not loop.last %} · {% endif %}{% endfor %}<br>{% if best_short.video_url and 'youtube.com' in best_short.video_url %}<a class="watch-link" href="{{ best_short.video_url }}">Watch on YouTube →</a>{% endif %}</div></div></div>{% else %}<div class="best-thumb"></div><div><div class="eyebrow">Best Short of the month</div><div class="best-title">Your first Short is on its way.</div></div>{% endif %}</div>
+    <div class="best-card">{% if best_short %}{% if best_short.thumbnail_url %}<img class="best-thumb" src="{{ best_short.thumbnail_url }}" alt="">{% else %}<div class="best-thumb"></div>{% endif %}<div><div class="eyebrow caps" style="font-size:10px;margin:0">Best Short of the month</div><div class="best-title">{{ best_short.video_title }}</div><div class="best-meta">{{ best_short.publish_at.strftime('%b %-d, %Y') if best_short.publish_at else 'Publication pending' }} · {% for p in connected_platforms if best_short[p ~ '_views'] not in ['Not connected','Pending',none] %}{{ platform_labels[p] }}{% if not loop.last %}, {% endif %}{% endfor %}</div><div class="best-view-grid"><div><div class="best-total num">{{ fmt(best_short.views) }}</div><div class="muted" style="font-size:9px">Views in {{ start_date.strftime('%B') }}</div></div><div class="best-platforms">{% for p in connected_platforms %}{{ platform_labels[p] }} {{ fmt(best_short[p ~ '_views']) }}{% if not loop.last %} · {% endif %}{% endfor %}<br>{% if best_short.video_url and 'youtube.com' in best_short.video_url %}<a class="watch-link" href="{{ best_short.video_url }}">Watch on YouTube →</a>{% endif %}</div></div></div>{% else %}<div class="best-thumb"></div><div><div class="eyebrow">Best Short of the month</div><div class="best-title">Your first Short is on its way.</div></div>{% endif %}</div>
   </div>
 </section>
 
@@ -194,14 +196,24 @@
   {{ chrome(2) }}
   <div class="page-body performance-page">
     <h2>Performance</h2>
-    <div class="cumulative-card"><div class="section-head"><h3>Your views keep adding up</h3><span class="muted num" style="font-size:10px">{{ fmt(cumulative_end_value) }} total</span></div><div class="cumulative-chart">{% if cumulative_points %}<svg viewBox="0 0 640 184" role="img" aria-label="Cumulative views over the report range"><defs><linearGradient id="tealFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#08C8B8" stop-opacity=".28"/><stop offset="1" stop-color="#08C8B8" stop-opacity=".03"/></linearGradient></defs><line x1="12" y1="174" x2="628" y2="174" stroke="#E6E1D8"/><polygon points="{{ cumulative_area }}" fill="url(#tealFill)"/><polyline points="{{ cumulative_polyline }}" fill="none" stroke="#227966" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>{% set last = cumulative_points[-1] %}<circle cx="{{ last.x }}" cy="{{ last.y }}" r="4" fill="#227966"/></svg><div class="chart-end-value num">{{ fmt(cumulative_end_value) }}</div>{% for item in cumulative_labels %}<span class="chart-label{% if loop.first %} is-first{% endif %}{% if loop.last %} is-last{% endif %}" style="left:{{ item.x / 6.4 }}%">{{ item.date.strftime('%b %-d') }}</span>{% endfor %}{% else %}<div class="muted" style="padding:70px 0;text-align:center">Views are pending for this range.</div>{% endif %}</div></div>
+    <div class="daily-card"><div class="section-head"><div class="chart-heading">{% if daily_chart_peak %}<h3>Your biggest day: {{ daily_chart_peak.date.strftime('%b %-d') }} — {{ fmt(daily_chart_peak.total) }} views</h3>{% else %}<h3>Your daily views</h3>{% endif %}<div class="chart-subtitle">{% if daily_chart_peak_driver %}Driven by: {{ daily_chart_peak_driver }}{% endif %}</div></div><span class="muted num" style="font-size:10px">{{ fmt(daily_chart_total) }} total</span></div><div class="daily-chart">{% if daily_chart_bars %}<svg viewBox="0 0 640 210" role="img" aria-label="Daily YouTube and Instagram views over the report range">{% for tick in daily_chart_gridlines %}<line x1="44" y1="{{ tick.y }}" x2="632" y2="{{ tick.y }}" stroke="#E6E1D8"/><text class="axis-label" x="38" y="{{ tick.y + 3 }}" text-anchor="end">{{ fmt(tick.value) }}</text>{% endfor %}{% for bar in daily_chart_bars %}{% if bar.youtube_height %}<rect x="{{ bar.x }}" y="{{ bar.youtube_y }}" width="{{ bar.width }}" height="{{ bar.youtube_height }}" rx="1.5" fill="#1F2A2E"/>{% endif %}{% if bar.instagram_height %}<rect x="{{ bar.x }}" y="{{ bar.instagram_y }}" width="{{ bar.width }}" height="{{ bar.instagram_height }}" rx="1.5" fill="#08C8B8"/>{% endif %}{% if bar.is_peak %}<text class="peak-label" x="{{ bar.center_x }}" y="{{ bar.label_y }}" text-anchor="middle">{{ fmt(bar.total) }}</text>{% endif %}{% if bar.published %}<line x1="{{ bar.center_x }}" y1="178" x2="{{ bar.center_x }}" y2="183" stroke="#227966" stroke-width="2"/>{% endif %}{% if bar.show_x_label %}<text class="axis-label" x="{{ bar.center_x }}" y="197" text-anchor="middle">{{ bar.date.strftime('%b %-d') }}</text>{% endif %}{% endfor %}<circle cx="430" cy="204" r="3" fill="#1F2A2E"/><text class="axis-label" x="437" y="207">YouTube</text><circle cx="492" cy="204" r="3" fill="#08C8B8"/><text class="axis-label" x="499" y="207">Instagram</text><line x1="552" y1="201" x2="552" y2="207" stroke="#227966" stroke-width="2"/><text class="axis-label" x="558" y="207">Short published</text></svg>{% else %}<div class="muted" style="padding:90px 0;text-align:center">Views are pending for this range.</div>{% endif %}</div></div>
     <div class="source-block"><div class="section-head"><h3>Where your views came from</h3><span class="muted num" style="font-size:9px">{{ fmt(current_totals.all.views) }} total</span></div><div class="stacked-track">{% for item in view_segments %}<span class="seg-{{ item.key }}" style="width:{{ item.percent }}%"></span>{% endfor %}</div><div class="legend">{% for item in view_segments %}<span><i class="seg-{{ item.key }}"></i>{{ item.label }} · {{ fmt(item.value) }} · {{ item.percent }}%</span>{% endfor %}</div></div>
-    <div class="short-table"><div class="section-head"><h3>Every Short this month</h3><span class="muted" style="font-size:9px">In-period views</span></div><div class="table-wrap"><table><thead><tr><th style="width:39%">Short</th><th style="width:14%">Published</th><th>YouTube</th><th>Instagram</th>{% if connections.facebook and not facebook_unavailable_message %}<th>Facebook</th>{% endif %}<th>Total</th></tr></thead><tbody>{% for row in video_rows[:report_video_rows_limit] %}<tr><td class="short-cell" title="{{ row.video_title }}">{{ row.video_title }}</td><td>{{ row.publish_at.strftime('%b %-d') if row.publish_at else '—' }}</td><td>{{ fmt(row.youtube_views) }}</td><td>{{ fmt(row.instagram_views) }}</td>{% if connections.facebook and not facebook_unavailable_message %}<td>{{ fmt(row.facebook_views) }}</td>{% endif %}<td><strong>{{ fmt(row.views) }}</strong></td></tr>{% endfor %}{% if video_rows|length > report_video_rows_limit %}<tr><td class="more-row" colspan="{{ 6 if connections.facebook and not facebook_unavailable_message else 5 }}">+{{ video_rows|length - report_video_rows_limit }} more Shorts</td></tr>{% endif %}</tbody></table></div></div>
+    {{ short_table(video_row_pages[0]) }}
   </div>
 </section>
 
+{% for rows in video_row_pages[1:] %}
 <section class="report-page">
-  {{ chrome(3) }}
+  {{ chrome(loop.index + 2) }}
+  <div class="page-body table-continuation-page">
+    <div><div class="eyebrow caps" style="font-size:10px">Performance continued</div><h2>Every Short this month</h2></div>
+    {{ short_table(rows) }}
+  </div>
+</section>
+{% endfor %}
+
+<section class="report-page">
+  {{ chrome(3 + extra_table_pages) }}
   <div class="page-body insights-page">
     <div><div class="eyebrow caps" style="font-size:10px">YouTube only</div><h2>YouTube insights</h2></div>
     {% if youtube_insights.status == 'Ready' %}
@@ -217,7 +229,7 @@
 
 {% if niche_report %}
 <section class="report-page">
-  {{ chrome(4) }}
+  {{ chrome(4 + extra_table_pages) }}
   <div class="page-body niche-page">
     <div><div class="eyebrow caps" style="font-size:10px">Your niche</div><h2>{{ niche_report.niche_name }}</h2></div>
     <div class="niche-place">
@@ -232,7 +244,7 @@
 {% endif %}
 
 <section class="report-page">
-  {{ chrome(5 if niche_report else 4) }}
+  {{ chrome((5 if niche_report else 4) + extra_table_pages) }}
   <div class="page-body next-page">
     <div><div class="eyebrow caps" style="font-size:10px">Next month</div><h2>Coming up next</h2></div>
     <div class="schedule">{% if scheduled_shorts %}{% for item in scheduled_shorts[:7] %}<div class="schedule-row"><strong>{{ item.date.strftime('%b %-d') }}</strong><div class="schedule-title" title="{{ item.title }}">{{ item.title }}</div><div class="muted">{{ item.time }}</div></div>{% endfor %}{% if scheduled_shorts|length > 7 %}<div class="schedule-row"><div></div><div class="schedule-title">+{{ scheduled_shorts|length - 7 }} more scheduled Shorts</div><div></div></div>{% endif %}{% else %}<div class="empty-schedule">We’re preparing your next Shorts.</div>{% endif %}</div>

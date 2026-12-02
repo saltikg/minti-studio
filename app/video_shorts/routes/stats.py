@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import io
+import math
 import re
 from bisect import bisect_right
 from datetime import date, datetime, timedelta, timezone
@@ -48,6 +49,7 @@ CHANNEL_OPTIONS: Sequence[Mapping[str, str]] = [
 DEFAULT_WINDOW_DAYS = 30
 VIDEO_LIST_PAGE_SIZE = 20
 VIDEO_DAILY_DELTAS_TABLE = "analytics.fct_video_daily_deltas"
+REPORT_TABLE_ROWS_PER_PAGE = 15
 
 
 def _rows_to_dict(cursor) -> List[Mapping[str, object]]:
@@ -1280,6 +1282,114 @@ def _parse_report_range() -> Tuple[date, date]:
     return start_date, end_date
 
 
+def _report_axis_step(maximum: int, tick_intervals: int = 3) -> int:
+    """Return a readable 1/2/5-based axis step for three grid intervals."""
+    if maximum <= 0:
+        return 1
+    rough_step = maximum / tick_intervals
+    magnitude = 10 ** math.floor(math.log10(rough_step))
+    normalized = rough_step / magnitude
+    nice = next(value for value in (1, 2, 5, 10) if normalized <= value)
+    return max(1, int(nice * magnitude))
+
+
+def _build_report_daily_chart(
+    raw_daily: Sequence[Mapping[str, object]],
+    video_rows: Sequence[Mapping[str, object]],
+) -> Dict[str, object]:
+    """Build fixed SVG geometry for the report's daily YouTube/Instagram chart."""
+    chart_rows = []
+    for item in raw_daily:
+        values = item.get("values") or {}
+        youtube = int(values.get("youtube") or 0)
+        instagram = int(values.get("instagram") or 0)
+        chart_rows.append(
+            {
+                "date": item["date"],
+                "youtube": youtube,
+                "instagram": instagram,
+                "total": youtube + instagram,
+            }
+        )
+
+    peak = max(chart_rows, key=lambda item: int(item["total"]), default=None)
+    axis_step = _report_axis_step(int((peak or {}).get("total") or 0))
+    axis_max = axis_step * 3
+    plot_left, plot_right = 44.0, 632.0
+    plot_top, plot_bottom = 24.0, 174.0
+    plot_height = plot_bottom - plot_top
+    slot_width = (plot_right - plot_left) / max(len(chart_rows), 1)
+    bar_width = min(14.0, max(4.0, slot_width * 0.68))
+
+    published_dates = {
+        item.get("publish_at")
+        for item in video_rows
+        if isinstance(item.get("publish_at"), date)
+    }
+    x_label_indexes = set(range(0, len(chart_rows), 4))
+    if chart_rows:
+        last_index = len(chart_rows) - 1
+        if not x_label_indexes or last_index - max(x_label_indexes) >= 3:
+            x_label_indexes.add(last_index)
+    bars = []
+    for index, item in enumerate(chart_rows):
+        x = plot_left + (index + 0.5) * slot_width
+        youtube_height = int(item["youtube"]) * plot_height / axis_max
+        instagram_height = int(item["instagram"]) * plot_height / axis_max
+        youtube_y = plot_bottom - youtube_height
+        instagram_y = youtube_y - instagram_height
+        bars.append(
+            {
+                **item,
+                "x": round(x - bar_width / 2, 2),
+                "center_x": round(x, 2),
+                "width": round(bar_width, 2),
+                "youtube_y": round(youtube_y, 2),
+                "youtube_height": round(youtube_height, 2),
+                "instagram_y": round(instagram_y, 2),
+                "instagram_height": round(instagram_height, 2),
+                "label_y": round(max(plot_top + 8, instagram_y - 6), 2),
+                "show_x_label": index in x_label_indexes,
+                "published": item["date"] in published_dates,
+                "is_peak": item is peak,
+            }
+        )
+
+    peak_driver = None
+    if peak:
+        peak_date = peak["date"]
+        candidates = [
+            item
+            for item in video_rows
+            if isinstance(item.get("publish_at"), date)
+            and peak_date - timedelta(days=2) <= item["publish_at"] < peak_date
+        ]
+        if candidates:
+            candidates.sort(
+                key=lambda item: (
+                    item["publish_at"],
+                    int(item.get("views") or 0),
+                    str(item.get("video_title") or ""),
+                ),
+                reverse=True,
+            )
+            peak_driver = str(candidates[0].get("video_title") or "").strip() or None
+
+    gridlines = []
+    for index in range(4):
+        value = axis_step * index
+        y = plot_bottom - (value * plot_height / axis_max)
+        gridlines.append({"value": value, "y": round(y, 2)})
+
+    return {
+        "daily_chart_bars": bars,
+        "daily_chart_gridlines": gridlines,
+        "daily_chart_peak": peak,
+        "daily_chart_peak_driver": peak_driver,
+        "daily_chart_total": sum(int(item["total"]) for item in chart_rows),
+    }
+
+
 def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_date: date) -> Dict[str, object]:
     from app.video_shorts.services.niche_monthly_report import load_monthly_niche_report
 
@@ -1334,51 +1444,6 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
         }
         total = sum(int(value) for value in values.values() if value is not None)
         raw_daily.append({"date": metric_date, "values": values, "total": total})
-    daily_max = max((item["total"] for item in raw_daily), default=0) or 1
-    daily_bars = []
-    for item in raw_daily:
-        segments = []
-        for platform in connected_platforms:
-            value = item["values"].get(platform)
-            segments.append(
-                {
-                    "key": platform,
-                    "height": round(int(value or 0) * 100 / daily_max, 2),
-                    "value": value,
-                }
-            )
-        daily_bars.append({**item, "segments": segments})
-
-    cumulative_total = 0
-    cumulative_values = []
-    for item in raw_daily:
-        cumulative_total += int(item["total"] or 0)
-        cumulative_values.append(
-            {"date": item["date"], "value": cumulative_total}
-        )
-    cumulative_max = max(
-        (int(item["value"]) for item in cumulative_values),
-        default=0,
-    ) or 1
-    cumulative_points = []
-    point_count = len(cumulative_values)
-    for index, item in enumerate(cumulative_values):
-        x = 12 + (index * 616 / max(point_count - 1, 1))
-        y = 174 - (int(item["value"]) * 140 / cumulative_max)
-        cumulative_points.append(
-            {**item, "x": round(x, 2), "y": round(y, 2)}
-        )
-    cumulative_polyline = " ".join(
-        f"{item['x']},{item['y']}" for item in cumulative_points
-    )
-    cumulative_area = (
-        f"12,174 {cumulative_polyline} 628,174" if cumulative_points else ""
-    )
-    cumulative_labels = []
-    if cumulative_points:
-        label_indexes = sorted({0, len(cumulative_points) // 2, len(cumulative_points) - 1})
-        cumulative_labels = [cumulative_points[index] for index in label_indexes]
-
     insights = report.get("youtube_insights") or {}
     traffic = sorted(
         [
@@ -1458,6 +1523,14 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
             f"{prefix}{abs(change):.0f}% vs before Minti. Many things affect long-form "
             "views; this shows the trend, not a direct effect."
         )
+    video_rows = report.get("video_rows") or []
+    daily_chart = _build_report_daily_chart(raw_daily, video_rows)
+    video_row_pages = [
+        video_rows[index:index + REPORT_TABLE_ROWS_PER_PAGE]
+        for index in range(0, len(video_rows), REPORT_TABLE_ROWS_PER_PAGE)
+    ] or [[]]
+    niche_report = load_monthly_niche_report(conn, brand_id, start_date, end_date)
+    extra_table_pages = max(0, len(video_row_pages) - 1)
     report.update(
         {
             "owner_user_id": owner_user_id,
@@ -1468,23 +1541,18 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
             "connected_platforms": connected_platforms,
             "platform_labels": platform_labels,
             "view_segments": view_segments,
-            "daily_bars": daily_bars,
-            "cumulative_points": cumulative_points,
-            "cumulative_polyline": cumulative_polyline,
-            "cumulative_area": cumulative_area,
-            "cumulative_labels": cumulative_labels,
-            "cumulative_end_value": cumulative_total,
+            **daily_chart,
             "best_short": best,
             "traffic_meaning": source_meanings.get(str((dominant or {}).get("key") or "")),
             "traffic_sources_sorted": traffic,
             "subscriber_parts": subscriber_parts,
             "subscriber_total_parts": subscriber_total_parts,
             "long_form_report": long_form,
-            "report_video_rows_limit": (
-                4 if report.get("facebook_unavailable_message") else 6
-            ),
+            "video_row_pages": video_row_pages,
+            "extra_table_pages": extra_table_pages,
+            "report_page_count": (5 if niche_report else 4) + extra_table_pages,
             "report_generated_at": datetime.now(ZoneInfo(DEFAULT_TIME_ZONE)),
-            "niche_report": load_monthly_niche_report(conn, brand_id, start_date, end_date),
+            "niche_report": niche_report,
         }
     )
     return report

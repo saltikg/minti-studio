@@ -911,7 +911,7 @@ def load_dashboard_metrics(
     end_date: date,
     selected_platform: str,
     page: int,
-    page_size: int,
+    page_size: Optional[int],
     today: date,
 ) -> Dict[str, object]:
     platform_state = load_platform_state(
@@ -1051,7 +1051,7 @@ def load_dashboard_metrics(
         platforms=selected_platforms,
         connections=metric_connections,
         limit=page_size,
-        offset=(page - 1) * page_size,
+        offset=(page - 1) * page_size if page_size is not None else 0,
     )
     video_total = int(video_rows[0].get("total_count") or 0) if video_rows else 0
     range_top_rows = _video_rollup(
@@ -1549,7 +1549,7 @@ def load_monthly_report_metrics(
         end_date=end_date,
         selected_platform="all",
         page=1,
-        page_size=500,
+        page_size=None,
         today=today,
     )
     previous_month_start, previous_month_end = _calendar_month_before(start_date)
