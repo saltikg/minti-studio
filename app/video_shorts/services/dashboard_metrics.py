@@ -592,6 +592,9 @@ def _video_rollup(
                     MAX(youtube_video_id) AS youtube_video_id,
                     MAX(instagram_media_id) AS instagram_media_id,
                     MAX(instagram_permalink) AS instagram_permalink,
+                    BOOL_OR(platform = 'youtube' AND platform_publish_date IS NOT NULL) AS youtube_posted,
+                    BOOL_OR(platform = 'instagram' AND platform_publish_date IS NOT NULL) AS instagram_posted,
+                    BOOL_OR(platform = 'facebook' AND platform_publish_date IS NOT NULL) AS facebook_posted,
                     MIN(canonical_publish_date) AS canonical_publish_date,
                     SUM(views_gain) FILTER (WHERE platform = 'youtube' AND views_gain IS NOT NULL) AS youtube_views,
                     SUM(views_gain) FILTER (WHERE platform = 'instagram' AND views_gain IS NOT NULL) AS instagram_views,
@@ -641,6 +644,13 @@ def _video_rollup(
                 "video_title": str(row.get("generated_title") or "").strip()
                 or "Untitled video",
                 "publish_at": row.get("canonical_publish_date"),
+                "youtube_posted": bool(row.get("youtube_posted") or youtube_id),
+                "instagram_posted": bool(
+                    row.get("instagram_posted")
+                    or row.get("instagram_media_id")
+                    or instagram_permalink
+                ),
+                "facebook_posted": bool(row.get("facebook_posted")),
                 "views": row.get("period_views"),
                 "views_delta": row.get("period_views"),
                 "total_views": row.get("period_views"),

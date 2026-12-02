@@ -49,7 +49,14 @@ CHANNEL_OPTIONS: Sequence[Mapping[str, str]] = [
 DEFAULT_WINDOW_DAYS = 30
 VIDEO_LIST_PAGE_SIZE = 20
 VIDEO_DAILY_DELTAS_TABLE = "analytics.fct_video_daily_deltas"
-REPORT_TABLE_ROWS_PER_PAGE = 15
+_TOPIC_STOPWORDS = {
+    "about", "after", "again", "against", "also", "because", "before", "being",
+    "best", "can", "could", "doctor", "does", "every", "from", "have", "health",
+    "help", "here", "into", "just", "know", "make", "more", "most", "need", "never",
+    "only", "really", "should", "short", "sign", "signs", "than", "that", "their",
+    "there", "these", "they", "this", "through", "video", "what", "when", "where",
+    "which", "while", "with", "woman", "women", "your", "youre",
+}
 
 
 def _rows_to_dict(cursor) -> List[Mapping[str, object]]:
@@ -1390,6 +1397,95 @@ def _build_report_daily_chart(
     }
 
 
+def _build_report_video_rows(
+    video_rows: Sequence[Mapping[str, object]],
+    visible_platforms: Sequence[str],
+) -> List[Dict[str, object]]:
+    """Format report rows without conflating unposted and not-yet-ready stats."""
+    rows: List[Dict[str, object]] = []
+    for source in video_rows:
+        item = dict(source)
+        known_values = []
+        for platform in visible_platforms:
+            raw_value = source.get(f"{platform}_views")
+            if not source.get(f"{platform}_posted"):
+                display_value: object = "—"
+            elif isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool):
+                display_value = int(raw_value)
+                known_values.append(int(raw_value))
+            else:
+                display_value = "New"
+            item[f"{platform}_report_views"] = display_value
+        item["report_total_views"] = sum(known_values) if known_values else "New"
+        rows.append(item)
+    return rows
+
+
+def _build_traffic_meaning(traffic_sources: Sequence[Mapping[str, object]]) -> Optional[str]:
+    """Summarize at most the top two supported YouTube discovery sources."""
+    sentences: List[str] = []
+    used_topics = set()
+    for index, source in enumerate(traffic_sources[:2]):
+        key = str(source.get("key") or "")
+        percent = float(source.get("percent") or 0)
+        ratio = max(1, round(100 / percent)) if percent > 0 else 0
+        if key == "shorts_feed_views":
+            topic = "feed"
+            sentence = (
+                "Most viewers find your Shorts in the Shorts feed, where strong openings matter."
+                if index == 0
+                else f"1 in {ratio} found you in the Shorts feed, where strong openings matter."
+            )
+        elif key == "search_views":
+            topic = "search"
+            sentence = (
+                "Most viewers find your Shorts through search, where clear, question-style titles help."
+                if index == 0
+                else f"1 in {ratio} found you through search, so clear, question-style titles help."
+            )
+        elif key in {"notification_views", "subscriber_views"}:
+            topic = "audience"
+            source_name = "notifications" if key == "notification_views" else "subscribers"
+            sentence = (
+                f"Most viewers came from {source_name}, showing your existing audience is watching."
+                if index == 0
+                else f"1 in {ratio} came from {source_name}, showing your existing audience is watching."
+            )
+        else:
+            continue
+        if topic not in used_topics:
+            sentences.append(sentence)
+            used_topics.add(topic)
+    return " ".join(sentences) or None
+
+
+def _topic_tokens(title: object) -> List[str]:
+    tokens = []
+    for raw in re.findall(r"[a-z0-9]+", str(title or "").lower().replace("'", "")):
+        token = raw[:-1] if len(raw) > 4 and raw.endswith("s") and not raw.endswith("ss") else raw
+        if len(token) >= 4 and token not in _TOPIC_STOPWORDS:
+            tokens.append(token)
+    return tokens
+
+
+def _build_niche_topic_idea(
+    winners: Sequence[Mapping[str, object]],
+    customer_videos: Sequence[Mapping[str, object]],
+) -> Optional[str]:
+    customer_topics = {
+        token
+        for video in customer_videos
+        for token in _topic_tokens(video.get("video_title"))
+    }
+    display_names = {"glp1": "GLP-1", "hrt": "HRT"}
+    for winner in winners:
+        for token in _topic_tokens(winner.get("title")):
+            if token in customer_topics:
+                topic = display_names.get(token, token.title())
+                return f"A fresh take on {topic}"
+    return None
+
+
 def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_date: date) -> Dict[str, object]:
     from app.video_shorts.services.niche_monthly_report import load_monthly_niche_report
 
@@ -1454,16 +1550,6 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
         key=lambda item: float(item.get("percent") or 0),
         reverse=True,
     )
-    dominant = max(traffic, key=lambda item: float(item.get("percent") or 0), default=None)
-    source_meanings = {
-        "shorts_feed_views": "Your Shorts are being discovered in the Shorts feed, where strong openings help earn more watch time.",
-        "search_views": "Search is your leading discovery source, so clear topics and searchable titles are helping people find you.",
-        "subscriber_views": "Your existing subscribers are driving the most views, showing that your Shorts are reaching a loyal audience.",
-        "notification_views": "Notifications are driving discovery, which means your returning audience is responding quickly.",
-        "channel_page_views": "People are finding these Shorts from your channel page, often after exploring more of your content.",
-        "external_views": "External links are your leading discovery source, so sharing Shorts beyond YouTube is working.",
-        "other_views": "Your views are spread across several YouTube discovery surfaces rather than one dominant source.",
-    }
     best = (report.get("range_top_videos") or [None])[0]
     if start_date.year == end_date.year and start_date.month == end_date.month:
         month_label = start_date.strftime("%B %Y")
@@ -1484,53 +1570,24 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
         for platform in connected_platforms
         if platform in {"youtube", "instagram"}
     ]
-    long_form = dict(report.get("long_form_effect") or {})
-    long_form_values = [
-        float(value)
-        for value in (
-            long_form.get("baseline_views_per_day"),
-            long_form.get("long_form_views_per_day"),
-        )
-        if value is not None
-    ]
-    long_form_max = max(long_form_values, default=0.0) or 1.0
-    long_form["baseline_bar_percent"] = round(
-        float(long_form.get("baseline_views_per_day") or 0) * 100 / long_form_max,
-        1,
-    )
-    long_form["range_bar_percent"] = round(
-        float(long_form.get("long_form_views_per_day") or 0) * 100 / long_form_max,
-        1,
-    )
-    long_form["baseline_value_label"] = (
-        f"{float(long_form['baseline_views_per_day']):,.0f}/day"
-        if long_form.get("baseline_views_per_day") is not None
-        else "Pending"
-    )
-    long_form["range_value_label"] = (
-        f"{float(long_form['long_form_views_per_day']):,.0f}/day"
-        if long_form.get("long_form_views_per_day") is not None
-        else "Pending"
-    )
-    if long_form.get("trend_status") == "too_early":
-        long_form["trend_line"] = "Too early to read a trend"
-    elif long_form.get("change_percent") is None:
-        long_form["trend_line"] = "Long-form trend data is pending"
-    else:
-        change = float(long_form["change_percent"])
-        prefix = "+" if change >= 0 else "−"
-        long_form["trend_line"] = (
-            f"{prefix}{abs(change):.0f}% vs before Minti. Many things affect long-form "
-            "views; this shows the trend, not a direct effect."
-        )
     video_rows = report.get("video_rows") or []
     daily_chart = _build_report_daily_chart(raw_daily, video_rows)
-    video_row_pages = [
-        video_rows[index:index + REPORT_TABLE_ROWS_PER_PAGE]
-        for index in range(0, len(video_rows), REPORT_TABLE_ROWS_PER_PAGE)
-    ] or [[]]
     niche_report = load_monthly_niche_report(conn, brand_id, start_date, end_date)
-    extra_table_pages = max(0, len(video_row_pages) - 1)
+    if niche_report:
+        niche_report["topic_idea"] = _build_niche_topic_idea(
+            niche_report.get("winners") or [], video_rows
+        )
+    table_platforms = ["youtube", "instagram"]
+    if connected.get("facebook") and not report.get("facebook_unavailable_message"):
+        table_platforms.append("facebook")
+    report_video_rows = _build_report_video_rows(video_rows, table_platforms)
+    top_video_rows = report_video_rows[:5]
+    youtube_latest = insights.get("latest_date")
+    try:
+        youtube_latest_date = date.fromisoformat(str(youtube_latest)[:10]) if youtube_latest else None
+    except ValueError:
+        youtube_latest_date = None
+    youtube_data_date = min(end_date, youtube_latest_date) if youtube_latest_date else end_date
     report.update(
         {
             "owner_user_id": owner_user_id,
@@ -1543,14 +1600,14 @@ def _report_context(conn, tenant: Mapping[str, object], start_date: date, end_da
             "view_segments": view_segments,
             **daily_chart,
             "best_short": best,
-            "traffic_meaning": source_meanings.get(str((dominant or {}).get("key") or "")),
+            "traffic_meaning": _build_traffic_meaning(traffic),
             "traffic_sources_sorted": traffic,
             "subscriber_parts": subscriber_parts,
             "subscriber_total_parts": subscriber_total_parts,
-            "long_form_report": long_form,
-            "video_row_pages": video_row_pages,
-            "extra_table_pages": extra_table_pages,
-            "report_page_count": (5 if niche_report else 4) + extra_table_pages,
+            "top_video_rows": top_video_rows,
+            "report_video_rows": report_video_rows,
+            "youtube_data_date": youtube_data_date,
+            "report_page_count": 4,
             "report_generated_at": datetime.now(ZoneInfo(DEFAULT_TIME_ZONE)),
             "niche_report": niche_report,
         }

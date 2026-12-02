@@ -6,7 +6,12 @@ import pytest
 from flask import Flask
 
 from app.video_shorts.services import stats_report
-from app.video_shorts.routes.stats import _build_report_daily_chart
+from app.video_shorts.routes.stats import (
+    _build_niche_topic_idea,
+    _build_report_daily_chart,
+    _build_report_video_rows,
+    _build_traffic_meaning,
+)
 
 
 @pytest.fixture()
@@ -121,3 +126,57 @@ def test_daily_report_chart_stacks_platforms_and_selects_recent_peak_driver():
     assert [tick["value"] for tick in chart["daily_chart_gridlines"]] == [0, 1_000, 2_000, 3_000]
     assert chart["daily_chart_bars"][0]["published"] is True
     assert chart["daily_chart_bars"][1]["is_peak"] is True
+
+
+def test_report_video_rows_distinguish_unposted_new_and_known_views():
+    rows = _build_report_video_rows(
+        [
+            {
+                "video_title": "Never Buy These Peptides Online",
+                "youtube_posted": False,
+                "youtube_views": "Pending",
+                "instagram_posted": True,
+                "instagram_views": 246,
+            },
+            {
+                "video_title": "Fresh everywhere",
+                "youtube_posted": True,
+                "youtube_views": None,
+                "instagram_posted": True,
+                "instagram_views": "Pending",
+            },
+        ],
+        ["youtube", "instagram"],
+    )
+
+    assert rows[0]["youtube_report_views"] == "—"
+    assert rows[0]["instagram_report_views"] == 246
+    assert rows[0]["report_total_views"] == 246
+    assert rows[1]["youtube_report_views"] == "New"
+    assert rows[1]["instagram_report_views"] == "New"
+    assert rows[1]["report_total_views"] == "New"
+
+
+def test_traffic_meaning_uses_only_top_two_supported_sources():
+    meaning = _build_traffic_meaning(
+        [
+            {"key": "shorts_feed_views", "percent": 62},
+            {"key": "search_views", "percent": 21},
+            {"key": "external_views", "percent": 17},
+        ]
+    )
+
+    assert meaning == (
+        "Most viewers find your Shorts in the Shorts feed, where strong openings matter. "
+        "1 in 5 found you through search, so clear, question-style titles help."
+    )
+
+
+def test_niche_topic_idea_requires_meaningful_keyword_overlap():
+    winners = [{"title": "Testosterone myths after menopause"}]
+    customer_videos = [{"video_title": "Is Testosterone for Women Safe?"}]
+
+    assert _build_niche_topic_idea(winners, customer_videos) == "A fresh take on Testosterone"
+    assert _build_niche_topic_idea(
+        [{"title": "How to improve sleep"}], customer_videos
+    ) is None

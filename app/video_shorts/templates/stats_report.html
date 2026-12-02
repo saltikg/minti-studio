@@ -103,12 +103,10 @@
     table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:9px; }
     th { padding:7px 8px; color:#6B7280; background:#F8FAFB; font-size:8px; text-align:right; text-transform:uppercase; letter-spacing:.05em; }
     th:first-child,td:first-child { text-align:left; }
-    td { height:29px; padding:5px 8px; border-top:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
+    td { height:38px; padding:7px 8px; border-top:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
     .short-cell { overflow:hidden; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
-    .table-note { margin:6px 2px 0; color:#6B7280; font-size:8px; }
-    .table-continuation-page { gap:22px; }
 
-    .insights-page { gap:48px; }
+    .insights-page { gap:38px; }
     .traffic-list { display:flex; flex-direction:column; gap:8px; }
     .traffic-row { display:grid; grid-template-columns:115px 1fr 48px; gap:10px; align-items:center; font-size:10px; }
     .traffic-track { height:10px; overflow:hidden; border-radius:10px; background:var(--track); }
@@ -116,28 +114,12 @@
     .traffic-fill.is-top { background:#45B89E; }
     .meaning { padding:13px 16px; border:1px solid var(--line); border-radius:10px; background:var(--teal-soft); color:#344054; font-size:11px; line-height:1.45; }
     .meaning strong { margin-right:4px; }
-    .long-form-card { padding:16px 18px; border:1px solid var(--line); border-radius:14px; background:#fff; }
-    .long-form-bars { display:grid; gap:9px; margin-top:12px; }
-    .long-form-row { display:grid; grid-template-columns:88px 1fr 88px; gap:10px; align-items:center; font-size:10px; }
-    .long-form-track { height:16px; overflow:hidden; border-radius:8px; background:var(--track); }
-    .long-form-fill { height:100%; min-width:2px; border-radius:8px; background:var(--teal); }
-    .long-form-row:first-child .long-form-fill { background:#C9C3B8; }
-    .trend-line { margin-top:12px; color:var(--grey); font-size:10px; line-height:1.45; }
     .insight-cards { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
     .insight-cards.single { grid-template-columns:1fr; }
     .insight-card { padding:18px 20px; border:1px solid var(--line); border-radius:14px; background:var(--soft); }
     .insight-big { margin:12px 0 7px; font:700 34px/1 "Space Grotesk",sans-serif; }
     .footnote { color:#6B7280; font-size:9px; }
 
-    .next-page { gap:48px; }
-    .schedule { overflow:hidden; border:1px solid var(--line); border-radius:14px; background:#fff; }
-    .schedule-row { min-height:42px; display:grid; grid-template-columns:84px 1fr 70px; gap:12px; padding:10px 14px; align-items:center; border-top:1px solid var(--line); font-size:10px; }
-    .schedule-row:first-child { border-top:0; }
-    .schedule-title { overflow:hidden; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
-    .empty-schedule { padding:15px 18px; color:var(--grey); font:600 13px "Space Grotesk",sans-serif; }
-    .next-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
-    .next-card { padding:20px; border:1px solid var(--line); border-radius:14px; background:var(--soft); }
-    .next-card p { margin:13px 0 0; color:var(--grey); font-size:11px; line-height:1.55; }
     .referral { padding:24px 26px; border-radius:16px; background:var(--ink); color:#fff; }
     .referral h3 { max-width:580px; margin:9px 0 11px; font-size:30px; line-height:1.1; }
     .referral p { max-width:610px; margin:0; color:#D5DAE3; font-size:11px; line-height:1.5; }
@@ -145,23 +127,10 @@
     .reply-button { display:inline-block; padding:9px 14px; border-radius:9px; background:var(--teal); color:var(--ink); font-size:10px; font-weight:700; text-decoration:none; }
     .facebook-unavailable { padding:9px 12px; border:1px solid var(--line); border-radius:9px; background:#fff; color:var(--teal-dark); font-size:10px; font-weight:700; }
     .site-link { color:#D5DAE3; font-size:10px; }
-    .niche-page { gap:22px; }
-    .niche-place { padding:18px; border:1px solid var(--line); border-radius:14px; background:#fff; }
-    .niche-place-head { display:flex; align-items:baseline; gap:9px; }
-    .niche-place-head h3 { font-size:16px; }
-    .niche-rank { color:var(--teal-dark); font:700 34px/1 "Space Grotesk",sans-serif; }
-    .niche-rank-total { color:var(--grey); font-size:11px; }
-    .niche-ladder { margin-top:12px; border-top:1px solid var(--line); }
-    .niche-ladder-head,.niche-ladder-row { min-height:29px; display:grid; grid-template-columns:38px 1fr 72px 72px 64px; gap:7px; align-items:center; border-bottom:1px solid var(--line); font-size:10px; }
-    .niche-ladder-head { min-height:25px; color:var(--grey); font-size:8px; font-weight:700; text-transform:uppercase; }
-    .niche-ladder-row > :nth-child(n+3),.niche-ladder-head > :nth-child(n+3) { text-align:right; font-variant-numeric:tabular-nums; }
-    .niche-ladder-row.is-you { background:var(--teal-soft); box-shadow:inset 3px 0 var(--teal-dark); color:var(--ink); }
-    .niche-ladder-row.is-you > :first-child,.niche-ladder-row.is-you > :nth-child(3) { font-weight:800; }
-    .niche-you-pill { margin-left:5px; padding:2px 5px; border-radius:8px; background:#C8EAE1; color:var(--teal-dark); font-size:7px; font-weight:800; }
-    .niche-ladder-divider { min-height:17px; display:grid; grid-template-columns:38px 1fr; gap:7px; align-items:center; color:#9AA4B2; }
-    .niche-gap-dots { display:flex; flex-wrap:wrap; gap:3px; }
-    .niche-gap-dot { width:4px; height:4px; border-radius:50%; background:#AAB2BC; }
-    .niche-place-foot { margin-top:8px; color:var(--grey); font-size:9px; }
+    .niche-page { gap:28px; }
+    .niche-place { padding:20px 22px; border:1px solid var(--line); border-radius:14px; background:#fff; }
+    .niche-place-line { font:700 23px/1.25 "Space Grotesk",sans-serif; }
+    .niche-page .referral { margin-top:auto; }
     .niche-winners { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
     .niche-winner { min-height:142px; padding:12px; border:1px solid var(--line); border-radius:12px; background:#fff; }
     .niche-winner-head { display:grid; grid-template-columns:40px 1fr; gap:9px; align-items:start; }
@@ -169,13 +138,14 @@
     .niche-ratio { color:var(--teal-dark); font:700 18px/1 "Space Grotesk",sans-serif; }
     .niche-title { margin-top:7px; font-size:11px; font-weight:700; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
     .niche-meta { margin-top:5px; color:var(--grey); font-size:9px; }
+    .topic-idea { margin-top:10px; color:var(--teal-dark); font-size:11px; font-weight:700; }
   </style>
 </head>
 <body>
 {% macro fmt(value) -%}{% if value is none %}Pending{% elif value is string %}{{ value }}{% else %}{{ "{:,}".format(value|int) }}{% endif %}{%- endmacro %}
 {% macro chrome(page) -%}<div class="page-header"><div class="brand-lockup"><img class="report-logo" src="{{ url_for('video_shorts_bp.static', filename='img/logo/MintiStudio Mint Logo.png') }}" alt="Minti Studio"></div><div>{{ brand_name }} · {{ month_label }}</div></div><div class="page-footer"><div>Prepared by your Minti Studio team · mintistudio.com</div><div>Page {{ page }} of {{ report_page_count }}</div></div>{%- endmacro %}
 {% macro mom(key) -%}{% set item = monthly_comparison[key] %}<div class="mom mom-{{ item.direction }}">{{ item.label }}</div>{%- endmacro %}
-{% macro short_table(rows) -%}<div class="short-table"><div class="section-head"><h3>Every Short this month</h3><span class="muted" style="font-size:9px">Sorted by views</span></div><div class="table-wrap"><table><thead><tr><th style="width:39%">Short</th><th style="width:14%">Published</th><th>YouTube</th><th>Instagram</th>{% if connections.facebook and not facebook_unavailable_message %}<th>Facebook</th>{% endif %}<th>Total</th></tr></thead><tbody>{% for row in rows %}<tr><td class="short-cell" title="{{ row.video_title }}">{{ row.video_title }}</td><td>{{ row.publish_at.strftime('%b %-d') if row.publish_at else '—' }}</td><td>{{ fmt(row.youtube_views) }}</td><td>{{ fmt(row.instagram_views) }}</td>{% if connections.facebook and not facebook_unavailable_message %}<td>{{ fmt(row.facebook_views) }}</td>{% endif %}<td><strong>{{ fmt(row.views) }}</strong></td></tr>{% endfor %}</tbody></table></div><div class="table-note">Shorts published late in the month are still growing.</div></div>{%- endmacro %}
+{% macro short_table(rows) -%}<div class="short-table"><div class="section-head"><h3>Top 5 Shorts this month</h3></div><div class="table-wrap"><table><thead><tr><th style="width:39%">Short</th><th style="width:14%">Published</th><th>YouTube</th><th>Instagram</th>{% if connections.facebook and not facebook_unavailable_message %}<th>Facebook</th>{% endif %}<th>Total</th></tr></thead><tbody>{% for row in rows %}<tr><td class="short-cell" title="{{ row.video_title }}">{{ row.video_title }}</td><td>{{ row.publish_at.strftime('%b %-d') if row.publish_at else '—' }}</td><td>{{ fmt(row.youtube_report_views) }}</td><td>{{ fmt(row.instagram_report_views) }}</td>{% if connections.facebook and not facebook_unavailable_message %}<td>{{ fmt(row.facebook_report_views) }}</td>{% endif %}<td><strong>{{ fmt(row.report_total_views) }}</strong></td></tr>{% endfor %}</tbody></table></div></div>{%- endmacro %}
 
 <section class="report-page">
   {{ chrome(1) }}
@@ -184,7 +154,7 @@
     <div class="kpi-grid">
       <div class="kpi"><div class="kpi-label">Shorts published</div><div class="kpi-value num">{{ shorts_published }}</div><div class="kpi-detail">{{ platform_posts_total }} posts across {% if platform_posts %}{{ platform_posts.keys()|map('capitalize')|join(', ')|replace('Youtube','YouTube') }}{% else %}your channels{% endif %}</div>{{ mom('shorts_published') }}</div>
       <div class="kpi"><div class="kpi-label">Total views</div><div class="kpi-value num">{{ fmt(current_totals.all.views) }}</div><div class="kpi-detail">{% for item in view_segments %}{{ item.label }} {{ fmt(item.value) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{{ mom('views') }}</div>
-      <div class="kpi"><div class="kpi-label">New subscribers</div>{% set known_subs = subscriber_parts|selectattr('value','ne',none)|map(attribute='value')|sum %}<div class="kpi-value num">{{ fmt(known_subs) }}</div><div class="kpi-detail">Total: {% for item in subscriber_total_parts %}{{ item.label }} {{ fmt(item.value) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{{ mom('subscribers') }}</div>
+      <div class="kpi"><div class="kpi-label">Channel growth</div>{% set known_subs = subscriber_parts|selectattr('value','ne',none)|map(attribute='value')|sum %}<div class="kpi-value num">{{ fmt(known_subs) }}</div><div class="kpi-detail">All sources this month<br>Total: {% for item in subscriber_total_parts %}{{ item.label }} {{ fmt(item.value) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{{ mom('subscribers') }}</div>
       <div class="kpi"><div class="kpi-label">Likes</div><div class="kpi-value num">{{ fmt(current_totals.all.likes) }}</div><div class="kpi-detail">{% for p in connected_platforms %}{{ platform_labels[p] }} {{ fmt(current_totals[p].likes) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{{ mom('likes') }}</div>
     </div>
     <div class="verdict"><h2>The verdict</h2><div class="verdict-table">{% for row in report_summary.verdict_rows %}<div class="verdict-row"><span class="pill pill-{{ row.kind }}">{{ row.tag }}</span><div class="verdict-metric">{{ 'Subscribers from Shorts' if row.metric == 'Subscriber conversion' else row.metric }}</div><div class="verdict-value{% if row.value|length > 7 %} long{% endif %}">{{ row.value }}</div><div class="verdict-context">{{ row.context }}</div></div>{% endfor %}</div></div>
@@ -196,59 +166,34 @@
   {{ chrome(2) }}
   <div class="page-body performance-page">
     <h2>Performance</h2>
-    <div class="daily-card"><div class="section-head"><div class="chart-heading">{% if daily_chart_peak %}<h3>Your biggest day: {{ daily_chart_peak.date.strftime('%b %-d') }} — {{ fmt(daily_chart_peak.total) }} views</h3>{% else %}<h3>Your daily views</h3>{% endif %}<div class="chart-subtitle">{% if daily_chart_peak_driver %}Driven by: {{ daily_chart_peak_driver }}{% endif %}</div></div><span class="muted num" style="font-size:10px">{{ fmt(daily_chart_total) }} total</span></div><div class="daily-chart">{% if daily_chart_bars %}<svg viewBox="0 0 640 210" role="img" aria-label="Daily YouTube and Instagram views over the report range">{% for tick in daily_chart_gridlines %}<line x1="44" y1="{{ tick.y }}" x2="632" y2="{{ tick.y }}" stroke="#E6E1D8"/><text class="axis-label" x="38" y="{{ tick.y + 3 }}" text-anchor="end">{{ fmt(tick.value) }}</text>{% endfor %}{% for bar in daily_chart_bars %}{% if bar.youtube_height %}<rect x="{{ bar.x }}" y="{{ bar.youtube_y }}" width="{{ bar.width }}" height="{{ bar.youtube_height }}" rx="1.5" fill="#1F2A2E"/>{% endif %}{% if bar.instagram_height %}<rect x="{{ bar.x }}" y="{{ bar.instagram_y }}" width="{{ bar.width }}" height="{{ bar.instagram_height }}" rx="1.5" fill="#08C8B8"/>{% endif %}{% if bar.is_peak %}<text class="peak-label" x="{{ bar.center_x }}" y="{{ bar.label_y }}" text-anchor="middle">{{ fmt(bar.total) }}</text>{% endif %}{% if bar.published %}<line x1="{{ bar.center_x }}" y1="178" x2="{{ bar.center_x }}" y2="183" stroke="#227966" stroke-width="2"/>{% endif %}{% if bar.show_x_label %}<text class="axis-label" x="{{ bar.center_x }}" y="197" text-anchor="middle">{{ bar.date.strftime('%b %-d') }}</text>{% endif %}{% endfor %}<circle cx="430" cy="204" r="3" fill="#1F2A2E"/><text class="axis-label" x="437" y="207">YouTube</text><circle cx="492" cy="204" r="3" fill="#08C8B8"/><text class="axis-label" x="499" y="207">Instagram</text><line x1="552" y1="201" x2="552" y2="207" stroke="#227966" stroke-width="2"/><text class="axis-label" x="558" y="207">Short published</text></svg>{% else %}<div class="muted" style="padding:90px 0;text-align:center">Views are pending for this range.</div>{% endif %}</div></div>
+    <div class="daily-card"><div class="section-head"><div class="chart-heading">{% if daily_chart_peak %}<h3>Your biggest day: {{ daily_chart_peak.date.strftime('%b %-d') }} — {{ fmt(daily_chart_peak.total) }} views</h3>{% else %}<h3>Your daily views</h3>{% endif %}<div class="chart-subtitle">{% if daily_chart_peak_driver %}Driven by: {{ daily_chart_peak_driver }}{% endif %}</div></div></div><div class="daily-chart">{% if daily_chart_bars %}<svg viewBox="0 0 640 210" role="img" aria-label="Daily YouTube and Instagram views over the report range">{% for tick in daily_chart_gridlines %}<line x1="44" y1="{{ tick.y }}" x2="632" y2="{{ tick.y }}" stroke="#E6E1D8"/><text class="axis-label" x="38" y="{{ tick.y + 3 }}" text-anchor="end">{{ fmt(tick.value) }}</text>{% endfor %}{% for bar in daily_chart_bars %}{% if bar.youtube_height %}<rect x="{{ bar.x }}" y="{{ bar.youtube_y }}" width="{{ bar.width }}" height="{{ bar.youtube_height }}" rx="1.5" fill="#1F2A2E"/>{% endif %}{% if bar.instagram_height %}<rect x="{{ bar.x }}" y="{{ bar.instagram_y }}" width="{{ bar.width }}" height="{{ bar.instagram_height }}" rx="1.5" fill="#08C8B8"/>{% endif %}{% if bar.is_peak %}<text class="peak-label" x="{{ bar.center_x }}" y="{{ bar.label_y }}" text-anchor="middle">{{ fmt(bar.total) }}</text>{% endif %}{% if bar.published %}<line x1="{{ bar.center_x }}" y1="178" x2="{{ bar.center_x }}" y2="183" stroke="#227966" stroke-width="2"/>{% endif %}{% if bar.show_x_label %}<text class="axis-label" x="{{ bar.center_x }}" y="197" text-anchor="middle">{{ bar.date.strftime('%b %-d') }}</text>{% endif %}{% endfor %}<circle cx="430" cy="204" r="3" fill="#1F2A2E"/><text class="axis-label" x="437" y="207">YouTube</text><circle cx="492" cy="204" r="3" fill="#08C8B8"/><text class="axis-label" x="499" y="207">Instagram</text><line x1="552" y1="201" x2="552" y2="207" stroke="#227966" stroke-width="2"/><text class="axis-label" x="558" y="207">Short published</text></svg>{% else %}<div class="muted" style="padding:90px 0;text-align:center">Views are pending for this range.</div>{% endif %}</div></div>
     <div class="source-block"><div class="section-head"><h3>Where your views came from</h3><span class="muted num" style="font-size:9px">{{ fmt(current_totals.all.views) }} total</span></div><div class="stacked-track">{% for item in view_segments %}<span class="seg-{{ item.key }}" style="width:{{ item.percent }}%"></span>{% endfor %}</div><div class="legend">{% for item in view_segments %}<span><i class="seg-{{ item.key }}"></i>{{ item.label }} · {{ fmt(item.value) }} · {{ item.percent }}%</span>{% endfor %}</div></div>
-    {{ short_table(video_row_pages[0]) }}
+    {{ short_table(top_video_rows) }}
   </div>
 </section>
 
-{% for rows in video_row_pages[1:] %}
 <section class="report-page">
-  {{ chrome(loop.index + 2) }}
-  <div class="page-body table-continuation-page">
-    <div><div class="eyebrow caps" style="font-size:10px">Performance continued</div><h2>Every Short this month</h2></div>
-    {{ short_table(rows) }}
-  </div>
-</section>
-{% endfor %}
-
-<section class="report-page">
-  {{ chrome(3 + extra_table_pages) }}
+  {{ chrome(3) }}
   <div class="page-body insights-page">
     <div><div class="eyebrow caps" style="font-size:10px">YouTube only</div><h2>YouTube insights</h2></div>
     {% if youtube_insights.status == 'Ready' %}
       <div class="traffic-section"><div class="section-head"><h3>How viewers found your Shorts</h3></div><div class="traffic-list">{% for source in traffic_sources_sorted %}<div class="traffic-row"><span>{{ source.label }}</span><div class="traffic-track"><div class="traffic-fill{% if loop.first %} is-top{% endif %}" style="width:{{ source.percent }}%"></div></div><strong class="num">{{ source.percent }}%</strong></div>{% endfor %}</div></div>
       {% if traffic_meaning %}<div class="meaning"><strong>What this means:</strong>{{ traffic_meaning }}</div>{% endif %}
-      <div class="long-form-card"><div class="section-head"><h3>Effect on your long videos</h3><span class="muted" style="font-size:9px">Views per day</span></div><div class="long-form-bars"><div class="long-form-row"><strong>{{ long_form_report.baseline_start.strftime('%B') if long_form_report.baseline_start else 'Before Minti' }}</strong><div class="long-form-track"><div class="long-form-fill" style="width:{{ long_form_report.baseline_bar_percent }}%"></div></div><strong class="num">{{ long_form_report.baseline_value_label }}</strong></div><div class="long-form-row"><strong>{{ month_label }}</strong><div class="long-form-track"><div class="long-form-fill" style="width:{{ long_form_report.range_bar_percent }}%"></div></div><strong class="num">{{ long_form_report.range_value_label }}</strong></div></div><div class="trend-line">{{ long_form_report.trend_line }}</div></div>
       {% set show_subscribers_from_shorts = youtube_insights.subscribers_gained is number and youtube_insights.subscribers_gained > 0 %}
-      <div class="insight-cards{% if not show_subscribers_from_shorts %} single{% endif %}"><div class="insight-card"><div class="kpi-label">Average watched</div><div class="insight-big num">{{ '%.1f'|format(youtube_insights.average_view_percentage) if youtube_insights.average_view_percentage is not none else 'Pending' }}{% if youtube_insights.average_view_percentage is not none %}%{% endif %}</div><div class="muted">{{ '%.1f'|format(youtube_insights.average_view_duration_seconds) if youtube_insights.average_view_duration_seconds is not none else 'Pending' }}{% if youtube_insights.average_view_duration_seconds is not none %} seconds{% endif %}</div></div>{% if show_subscribers_from_shorts %}<div class="insight-card"><div class="kpi-label">Subscribed directly from a Short (YouTube)</div><div class="insight-big num">+{{ youtube_insights.subscribers_gained }}</div>{% if youtube_insights.top_subscriber_short %}<div class="muted" style="font-size:10px">Top Short: {{ youtube_insights.top_subscriber_short.title }} · +{{ youtube_insights.top_subscriber_short.subscribers }}</div>{% endif %}<div class="muted" style="font-size:9px;margin-top:6px">Many viewers subscribe later from your channel page.</div></div>{% endif %}</div>
-      <div class="footnote">YouTube only — Instagram doesn’t share these details. Data through {{ youtube_insights.latest_date.strftime('%b %-d, %Y') if youtube_insights.latest_date else 'Pending' }}.{% if youtube_insights.coverage_note %} {{ youtube_insights.coverage_note }}{% endif %}</div>
+      <div class="insight-cards{% if not show_subscribers_from_shorts %} single{% endif %}"><div class="insight-card"><div class="kpi-label">Average watched</div><div class="insight-big num">{{ '%.1f'|format(youtube_insights.average_view_percentage) if youtube_insights.average_view_percentage is not none else 'New' }}{% if youtube_insights.average_view_percentage is not none %}%{% endif %}</div>{% if youtube_insights.average_view_percentage is number and youtube_insights.average_view_percentage >= 60 %}<div class="muted" style="font-size:10px;line-height:1.45">Viewers watch most of each Short — a sign clips start and end at the right moments.</div>{% endif %}<div class="muted" style="font-size:9px;margin-top:6px">{{ '%.1f'|format(youtube_insights.average_view_duration_seconds) if youtube_insights.average_view_duration_seconds is not none else 'New' }}{% if youtube_insights.average_view_duration_seconds is not none %} seconds average{% endif %}</div></div>{% if show_subscribers_from_shorts %}<div class="insight-card"><div class="kpi-label">Subscribed directly from a Short (YouTube)</div><div class="insight-big num">+{{ youtube_insights.subscribers_gained }}</div>{% if youtube_insights.top_subscriber_short %}<div class="muted" style="font-size:10px">Most from: {{ youtube_insights.top_subscriber_short.title }} (+{{ youtube_insights.top_subscriber_short.subscribers }})</div>{% endif %}</div>{% endif %}</div>
+      <div class="footnote">YouTube only — Instagram doesn’t share these details. Data through {{ youtube_data_date.strftime('%b %-d, %Y') }}.{% if youtube_insights.coverage_note %} {{ youtube_insights.coverage_note }}{% endif %}</div>
     {% else %}<div class="meaning">YouTube insights are {{ youtube_insights.status|lower }} for this range.</div>{% endif %}
   </div>
 </section>
 
-{% if niche_report %}
 <section class="report-page">
-  {{ chrome(4 + extra_table_pages) }}
+  {{ chrome(4) }}
   <div class="page-body niche-page">
-    <div><div class="eyebrow caps" style="font-size:10px">Your niche</div><h2>{{ niche_report.niche_name }}</h2></div>
-    <div class="niche-place">
-      <div class="section-head"><div class="niche-place-head"><h3>Your place</h3>{% if niche_report.place %}<div class="niche-rank num">#{{ niche_report.place.rank }}</div><div class="niche-rank-total">of {{ niche_report.place.total }}</div>{% endif %}</div>{% if niche_report.place %}<div class="muted" style="font-size:9px;text-align:right">{% if niche_report.place.change_label %}{{ niche_report.place.change_label }} vs previous report · {% endif %}{{ niche_report.place.as_of_label }}</div>{% endif %}</div>
-      {% if niche_report.place %}<div class="niche-ladder"><div class="niche-ladder-head"><span>Rank</span><span>Creator</span><span>Subscribers</span><span>Views (90d)</span><span>Views / sub.</span></div>{% for row in niche_report.place.rows %}{% if row.is_divider %}<div class="niche-ladder-divider"><span>⋮</span><div class="niche-gap-dots">{% for _ in range(row.dot_count) %}<span class="niche-gap-dot"></span>{% endfor %}</div></div>{% else %}<div class="niche-ladder-row{% if row.is_you %} is-you{% endif %}"><span>#{{ row.rank }}</span><span>{{ row.name }}{% if row.is_you %}<span class="niche-you-pill">You</span>{% endif %}</span><span>{{ row.subscribers }}</span><span>{{ row.views }}</span><span>{{ row.views_per_subscriber }}</span></div>{% endif %}{% endfor %}</div><div class="niche-place-foot">Views (90d) = views on videos posted in the last 90 days</div>{% else %}<div class="muted" style="margin-top:8px;font-size:11px">Your channel is not in this niche snapshot yet.</div>{% endif %}
+    <div><div class="eyebrow caps" style="font-size:10px">Your niche</div><h2>{{ niche_report.niche_name if niche_report else 'Your niche' }}</h2></div>
+    <div class="niche-place">{% if niche_report and niche_report.place %}<div class="niche-place-line num">#{{ niche_report.place.rank }} of {{ niche_report.place.total }} creators in {{ niche_report.niche_name }}</div>{% else %}<div class="muted" style="font-size:11px">Your niche snapshot is being prepared.</div>{% endif %}</div>
+    <div><div class="section-head"><h3>Winners · {{ niche_report.period_label if niche_report else start_date.strftime('%b %-d') ~ ' – ' ~ end_date.strftime('%b %-d, %Y') }}</h3></div>
+      {% if niche_report and niche_report.winners %}<div class="niche-winners">{% for row in niche_report.winners %}<div class="niche-winner"><div class="niche-winner-head"><img class="niche-thumb" src="{{ row.thumbnail_url }}" alt=""><div><div class="niche-ratio num">{{ row.ratio_display }}</div><div class="muted num" style="font-size:9px;margin-top:5px">{{ row.views_display }} views</div></div></div><div class="niche-title">{{ row.title }}</div><div class="niche-meta">{{ row.channel_name }}</div></div>{% endfor %}</div>{% else %}<div class="meaning">Monthly niche winners are still being measured.</div>{% endif %}{% if niche_report and niche_report.topic_idea %}<div class="topic-idea">Topic idea for you: {{ niche_report.topic_idea }}</div>{% endif %}
     </div>
-    <div><div class="section-head"><h3>Winners · {{ niche_report.period_label }}</h3></div>
-      {% if niche_report.winners %}<div class="niche-winners">{% for row in niche_report.winners %}<div class="niche-winner"><div class="niche-winner-head"><img class="niche-thumb" src="{{ row.thumbnail_url }}" alt=""><div><div class="niche-ratio num">{{ row.ratio_display }}</div><div class="muted num" style="font-size:9px;margin-top:5px">{{ row.views_display }} views</div></div></div><div class="niche-title">{{ row.title }}</div><div class="niche-meta">{{ row.channel_name }}</div></div>{% endfor %}</div>{% else %}<div class="meaning">Monthly niche winners are still being measured.</div>{% endif %}
-    </div>
-  </div>
-</section>
-{% endif %}
-
-<section class="report-page">
-  {{ chrome((5 if niche_report else 4) + extra_table_pages) }}
-  <div class="page-body next-page">
-    <div><div class="eyebrow caps" style="font-size:10px">Next month</div><h2>Coming up next</h2></div>
-    <div class="schedule">{% if scheduled_shorts %}{% for item in scheduled_shorts[:7] %}<div class="schedule-row"><strong>{{ item.date.strftime('%b %-d') }}</strong><div class="schedule-title" title="{{ item.title }}">{{ item.title }}</div><div class="muted">{{ item.time }}</div></div>{% endfor %}{% if scheduled_shorts|length > 7 %}<div class="schedule-row"><div></div><div class="schedule-title">+{{ scheduled_shorts|length - 7 }} more scheduled Shorts</div><div></div></div>{% endif %}{% else %}<div class="empty-schedule">We’re preparing your next Shorts.</div>{% endif %}</div>
-    <div class="next-grid"><div class="next-card"><div class="eyebrow caps" style="font-size:10px">Tip of the month</div><h3>A small move that can help</h3><p>{{ tip }}</p></div><div class="next-card"><div class="eyebrow caps" style="font-size:10px">From your Minti team</div><h3>Human-reviewed, every time</h3><p>Every Short is checked by a person before it goes live. Want more on a topic? Just reply to this email.</p></div></div>
     <div class="referral"><div class="eyebrow caps" style="font-size:10px;color:#5EEAD4;margin:0">Refer a creator</div><h3>Know a creator who should be on Shorts? You both get a free month.</h3><p>Reply to this email with their name or channel. When they join Minti, your next month is on us — and theirs too.</p><div class="referral-actions"><a class="reply-button" href="mailto:info@mintistudio.com?subject=Creator%20referral">Reply with a name</a><span class="site-link">or visit mintistudio.com</span></div></div>
   </div>
 </section>
