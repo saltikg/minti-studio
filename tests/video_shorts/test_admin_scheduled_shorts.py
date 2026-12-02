@@ -29,8 +29,8 @@ def _database():
         "CREATE TABLE instagram_oauth_tokens (user_id VARCHAR, instagram_business_account_id VARCHAR, instagram_username VARCHAR)",
         "CREATE TABLE facebook_page_tokens (user_id VARCHAR, page_id VARCHAR, page_name VARCHAR)",
         "CREATE TABLE shorts_youtube_schedules (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, expected_youtube_channel_id VARCHAR, payload_json VARCHAR, status VARCHAR, publish_at TIMESTAMP, youtube_video_id VARCHAR, updated_at TIMESTAMP)",
-        "CREATE TABLE shorts_instagram_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, instagram_business_account_id VARCHAR, instagram_username VARCHAR, status VARCHAR, publish_at TIMESTAMP, published_at TIMESTAMP, instagram_media_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
-        "CREATE TABLE shorts_facebook_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, page_id VARCHAR, page_name VARCHAR, status VARCHAR, publish_at TIMESTAMP, published_at TIMESTAMP, facebook_video_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
+        "CREATE TABLE shorts_instagram_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, instagram_business_account_id VARCHAR, instagram_username VARCHAR, status VARCHAR, publish_at VARCHAR, published_at VARCHAR, instagram_media_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
+        "CREATE TABLE shorts_facebook_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, page_id VARCHAR, page_name VARCHAR, status VARCHAR, publish_at VARCHAR, published_at VARCHAR, facebook_video_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
     )
     for statement in statements:
         conn.execute(statement)

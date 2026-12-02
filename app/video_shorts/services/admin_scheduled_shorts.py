@@ -464,7 +464,11 @@ def load_scheduled_shorts(
     end_utc = _utc(range_end)
     if bool(start_utc) != bool(end_utc) or (start_utc and end_utc and start_utc >= end_utc):
         raise ValueError("A valid start and end are required together.")
-    range_clause = " AND publish_at >= ? AND publish_at < ?" if start_utc else ""
+    range_clause = (
+        " AND CAST(publish_at AS TIMESTAMP) >= ? AND CAST(publish_at AS TIMESTAMP) < ?"
+        if start_utc
+        else ""
+    )
     # Schedule columns are stored as naive UTC timestamps in both supported databases.
     range_params = (
         [start_utc.replace(tzinfo=None), end_utc.replace(tzinfo=None)]
