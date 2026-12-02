@@ -118,7 +118,7 @@ def test_health_idea_requires_editorial_beats_not_clinical_instructions():
                 "topic_check": {
                     "same_topic": True,
                     "fits_niche": True,
-                    "health_safe_structure": True,
+                    "sensitive_safe_structure": True,
                     "reason": "Same HRT misconception",
                 },
                 "your_version": {
@@ -141,14 +141,14 @@ def test_health_idea_requires_editorial_beats_not_clinical_instructions():
     result = niche_short_ideas._generate_idea(
         {"title": "The biggest HRT misconception", "duration_s": 42, "outlier_ratio": 8.1},
         {"transcript": "A physician explains a common misconception using different source wording."},
-        {"slug": "menopause_hormones", "language": "en", "description": "Physician-led menopause education", "core_topics": ["HRT"]},
+        {"slug": "test-niche", "language": "en", "description": "A sensitive education niche", "core_topics": ["topic"], "sensitive_domain": "health"},
         {"channel_name": "Shelley", "channel_description": "Physician explaining hormones", "recent_short_titles": []},
         client,
     )
 
     request = json.loads(calls[0]["messages"][1]["content"])
-    assert request["niche"]["health_medical"] is True
-    assert "never a clinical instruction" in calls[0]["messages"][0]["content"]
+    assert request["niche"]["sensitive_domain"] == "health"
+    assert "Never give clinical instructions" in calls[0]["messages"][0]["content"]
     assert result["beats"][2] == "Say when to talk to a doctor"
 
 

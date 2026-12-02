@@ -113,7 +113,7 @@ def test_merge_groups_specific_angles_into_middle_level_theme():
         "b": "Duanın kapıları açması",
     }
 
-    topics, _, _ = niche_rising_topics._merge_labels(labels, "en", _Client(payload))
+    topics, _, _ = niche_rising_topics._merge_labels(labels, "en", _Client(payload), ["Din"])
 
     assert topics == [{"label": "Duanın kabul olması", "video_ids": ["a", "b"]}]
 
@@ -127,7 +127,9 @@ def test_merge_rejects_broad_category_theme_and_falls_back_to_angles():
         "b": "HRT after sixty fracture prevention",
     }
 
-    topics, _, _ = niche_rising_topics._merge_labels(labels, "en", _Client(payload))
+    topics, _, _ = niche_rising_topics._merge_labels(
+        labels, "en", _Client(payload), ["Hormone Replacement Therapy"],
+    )
 
     assert topics == [
         {"label": "HRT after breast cancer safety", "video_ids": ["a"]},
@@ -150,7 +152,7 @@ def test_merge_keeps_valid_initial_cluster_when_critic_over_splits_it():
 
 
 def test_archive_match_requires_verbatim_transcript_evidence():
-    topics = [{"topic_key": "age-60", "label": "HRT after age 60"}]
+    topics = [{"topic_key": "age-60", "label": "Therapy after age 60"}]
     archive = [{
         "id": 7, "title": "Long HRT discussion",
         "segments": [{
@@ -197,19 +199,19 @@ def test_archive_match_rejects_broad_transcript_excerpt_without_specific_topic_t
 
 
 def test_clean_label_rejects_broad_and_requires_three_to_seven_words():
-    assert niche_rising_topics._clean_label("Aile ve İlişkiler") == ""
+    assert niche_rising_topics._clean_label("Aile ve İlişkiler", ["Aile ve İlişkiler"]) == ""
     assert niche_rising_topics._clean_label("HRT after age 60") == "HRT after age 60"
     assert niche_rising_topics._clean_label("HRT issues") == ""
 
 
 def test_clean_theme_requires_middle_level_label():
-    assert niche_rising_topics._clean_theme("Dua") == ""
-    assert niche_rising_topics._clean_theme("Menopause symptoms and effects") == ""
-    assert niche_rising_topics._clean_theme("Dinî uyarılar ve ahlak") == ""
-    assert niche_rising_topics._clean_theme("Dinî uyarılar ve öğütler") == ""
-    assert niche_rising_topics._clean_theme("Midlife Women's Health") == ""
-    assert niche_rising_topics._clean_theme("Aile ve toplum ilişkileri") == ""
-    assert niche_rising_topics._clean_theme("Duanın kabul olması") == "Duanın kabul olması"
+    banned = [
+        "Dua", "Menopause symptoms and effects", "Dinî uyarılar ve ahlak",
+        "Dinî uyarılar ve öğütler", "Midlife Women's Health", "Aile ve toplum ilişkileri",
+    ]
+    for label in banned:
+        assert niche_rising_topics._clean_theme(label, banned) == ""
+    assert niche_rising_topics._clean_theme("Duanın kabul olması", banned) == "Duanın kabul olması"
 
 
 def test_theme_evidence_does_not_count_connecting_words_as_overlap():

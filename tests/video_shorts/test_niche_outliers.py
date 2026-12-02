@@ -129,6 +129,10 @@ def test_daily_refresh_preserves_weekly_theme_metadata():
 
 def test_pattern_generation_uses_customer_top_six_and_builds_sentence(monkeypatch):
     monkeypatch.setattr(niche_outliers, "OPENAI_MODEL", "gpt-4.1-mini")
+    monkeypatch.setattr(
+        niche_outliers, "ensure_niche_policy",
+        lambda *_args, **_kwargs: {"banned_theme_labels": ["Women's health"]},
+    )
     calls = []
 
     class Completions:
@@ -210,6 +214,10 @@ def test_customer_visible_rows_fail_closed_when_topic_verdict_is_missing():
 
 def test_pattern_without_repeated_theme_or_two_stories_only_shows_duration(monkeypatch):
     monkeypatch.setattr(niche_outliers, "OPENAI_MODEL", "gpt-4.1-mini")
+    monkeypatch.setattr(
+        niche_outliers, "ensure_niche_policy",
+        lambda *_args, **_kwargs: {"banned_theme_labels": ["Women's health"]},
+    )
 
     class Completions:
         def create(self, **_kwargs):
@@ -245,6 +253,43 @@ def test_pattern_without_repeated_theme_or_two_stories_only_shows_duration(monke
     pattern = niche_outliers.generate_niche_outlier_pattern(result, client=client)
 
     assert pattern["pattern_sentence"] == "Most ran 25–35s."
+
+
+def test_pattern_retries_broad_niche_theme_then_omits_it(monkeypatch):
+    monkeypatch.setattr(niche_outliers, "OPENAI_MODEL", "gpt-4.1-mini")
+    monkeypatch.setattr(
+        niche_outliers, "ensure_niche_policy",
+        lambda *_args, **_kwargs: {"banned_theme_labels": ["Creator education"]},
+    )
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            message = type("Message", (), {"content": json.dumps({"items": [
+                {"video_id": "a", "theme": "Creator education"},
+                {"video_id": "b", "theme": "Creator education"},
+            ]})})()
+            choice = type("Choice", (), {"message": message})()
+            usage = type("Usage", (), {"prompt_tokens": 10, "completion_tokens": 5})()
+            return type("Response", (), {"choices": [choice], "usage": usage})()
+
+    client = type("Client", (), {"chat": type("Chat", (), {"completions": Completions()})()})()
+    result = {
+        "niche_id": 1, "as_of": "2026-11-25", "language": "en",
+        "rows": [
+            {"youtube_channel_id": f"channel-{video_id}", "video_id": video_id,
+             "title": f"Title {video_id}", "duration_s": duration, "views": 10_000,
+             "engagement": .02, "baseline_engagement": .02, "in_category": True,
+             "format_label": "tip"}
+            for video_id, duration in (("a", 30), ("b", 50))
+        ],
+    }
+
+    pattern = niche_outliers.generate_niche_outlier_pattern(result, client=client)
+
+    assert len(calls) == 2
+    assert pattern["pattern_sentence"] == "Most ran 35–45s."
 
 
 def test_topic_classification_uses_one_call_per_short(monkeypatch, tmp_path):

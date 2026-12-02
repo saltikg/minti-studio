@@ -29,7 +29,6 @@ NUMBER_WORDS = {
     "eleven", "twelve", "hundred", "thousand", "iki", "üç", "dört", "beş", "altı",
     "yedi", "sekiz", "dokuz", "on", "yüz", "bin",
 }
-DISALLOWED_CUSTOMER_DETAIL_TERMS = {"111", "tahajjud", "teheccüd", "seher"}
 
 
 class NicheShortIdeasError(RuntimeError):
@@ -109,26 +108,29 @@ def _unsupported_number_tokens(values: list[Any], transcript: str) -> list[str]:
     return sorted(candidate_digits | (candidate_words - source_words))
 
 
-def _disallowed_customer_details(values: list[Any]) -> list[str]:
-    text = " ".join(str(value or "") for value in values).casefold()
-    return sorted(term for term in DISALLOWED_CUSTOMER_DETAIL_TERMS if term in text)
-
-
-def _is_health_medical_niche(niche: dict[str, Any]) -> bool:
-    text = " ".join([
-        str(niche.get("slug") or ""),
-        str(niche.get("name") or ""),
-        str(niche.get("description") or ""),
-        str(niche.get("target_focus") or ""),
-        *[str(item) for item in (niche.get("core_topics") or [])],
-        *[str(item) for item in (niche.get("adjacent_topics") or [])],
-    ]).casefold()
-    markers = (
-        "health", "medical", "medicine", "clinical", "doctor", "physician", "hormone",
-        "menopause", "perimenopause", "hrt", "treatment", "therapy", "diagnos",
-    )
-    return str(niche.get("slug") or "") == "menopause_hormones" or any(
-        marker in text for marker in markers
+def _sensitive_domain_rule(domain: str) -> str:
+    rules = {
+        "health": (
+            "Never give clinical instructions, dosages, application steps, treatment recommendations, "
+            "or personalized medical advice."
+        ),
+        "finance": (
+            "Never give transaction steps, allocations, price targets, tax instructions, individualized "
+            "investment recommendations, or promises of returns."
+        ),
+        "legal": (
+            "Never give filing steps, procedural instructions, jurisdiction-specific conclusions, document "
+            "wording, or personalized legal advice."
+        ),
+    }
+    detail = rules.get(domain)
+    if not detail:
+        return ""
+    return (
+        f" This niche has sensitive_domain={domain}. Every your_version beat must be an editorial "
+        f"talking point or content-structure cue. {detail} Keep it to what the creator should discuss, "
+        "a misconception to explain, context to add, and when to consult a qualified professional. "
+        "Set topic_check.sensitive_safe_structure true only if all three beats comply."
     )
 
 
@@ -419,26 +421,19 @@ def _generate_idea(
     brand: dict[str, Any], client: Any,
 ) -> dict[str, Any]:
     language = str(niche.get("language") or "en")
-    health_medical = _is_health_medical_niche(niche)
-    health_rule = (
-        " This is a health/medical niche. Every your_version beat must be an editorial talking "
-        "point or content-structure cue, never a clinical instruction, dosage, application step, "
-        "treatment recommendation, or personalized medical advice. Use safe structures such as: "
-        "share the most common mistake you see; explain the concept in your own words; say when to "
-        "talk to a doctor. Set topic_check.health_safe_structure true only if all three beats comply."
-        if health_medical else ""
-    )
+    sensitive_domain = str(niche.get("sensitive_domain") or "none").strip().casefold()
+    sensitive_rule = _sensitive_domain_rule(sensitive_domain)
     system = (
         "Analyze one successful YouTube Short and create a brand-specific version. KEEP THE SAME specific "
         "topic, core message, claim or teaching, and the same content structure as the source. Change only "
         "the wording and presentation voice. Do not replace the premise with an analogous story, generic "
-        "habit, or adjacent topic. For example, a specific dua/zikir and its benefit must remain a dua/zikir "
-        "with that benefit and hook→practice→call structure. The version must fit the supplied niche definition. "
+        "habit, or adjacent topic. Preserve the source's specific subject, promised benefit or conclusion, and "
+        "hook→development→close structure. The version must fit the supplied niche definition. "
         "Every factual detail in your_version must be grounded in the SOURCE TRANSCRIPT, not merely the title. "
         "Never invent or infer numbers, counts, frequency, dosage, timing, hadith/verse references, medical "
         "claims, benefits, risks, or practices. Include such a detail only when the transcript states it; if "
         "unsure, stay general. In the customer version, always generalize exact numeric instructions rather "
-        "than repeating their numbers. Explicitly omit the current 111-times and tahajjud/seher timing example. "
+        "than repeating their numbers. "
         "When brand.channel_type is clip_compilation, EVERY beat must describe what the "
         "speaker should be saying in a concrete source segment to locate, not a script, new teaching, or invented "
         "claim. Each Turkish beat must begin exactly 'Bir kesit bul:'; otherwise it must begin exactly "
@@ -453,14 +448,14 @@ def _generate_idea(
         "three beats, and ideal_length as a lower–upper seconds range. The title is <=8 words and every beat "
         "is <=12 words. title/first_line/beats use the niche "
         "language. Never copy seven consecutive transcript words."
-        + health_rule
+        + sensitive_rule
     )
     request_data = {
         "niche": {
             "language": language,
             "description": str(niche.get("description") or ""),
             "core_topics": niche.get("core_topics") or [],
-            "health_medical": health_medical,
+            "sensitive_domain": sensitive_domain,
         },
         "brand": brand,
         "source": {
@@ -507,14 +502,14 @@ def _generate_idea(
         same_topic = topic_check.get("same_topic") is True
         fits_niche = topic_check.get("fits_niche") is True
         no_invented_facts = topic_check.get("no_invented_facts") is not False
-        health_safe_structure = (
-            not health_medical or topic_check.get("health_safe_structure") is True
+        sensitive_safe_structure = (
+            sensitive_domain == "none" or topic_check.get("sensitive_safe_structure") is True
         )
         unsupported_details = topic_check.get("unsupported_details") or []
         last_reason = " ".join(str(topic_check.get("reason") or "").split())
         if (
             not same_topic or not fits_niche or not no_invented_facts
-            or not health_safe_structure or unsupported_details
+            or not sensitive_safe_structure or unsupported_details
         ):
             if attempt == 0:
                 continue
@@ -532,12 +527,9 @@ def _generate_idea(
             [generated["idea_title"], generated["first_line"], *generated["beats"]],
             transcript["transcript"],
         )
-        disallowed_details = _disallowed_customer_details(
-            [generated["idea_title"], generated["first_line"], *generated["beats"]]
-        )
-        if unsupported_numbers or disallowed_details:
+        if unsupported_numbers:
             last_reason = "Remove or generalize these details: " + ", ".join(
-                unsupported_numbers + disallowed_details
+                unsupported_numbers
             )
             if attempt == 0:
                 continue

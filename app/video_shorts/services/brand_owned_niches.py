@@ -21,6 +21,7 @@ from app.video_shorts.services.youtube_quota import (
     research_youtube_api_key,
     require_youtube_quota_available,
 )
+from app.video_shorts.services.niche_policy import ensure_niche_policy
 
 
 FEATURE = "brand_owned_niche_research_project"
@@ -109,6 +110,7 @@ def create_brand_niche(*, brand_id: str, name: str) -> dict[str, Any]:
         raise
     finally:
         conn.close()
+    ensure_niche_policy(niche_id, force=True)
     ensure_brand_niche_own_channel(niche_id)
     created["build"] = enqueue_niche_build(niche_id)
     return created

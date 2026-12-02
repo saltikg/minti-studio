@@ -23,6 +23,7 @@ from app.video_shorts.services.niches import (
     niche_views_floor,
 )
 from app.video_shorts.services.niche_definitions import definition_prompt, load_niche_definition
+from app.video_shorts.services.niche_policy import ensure_niche_policy, theme_is_broad
 from app.video_shorts.services.youtube_quota import (
     record_youtube_data_api_call,
     research_youtube_api_key,
@@ -35,19 +36,10 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 QUOTA_FEATURE = "niche_outlier_research_project"
 DEFAULT_MAX_UNITS = 500
-DEFAULT_NICHE_SLUG = "menopause_hormones"
-SCHEDULER_STATE_NAME = "niche_outliers:menopause_hormones"
+SCHEDULER_STATE_NAME = "niche_outliers:weekly"
 DAILY_STATE_NAME = "niche_outliers:daily_early_signal"
 EXCLUDED_TITLE_TERMS = ("#duet", "duet with", "#stitch", "stitch with", "repost")
 MIN_SHORT_DURATION_SECONDS = 15
-ON_TOPIC_DEFINITION = (
-    "A Short is on-topic when it is mainly about perimenopause, menopause, HRT, female "
-    "sex hormones (estrogen, progesterone, or testosterone in women), or midlife women's "
-    "health that menopause/hormone clinicians commonly cover: bone density, heart health, "
-    "sleep, brain or mood, skin, sexual health, or weight/metabolism in women 40+. Pregnancy, "
-    "fertility, general fitness, diet or fasting programs, non-women-specific health, and "
-    "unrelated specialties are off-topic."
-)
 TOPIC_STATUSES = {"on_topic", "adjacent", "off_topic"}
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CACHE_ROOT = REPO_ROOT / "data" / "research" / "cache"
@@ -216,7 +208,7 @@ def _current_pool(niche_slug: str) -> tuple[dict[str, Any], list[dict[str, Any]]
 
 
 def refresh_niche_outlier_cache(
-    niche: str = DEFAULT_NICHE_SLUG,
+    niche: str,
     as_of: date | datetime | str | None = None,
     *,
     cache_root: Path | None = None,
@@ -356,7 +348,7 @@ def _load_manifest(niche: str, as_of: date, cache_root: Path | None = None) -> d
 
 
 def compute_niche_outlier_shorts(
-    niche: str = DEFAULT_NICHE_SLUG,
+    niche: str,
     as_of: date | datetime | str | None = None,
     *,
     cache_root: Path | None = None,
@@ -555,7 +547,7 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
 
 
 def refresh_compute_and_persist(
-    niche: str = DEFAULT_NICHE_SLUG,
+    niche: str,
     as_of: date | datetime | str | None = None,
     *,
     cache_root: Path | None = None,
@@ -790,45 +782,43 @@ def generate_niche_outlier_pattern(
             language = str((definition or {}).get("language") or "en")
         finally:
             conn.close()
-    response = selected_client.chat.completions.create(
-        model=OPENAI_MODEL,
-        temperature=0,
-        max_tokens=max(120, len(source_rows) * 35),
-        response_format={"type": "json_object"},
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "Label every supplied Short with one broad theme of 1–3 words in the requested "
-                    "niche language. Reuse exactly the same theme text for related titles. Themes must "
-                    "be broader than a title but concrete, e.g. dua, ölüm ve ahiret, HRT safety. "
+    policy = ensure_niche_policy(result["niche_id"], client=selected_client)
+    banned_labels = policy["banned_theme_labels"]
+    input_tokens = output_tokens = 0
+    themes = {}
+    broad_after_retry = False
+    for attempt in range(2):
+        response = selected_client.chat.completions.create(
+            model=OPENAI_MODEL,
+            temperature=0,
+            max_tokens=max(120, len(source_rows) * 35),
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": (
+                    "Label every supplied Short with one concrete theme of 1–3 words in the requested "
+                    "niche language. A theme must be narrower than the niche itself and describe a "
+                    "specific topic, question, claim, practice, problem, person, event, or format. Reuse "
+                    "exactly the same text for genuinely related titles. Never use a banned broad label. "
                     "Return JSON only: {\"items\":[{\"video_id\":\"...\",\"theme\":\"...\"}]}."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    json.dumps({
-                        "language": language,
-                        "titles": titles,
-                    }, ensure_ascii=False)
-                ),
-            },
-        ],
-    )
-    content = response.choices[0].message.content if response.choices else ""
-    usage = getattr(response, "usage", None)
-    input_tokens = int(
-        getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0
-    )
-    output_tokens = int(
-        getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0
-    )
-    themes = _pattern_themes(content, {item["video_id"] for item in titles})
+                )},
+                {"role": "user", "content": json.dumps({
+                    "language": language, "titles": titles,
+                    "banned_broad_labels": banned_labels, "retry": attempt == 1,
+                }, ensure_ascii=False)},
+            ],
+        )
+        content = response.choices[0].message.content if response.choices else ""
+        usage = getattr(response, "usage", None)
+        input_tokens += int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
+        output_tokens += int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
+        themes = _pattern_themes(content, {item["video_id"] for item in titles})
+        broad_after_retry = any(theme_is_broad(theme, banned_labels) for theme in themes.values())
+        if not broad_after_retry:
+            break
     counts = defaultdict(int)
     for theme in themes.values():
         counts[theme] += 1
-    repeated = sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))
+    repeated = [] if broad_after_retry else sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))
     repeated = [item for item in repeated if item[1] >= 2]
     stories = sum(str(row.get("format_label") or "") == "story" for row in source_rows)
     story_text = "1 was a story" if stories == 1 else f"{stories} were stories"
@@ -998,9 +988,9 @@ def classify_niche_outlier_topics(
                         "the sole taxonomy source; core and adjacent topics count only when this specific "
                         "Short is actually about one of them. Judge the title first. The creator or channel "
                         "being niche-relevant is never enough. Description and tags may clarify an ambiguous "
-                        "title, but must not override a title that clearly names an unrelated subject. Reject "
-                        "unrelated recipes/cooking, general first aid, household, or lifestyle topics unless "
-                        "the supplied definition explicitly includes them."
+                        "title, but must not override a title that clearly names a subject outside the supplied "
+                        "definition. Reject any merely adjacent or creator-associated subject unless the stored "
+                        "definition explicitly includes it."
                     ),
                 },
                 {
@@ -1096,28 +1086,46 @@ def classify_cohort_metadata(
     finally:
         conn.close()
     language = str((definition or {}).get("language") or "en")
-    response = selected_client.chat.completions.create(
-        model="gpt-4.1-mini",
-        temperature=0,
-        max_tokens=max(180, len(rows) * 45),
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": (
-                "Label every supplied title. Return JSON only as {\"items\":["
-                "{\"video_id\":\"...\",\"theme\":\"...\",\"format\":\"story|tip|explanation|motivation\"}]}. "
-                "Theme must be a concrete 2–5 word topic in the requested language. Use only the titles."
-            )},
-            {"role": "user", "content": json.dumps({
-                "language": language,
-                "titles": [{"video_id": row["video_id"], "title": row["title"]} for row in rows],
-            }, ensure_ascii=False)},
-        ],
-    )
-    content = response.choices[0].message.content if response.choices else ""
-    try:
-        parsed = json.loads(str(content or ""))
-    except (TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise NicheOutlierError("cohort metadata classifier returned invalid JSON") from exc
+    policy = ensure_niche_policy(result["niche_id"], client=selected_client)
+    banned_labels = policy["banned_theme_labels"]
+    input_tokens = output_tokens = 0
+    parsed = {}
+    broad_after_retry = False
+    for attempt in range(2):
+        response = selected_client.chat.completions.create(
+            model="gpt-4.1-mini",
+            temperature=0,
+            max_tokens=max(180, len(rows) * 45),
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": (
+                    "Label every supplied title. Return JSON only as {\"items\":["
+                    "{\"video_id\":\"...\",\"theme\":\"...\",\"format\":\"story|tip|explanation|motivation\"}]}. "
+                    "Theme must be a concrete 2–5 word topic in the requested language, narrower than "
+                    "the niche, and never one of the supplied banned broad labels. Use only the titles."
+                )},
+                {"role": "user", "content": json.dumps({
+                    "language": language,
+                    "titles": [{"video_id": row["video_id"], "title": row["title"]} for row in rows],
+                    "banned_broad_labels": banned_labels,
+                    "retry": attempt == 1,
+                }, ensure_ascii=False)},
+            ],
+        )
+        content = response.choices[0].message.content if response.choices else ""
+        try:
+            parsed = json.loads(str(content or ""))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise NicheOutlierError("cohort metadata classifier returned invalid JSON") from exc
+        usage = getattr(response, "usage", None)
+        input_tokens += int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
+        output_tokens += int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
+        broad_after_retry = any(
+            theme_is_broad(item.get("theme"), banned_labels)
+            for item in (parsed.get("items") or []) if isinstance(item, dict)
+        )
+        if not broad_after_retry:
+            break
     allowed_formats = {"story", "tip", "explanation", "motivation"}
     labels = {
         str(item.get("video_id") or ""): item
@@ -1125,12 +1133,10 @@ def classify_cohort_metadata(
     }
     for row in rows:
         item = labels.get(str(row["video_id"])) or {}
-        row["theme_label"] = " ".join(str(item.get("theme") or "").split())[:100]
+        theme = " ".join(str(item.get("theme") or "").split())[:100]
+        row["theme_label"] = "" if theme_is_broad(theme, banned_labels) else theme
         value = str(item.get("format") or "").strip().lower()
         row["format_label"] = value if value in allowed_formats else "explanation"
-    usage = getattr(response, "usage", None)
-    input_tokens = int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
-    output_tokens = int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
@@ -1158,7 +1164,7 @@ def persist_cohort_metadata(result: dict[str, Any]) -> None:
 
 
 def classify_and_persist_latest_topics(
-    niche: str = DEFAULT_NICHE_SLUG,
+    niche: str,
     *,
     cache_root: Path | None = None,
     client=None,
@@ -1222,7 +1228,7 @@ def persist_niche_outlier_pattern(pattern: dict[str, Any]) -> None:
 
 
 def generate_and_persist_latest_pattern(
-    niche: str = DEFAULT_NICHE_SLUG,
+    niche: str,
     *,
     client=None,
 ) -> dict[str, Any] | None:

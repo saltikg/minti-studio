@@ -48,6 +48,10 @@ from app.video_shorts.services.brand_owned_niches import (
     niche_build_status,
 )
 from app.video_shorts.services.customer_niche import compact_number
+from app.video_shorts.services.niche_policy import (
+    ensure_niche_policy,
+    set_sensitive_domain_override,
+)
 
 
 @video_shorts_bp.app_context_processor
@@ -449,15 +453,38 @@ def admin_niche_settings():
         abort(400)
     conn = get_db()
     try:
-        result = conn.execute(
-            "UPDATE niches SET name=? WHERE slug=?", [name, niche_slug]
-        )
+        niche_row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
+        if not niche_row:
+            abort(404)
+        niche_id = niche_row[0]
+        result = conn.execute("UPDATE niches SET name=? WHERE id=?", [name, niche_id])
         if result.rowcount != 1:
             abort(404)
         conn.commit()
     finally:
         conn.close()
+    ensure_niche_policy(niche_id, force=True)
     flash("Niche name updated.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/sensitive-domain", methods=["POST"])
+@require_admin
+def admin_niche_sensitive_domain():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    conn = get_db_readonly()
+    try:
+        niche = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
+    finally:
+        conn.close()
+    if not niche:
+        abort(404)
+    try:
+        result = set_sensitive_domain_override(niche[0], request.form.get("sensitive_domain"))
+    except ValueError as exc:
+        flash(str(exc), "warning")
+    else:
+        flash(f"Sensitive domain set to {result['sensitive_domain']}.", "success")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
 
 
@@ -580,6 +607,12 @@ def admin_niche_definition_update():
         raise
     finally:
         conn.close()
+    conn = get_db_readonly()
+    try:
+        niche_id = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()[0]
+    finally:
+        conn.close()
+    ensure_niche_policy(niche_id, force=True)
     flash(f"Niche definition saved as version {version}.", "success")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
 

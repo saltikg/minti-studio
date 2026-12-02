@@ -10,6 +10,7 @@ from app.video_shorts.config import _openai_client
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
 from app.video_shorts.services.niche_definitions import load_niche_definition
 from app.video_shorts.services.niche_outliers import load_latest_niche_outliers
+from app.video_shorts.services.niche_policy import ensure_niche_policy, theme_is_broad
 
 
 MODEL = "gpt-4.1-mini"
@@ -22,30 +23,6 @@ STATUS_LABELS = {
     STATUS_COVERED: "You covered this ✓",
     STATUS_ARCHIVE: "In your archive · Short ready",
     STATUS_IDEA: "Idea for your next video",
-}
-GENERIC_LABELS = {
-    "menopause", "hormones", "health", "din", "islam", "islâm", "sohbet",
-    "menopause symptoms and management", "hormone replacement therapy issues",
-    "women's health advocacy and guidelines", "aile ve ilişkiler", "dua ve kabulü",
-    "symptoms", "management", "issues", "advocacy", "genel",
-}
-GENERIC_THEMES = {
-    "dua", "din", "islam", "islâm", "sohbet", "menopause", "hormones", "health",
-    "women's health", "women health", "menopause symptoms", "hormone issues",
-    "aile ve ilişkiler", "genel sağlık", "general health",
-    "hormone replacement therapy", "menopause symptoms and management",
-    "body changes and physical appearance", "health advocacy and awareness",
-    "midlife mental health and behavior", "midlife nutrition and supplements",
-    "weight and metabolic health", "dini ve ahlaki uyarılar",
-    "peygamber ve sahabe hikayeleri", "aile ve sosyal ilişkiler",
-    "dini bilgi ve öğütler", "dini ritüeller ve gelenekler",
-    "dini hikayeler ve örnekler", "dini uygulamalar ve ibadetler",
-    "dini sorumluluklar ve ibadet", "dini kavramlar ve inançlar",
-    "dini vaaz ve sohbet",
-    "menopause symptoms and effects", "midlife health and wellness",
-    "menopause hormone therapy", "dini vecizeler ve hadisler",
-    "dini uyarılar ve ahlak", "dini uygulamalar ve ritüeller",
-    "aile ve toplum", "dini hikayeler ve kıssalar", "manevi sohbet ve vaaz",
 }
 MATCH_STOPWORDS = {
     "about", "after", "before", "from", "into", "with", "without", "your", "yourself",
@@ -92,24 +69,18 @@ def _key(value: Any) -> str:
     return "-".join(re.findall(r"[\w]+", asciiish, flags=re.UNICODE))[:120]
 
 
-def _clean_label(value: Any) -> str:
+def _clean_label(value: Any, banned_labels: list[str] | None = None) -> str:
     label = " ".join(str(value or "").strip().split()).strip(" .,:;!?-–—")
-    if not 3 <= len(label.split()) <= 7 or _key(label) in {_key(item) for item in GENERIC_LABELS}:
+    if not 3 <= len(label.split()) <= 7 or theme_is_broad(label, banned_labels or []):
         return ""
     return label
 
 
-def _clean_theme(value: Any) -> str:
+def _clean_theme(value: Any, banned_labels: list[str] | None = None) -> str:
     label = " ".join(str(value or "").strip().split()).strip(" .,:;!?-–—")
-    label_key = _key(label)
-    broad_prefixes = (
-        "dini-", "islam-kulturu", "midlife-health", "midlife-women-s-health",
-        "women-s-health", "menopause-symptom", "mental-health-", "aile-ve-toplum",
-    )
     if (
         not 2 <= len(label.split()) <= 5
-        or label_key in {_key(item) for item in GENERIC_THEMES}
-        or any(label_key.startswith(prefix) for prefix in broad_prefixes)
+        or theme_is_broad(label, banned_labels or [])
     ):
         return ""
     return label
@@ -151,19 +122,17 @@ def _label_rows(
             {"role": "system", "content": (
                 "Label every Short with exactly one specific question, claim, or angle of 3–7 words in the "
                 "niche language. The label must describe something a creator could make ONE video about, not "
-                "a category or broad area. Good examples: 'Vaginal estrogen cream for dryness', 'HRT after "
-                "age 60', 'Premarin vs bioidentical estrogen', 'Kabul olmayan dua sanmak', 'Ayetle Müslüman "
-                "olan profesör'. Bad examples: 'Menopause Symptoms and Management', 'HRT issues', "
-                "'Aile ve İlişkiler', 'Dua ve Kabulü', or any label containing only a broad subject. "
+                "a category or broad area. Describe a specific question, comparison, misconception, event, "
+                "practice, problem, or claim. Reject any label containing only a broad subject. "
                 "Return JSON only: {\"labels\":[{\"video_id\":\"...\",\"label\":\"...\"}]}. "
-                "Do not use a generic label equal to the niche itself. Forbidden standalone labels: "
-                "menopause, hormones, health, din, İslam, sohbet. Preserve every supplied video_id."
+                "Do not use a label equal to the niche itself or a banned broad label. Preserve every supplied video_id."
             )},
             {"role": "user", "content": json.dumps({
                 "language": definition.get("language"),
                 "niche_name": definition.get("name"),
                 "core_topics": definition.get("core_topics") or [],
                 "adjacent_topics": definition.get("adjacent_topics") or [],
+                "banned_broad_labels": definition.get("banned_theme_labels") or [],
                 "shorts": payload,
             }, ensure_ascii=False)},
         ],
@@ -175,7 +144,7 @@ def _label_rows(
         if not isinstance(item, dict):
             continue
         video_id = str(item.get("video_id") or "")
-        label = _clean_label(item.get("label"))
+        label = _clean_label(item.get("label"), definition.get("banned_theme_labels") or [])
         if video_id in valid_ids and label:
             labels[video_id] = label
     input_tokens, output_tokens = _usage(response)
@@ -183,7 +152,7 @@ def _label_rows(
 
 
 def _merge_labels(
-    labels: dict[str, str], language: str, client: Any,
+    labels: dict[str, str], language: str, client: Any, banned_labels: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
     if not labels:
         return [], 0, 0
@@ -194,17 +163,16 @@ def _merge_labels(
             {"role": "system", "content": (
                 "The inputs are specific Short angles. Group them into middle-level THEMES that a creator could "
                 "cover in one video or a short series. A theme must be 2–5 words in the supplied language. It must "
-                "be broader than one Short angle but narrower than the niche. Group related prayer-acceptance angles "
-                "under a theme such as 'Duanın kabul olması', but keep unrelated prayer themes separate. Good themes: "
-                "'Duanın kabul olması', 'Hızır ve gizli yardım', 'HRT after breast cancer', 'Vaginal estrogen for "
-                "dryness', 'Feeling lost at midlife'. Bad broad themes: 'Dua', 'Din', 'Menopause symptoms', "
-                "'Women's health'. Bad narrow themes: a single Short's exact title. Return JSON only: "
+                "be broader than one Short angle but narrower than the niche. Group only angles sharing a "
+                "specific question, claim, practice, problem, person, event, or comparison. Reject banned broad "
+                "labels and a single Short's exact title. Return JSON only: "
                 "{\"topics\":[{\"label\":\"...\",\"video_ids\":[\"...\"]}]}. "
                 "Every input video_id must appear exactly once."
             )},
             {"role": "user", "content": json.dumps({
                 "language": language,
                 "items": [{"video_id": video_id, "label": label} for video_id, label in labels.items()],
+                "banned_broad_labels": banned_labels or [],
             }, ensure_ascii=False)},
         ],
     )
@@ -219,17 +187,14 @@ def _merge_labels(
                 "Audit and revise proposed rising themes. Return JSON only in the same topics schema. A valid "
                 "theme is a focused question/claim cluster a creator could cover in ONE video or a short series, "
                 "2–5 words, broader than one angle but not a content category. Split any group held together only "
-                "by HRT, symptoms, body changes, health, nutrition, religion, morality, family, worship, stories, "
-                "or advice. BAD themes that must be split: 'Hormone Replacement Therapy', 'Menopause Symptoms "
-                "and Management', 'Body Changes and Physical Appearance', 'Health Advocacy and Awareness', "
-                "'Dinî ve ahlaki uyarılar', 'Peygamber ve sahabe hikayeleri', 'Aile ve sosyal ilişkiler'. "
-                "GOOD middle-level themes: 'Duanın kabul olması', 'Hızır ve gizli yardım', 'HRT after breast "
-                "cancer', 'Vaginal estrogen for dryness', 'Feeling lost at midlife'. Preserve every video_id once."
+                "by a broad category named in the banned list. Split broad groups into the narrowest supported "
+                "shared question, claim, practice, problem, person, event, or comparison. Preserve every video_id once."
             )},
             {"role": "user", "content": json.dumps({
                 "language": language,
                 "angles": [{"video_id": video_id, "label": label} for video_id, label in labels.items()],
                 "proposed_themes": parsed.get("topics") or [],
+                "banned_broad_labels": banned_labels or [],
             }, ensure_ascii=False)},
         ],
     )
@@ -247,7 +212,7 @@ def _merge_labels(
     for item in candidate_topics:
         if not isinstance(item, dict):
             continue
-        label = _clean_theme(item.get("label"))
+        label = _clean_theme(item.get("label"), banned_labels)
         video_ids = [
             str(value) for value in item.get("video_ids") or []
             if str(value) in valid_ids and str(value) not in used
@@ -256,7 +221,7 @@ def _merge_labels(
             used.update(video_ids)
             topics.append({"label": label, "video_ids": video_ids})
     for video_id in sorted(valid_ids - used):
-        fallback = _clean_theme(" ".join(labels[video_id].split()[:5]))
+        fallback = _clean_theme(" ".join(labels[video_id].split()[:5]), banned_labels)
         if fallback:
             topics.append({"label": fallback, "video_ids": [video_id]})
     revision_input, revision_output = _usage(revision)
@@ -461,18 +426,10 @@ def _verified_transcript_evidence(value: Any, transcript: Any) -> str:
 def _match_terms(value: Any) -> set[str]:
     normalized = unicodedata.normalize("NFKD", str(value or "").casefold())
     normalized = "".join(char for char in normalized if not unicodedata.combining(char))
-    normalized = re.sub(r"\bhrt\b", "hormone therapy", normalized)
     terms = set()
     for token in re.findall(r"[\w]+", normalized, flags=re.UNICODE):
         if len(token) < 3 or token in MATCH_STOPWORDS:
             continue
-        for root in (
-            "dua", "kabul", "namaz", "peygamber", "hormon", "estrojen", "menopoz",
-            "menopause", "breast", "cancer", "hizir", "hızır",
-        ):
-            if token.startswith(root):
-                token = root
-                break
         terms.add(token[:6] if len(token) > 6 else token)
     return terms
 
@@ -660,11 +617,16 @@ def compute_and_persist_rising_topics(
     finally:
         conn.close()
     eligible = _eligible_rows(rows)
+    policy = ensure_niche_policy(definition["id"], client=selected_client)
+    definition["banned_theme_labels"] = policy["banned_theme_labels"]
     total_input = total_output = 0
     labels, used_in, used_out = _label_rows(eligible, definition, selected_client)
     total_input += used_in
     total_output += used_out
-    merged, used_in, used_out = _merge_labels(labels, definition.get("language") or "en", selected_client)
+    merged, used_in, used_out = _merge_labels(
+        labels, definition.get("language") or "en", selected_client,
+        definition["banned_theme_labels"],
+    )
     total_input += used_in
     total_output += used_out
     topics = _aggregate_topics(merged, eligible, channel_titles, labels)

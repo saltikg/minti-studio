@@ -24,19 +24,6 @@ CHAT_INPUT_PER_MILLION = 0.40
 CHAT_OUTPUT_PER_MILLION = 1.60
 EMBEDDING_PER_MILLION = 0.02
 ARCHIVE_SIMILARITY_THRESHOLD = 0.35
-HOCA_BRAND_ID = "63f772f8-2d31-4416-9239-c546949bfa98"
-SHELLEY_BRAND_ID = "3dab32b8-a17a-4b96-a027-e49774813247"
-HOCA_SOURCE_ACCOUNT_EMAILS = (
-    "gokhansaltik@gmail.com",
-    "hocaefendidenkisakisa@gmail.com",
-)
-HOCA_SOURCE_CHANNEL_IDS = (
-    "UCiAv2GTh72OdtlNzptHocsw",  # HerkulNagme
-    "UCsKq43fCZigi5c9QeuB6sMA",  # Maneviyatimcom
-    "UCEDs-wNyPD06rS9R3OYd1Ng",  # Sakirtmen57
-)
-
-
 class WeeklyIdeasError(RuntimeError):
     pass
 
@@ -304,60 +291,6 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-def _sync_hoca_source_archive(conn: Any, brand_id: str, language: str) -> int:
-    placeholders_email = ",".join("?" for _ in HOCA_SOURCE_ACCOUNT_EMAILS)
-    placeholders_channel = ",".join("?" for _ in HOCA_SOURCE_CHANNEL_IDS)
-    rows = conn.execute(
-        f"""
-        SELECT v.id,v.video_id,v.title,COALESCE(v.published_at,v.created_at),
-               t.whisper_segments_json,c.channel_name,CAST(v.brand_id AS VARCHAR)
-        FROM youtube_videos v
-        JOIN shorts_users u ON CAST(u.id AS VARCHAR)=CAST(v.owner_user_id AS VARCHAR)
-        JOIN youtube_channels c ON c.channel_id=v.channel_id
-        JOIN youtube_transcripts t ON t.video_id=v.video_id
-        WHERE lower(u.email) IN ({placeholders_email})
-          AND c.youtube_channel_id IN ({placeholders_channel})
-          AND v.deleted_at IS NULL
-          AND NULLIF(TRIM(t.whisper_segments_json),'') IS NOT NULL
-        ORDER BY CASE WHEN CAST(v.brand_id AS VARCHAR)=CAST(? AS VARCHAR) THEN 0 ELSE 1 END,
-                 v.id DESC
-        """,
-        [*HOCA_SOURCE_ACCOUNT_EMAILS, *HOCA_SOURCE_CHANNEL_IDS, brand_id],
-    ).fetchall()
-    seen: set[str] = set()
-    synced = 0
-    for video_pk, video_id, title, published_at, segments_value, channel_title, _row_brand in rows:
-        archive_id = str(video_id or "").strip()
-        if not archive_id or archive_id in seen:
-            continue
-        seen.add(archive_id)
-        decoded = rising._decode_timed_segments(segments_value)
-        windows = _caption_windows(decoded)
-        if not windows:
-            continue
-        conn.execute(
-            f"""
-            INSERT INTO {ARCHIVE_TABLE}
-            (brand_id,youtube_video_id,source_video_pk,title,published_at,language,transcript_source,
-             source_channel_title,segments_json,windows_json,updated_at)
-            VALUES (?,?,?,?,?,?, 'source_whisper',?,?::jsonb,?::jsonb,CURRENT_TIMESTAMP)
-            ON CONFLICT (brand_id,youtube_video_id) DO UPDATE SET
-                source_video_pk=EXCLUDED.source_video_pk,title=EXCLUDED.title,
-                published_at=EXCLUDED.published_at,language=EXCLUDED.language,
-                transcript_source='source_whisper',source_channel_title=EXCLUDED.source_channel_title,
-                segments_json=EXCLUDED.segments_json,
-                windows_json=CASE WHEN {ARCHIVE_TABLE}.embedding_model=?
-                                  THEN {ARCHIVE_TABLE}.windows_json ELSE EXCLUDED.windows_json END,
-                updated_at=CURRENT_TIMESTAMP
-            """,
-            [brand_id, archive_id, video_pk, str(title or archive_id), published_at, language,
-             str(channel_title or ""), json.dumps(decoded, ensure_ascii=False),
-             json.dumps(windows, ensure_ascii=False), EMBEDDING_MODEL],
-        )
-        synced += 1
-    return synced
-
-
 def _sync_minti_archive(conn: Any, brand_id: str, owner_user_id: str, language: str) -> None:
     transcript_columns = table_columns(conn, "youtube_transcripts")
     segment_names = [name for name in ("whisper_segments_json", "segments_json", "segments_en_json") if name in transcript_columns]
@@ -398,13 +331,11 @@ def _sync_minti_archive(conn: Any, brand_id: str, owner_user_id: str, language: 
 
 
 def _embed_archive(conn: Any, brand_id: str, client: Any) -> tuple[list[dict[str, Any]], int]:
-    source_clause = " AND transcript_source='source_whisper'" if brand_id == HOCA_BRAND_ID else ""
     rows = conn.execute(
         f"""
         SELECT youtube_video_id,source_video_pk,title,published_at,transcript_source,
                source_channel_title,windows_json,embedding_model
         FROM {ARCHIVE_TABLE} WHERE CAST(brand_id AS VARCHAR)=CAST(? AS VARCHAR)
-        {source_clause}
         """, [brand_id],
     ).fetchall()
     output, total_tokens = [], 0
@@ -589,10 +520,7 @@ def compute_brand_weekly_ideas(brand_id: str, *, client: Any = None) -> dict[str
         early_available = [item for item in available if item.get("signal_type") == "early"]
         selected_candidates = [*weekly_available[:3], *early_available[:max(0, 3 - len(weekly_available))]]
         source_archive_count = 0
-        if brand_id == HOCA_BRAND_ID:
-            source_archive_count = _sync_hoca_source_archive(conn, brand_id, language)
-        else:
-            _sync_minti_archive(conn, brand_id, owner_user_id, language)
+        _sync_minti_archive(conn, brand_id, owner_user_id, language)
         conn.commit()
         windows, embedding_tokens = _embed_archive(conn, brand_id, selected_client)
         conn.commit()

@@ -68,6 +68,8 @@ def load_niche_definition(conn, *, niche_id: Any = None, slug: str = "") -> dict
     config_columns = [name for name in (
         "language", "target_focus", "focus_options", "search_queries", "status",
         "channel_type_options", "allowed_channel_types",
+        "sensitive_domain", "sensitive_domain_override", "pattern_banned_labels",
+        "pattern_banned_labels_source_hash",
     ) if name in columns]
     row = conn.execute(
         f"""
@@ -91,7 +93,7 @@ def load_niche_definition(conn, *, niche_id: Any = None, slug: str = "") -> dict
     for index, name in enumerate(config_columns):
         result[name] = row[offset + index]
     result["language"] = str(result.get("language") or "en")
-    result["target_focus"] = str(result.get("target_focus") or "hormones_midlife_health")
+    result["target_focus"] = str(result.get("target_focus") or "general")
     result["focus_options"] = _focus_options(result.get("focus_options"))
     result["channel_type_options"] = (
         _focus_options(result.get("channel_type_options"))
@@ -102,6 +104,9 @@ def load_niche_definition(conn, *, niche_id: Any = None, slug: str = "") -> dict
     )
     result["search_queries"] = _list_value(result.get("search_queries"))
     result["status"] = str(result.get("status") or "active")
+    result["sensitive_domain"] = str(result.get("sensitive_domain") or "none")
+    result["sensitive_domain_override"] = bool(result.get("sensitive_domain_override"))
+    result["pattern_banned_labels"] = _list_value(result.get("pattern_banned_labels"))
     return result
 
 
@@ -120,6 +125,7 @@ def definition_prompt(definition: dict[str, Any]) -> str:
             "search_queries": definition.get("search_queries") or [],
             "channel_type_options": definition.get("channel_type_options"),
             "allowed_channel_types": definition.get("allowed_channel_types"),
+            "sensitive_domain": definition.get("sensitive_domain") or "none",
         },
         ensure_ascii=False,
     )

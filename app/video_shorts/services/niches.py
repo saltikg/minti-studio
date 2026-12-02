@@ -72,6 +72,7 @@ def list_niches(conn) -> list[dict[str, Any]]:
     optional = [name for name in (
         "language", "target_focus", "focus_options", "status",
         "channel_type_options", "allowed_channel_types", "owner_type", "owner_brand_id",
+        "sensitive_domain", "sensitive_domain_override",
     ) if name in columns]
     rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
@@ -97,6 +98,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "search_queries",
             "channel_type_options", "allowed_channel_types", "shorts_views_floor",
             "owner_type", "owner_brand_id",
+            "sensitive_domain", "sensitive_domain_override", "pattern_banned_labels",
+            "pattern_banned_labels_source_hash",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -116,7 +119,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "excluded_topics": niche.get("excluded_topics") or [],
         "definition_version": int(niche.get("definition_version") or 1),
         "language": _clean(niche.get("language")) or "en",
-        "target_focus": _clean(niche.get("target_focus")) or "hormones_midlife_health",
+        "target_focus": _clean(niche.get("target_focus")) or "general",
         "focus_options": niche.get("focus_options") or [],
         "search_queries": niche.get("search_queries") or [],
         "channel_type_options": niche.get("channel_type_options"),
@@ -125,6 +128,9 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "shorts_views_floor": int(niche.get("shorts_views_floor") or 10000),
         "owner_type": _clean(niche.get("owner_type")) or "minti",
         "owner_brand_id": _clean(niche.get("owner_brand_id")),
+        "sensitive_domain": _clean(niche.get("sensitive_domain")) or "none",
+        "sensitive_domain_override": bool(niche.get("sensitive_domain_override")),
+        "pattern_banned_labels": niche.get("pattern_banned_labels") or [],
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)
@@ -355,7 +361,7 @@ def _language_matches_niche(value: Any, niche_language: str) -> bool | None:
 
 
 def is_base_niche_pool_row(row: dict[str, Any], niche: dict[str, Any] | None = None) -> bool:
-    target_focus = _clean((niche or {}).get("target_focus")) or "hormones_midlife_health"
+    target_focus = _clean((niche or {}).get("target_focus")) or "general"
     niche_language = _clean((niche or {}).get("language")) or "en"
     topic_match = (
         _clean(row.get("classification_status")).casefold() == "classified"
@@ -406,7 +412,7 @@ def excluded_niche_rows(rows: list[dict[str, Any]], *, clinicians_only: bool) ->
 
 
 def near_miss_niche_rows(rows: list[dict[str, Any]], *, clinicians_only: bool, niche: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    target_focus = _clean((niche or {}).get("target_focus")) or "hormones_midlife_health"
+    target_focus = _clean((niche or {}).get("target_focus")) or "general"
     return [
         row
         for row in rows

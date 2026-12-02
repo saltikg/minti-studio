@@ -20,7 +20,7 @@ from app.video_shorts.services.niche_outliers import refresh_compute_and_persist
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--niche", default="menopause_hormones")
+    parser.add_argument("--niche", required=True)
     parser.add_argument("--as-of", default="")
     parser.add_argument("--max-units", type=int, default=500)
     args = parser.parse_args()

@@ -63,7 +63,7 @@ def test_suggestion_index_ranks_pool_and_near_misses():
         ),
     ]
     suggestions = brand_niches.build_niche_suggestion_index(
-        [({"id": 7, "name": "Menopause hormones"}, rows)]
+        [({"id": 7, "name": "Menopause hormones", "target_focus": "hormones_midlife_health"}, rows)]
     )
 
     assert suggestions["UC2"] == {
@@ -85,7 +85,7 @@ def test_primary_focus_drives_pool_without_core_share_threshold():
         _row("UC3", "Fitness", 500, primary_focus="fitness_training", relevance=99),
     ]
     suggestions = brand_niches.build_niche_suggestion_index(
-        [({"id": 7, "name": "Women's Hormones & Midlife Health"}, rows)]
+        [({"id": 7, "name": "Women's Hormones & Midlife Health", "target_focus": "hormones_midlife_health"}, rows)]
     )
 
     assert suggestions["UC1"]["group"] == "pool"
