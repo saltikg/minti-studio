@@ -234,7 +234,7 @@ def test_hook_range_stays_first_and_overlapping_normal_part_is_preserved():
 
     assert normalized == [
         {"start": 20.0, "end": 24.0, "start_word_index": 20, "end_word_index": 24,
-         "role": "hook", "transition": "flash"},
+         "role": "hook", "transition": "flash", "hook_replay": True},
         {"start": 2.0, "end": 10.0},
         {"start": 20.0, "end": 25.0},
     ]
@@ -261,6 +261,45 @@ def test_caption_remap_duplicates_hook_words_on_output_timeline():
     assert [segment["text"] for segment in remapped] == ["four", "one two three four"]
     assert remapped[0]["words"][0]["start"] == 0.0
     assert remapped[1]["words"][-1]["start"] == 4.0
+
+
+def test_caption_remap_nonreplaying_hook_omits_second_body_copy():
+    segments = [{
+        "start": 0.0,
+        "end": 6.0,
+        "text": "zero one two three four five",
+        "words": [
+            {"word": value, "start": float(index), "end": float(index) + 0.8}
+            for index, value in enumerate(("zero", "one", "two", "three", "four", "five"))
+        ],
+    }]
+    ranges = [
+        {"start": 2.0, "end": 4.0, "start_word_index": 2, "end_word_index": 3,
+         "role": "hook", "transition": "flash", "hook_replay": False},
+        {"start": 0.0, "end": 6.0, "start_word_index": 0, "end_word_index": 5},
+    ]
+
+    remapped = generation._remap_transcript_segments_to_keep_ranges(segments, ranges)
+
+    assert [segment["text"] for segment in remapped] == ["two three", "zero one", "four five"]
+    assert sum(
+        word["word"] in {"two", "three"}
+        for segment in remapped
+        for word in segment["words"]
+    ) == 2
+
+
+def test_shared_preview_render_resolver_skips_nonreplaying_hook_in_body():
+    resolved = compositor._normalize_keep_ranges_for_trim([
+        {"start": 4.0, "end": 6.0, "start_word_index": 4, "end_word_index": 5,
+         "role": "hook", "transition": "flash", "hook_replay": False},
+        {"start": 0.0, "end": 10.0, "start_word_index": 0, "end_word_index": 9},
+    ])
+
+    assert [(part["start_word_index"], part["end_word_index"]) for part in resolved] == [
+        (4, 5), (0, 3), (6, 9),
+    ]
+    assert resolved[0]["role"] == "hook"
 
 
 def test_face_samples_follow_hook_then_normal_output_timeline(monkeypatch):

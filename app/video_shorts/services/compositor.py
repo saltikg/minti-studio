@@ -55,7 +55,11 @@ from app.video_shorts.services.media_utils import (
 )
 from app.video_shorts.services.music import music_volume_expression, normalize_music_level
 from app.video_shorts.services import render_timing
-from app.video_shorts.services.clip_ranges import resolve_clip_ranges
+from app.video_shorts.services.clip_ranges import (
+    effective_hook_ranges,
+    hook_replay_enabled,
+    resolve_clip_ranges,
+)
 from app.video_shorts.services.text_case import normalize_language, uppercase_text
 
 SUBSCRIBE_OVERLAY_SCALE = DESIGN_GEOMETRY["subscribe_scale"]
@@ -340,11 +344,12 @@ def _normalize_keep_ranges_for_trim(keep_ranges: Optional[list[Dict[str, Any]]])
                 if str(item.get("transition") or "").strip().lower() == "none"
                 else "flash"
             )
+            normalized["hook_replay"] = hook_replay_enabled(item)
             hook = normalized
         else:
             ranges.append(normalized)
     ranges.sort(key=lambda item: (item["start"], item["end"]))
-    return ([hook] if hook else []) + ranges
+    return effective_hook_ranges(([hook] if hook else []) + ranges)
 
 
 def _log_multi_range_boundary_warning(message: str, *args: Any) -> None:

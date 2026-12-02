@@ -163,7 +163,13 @@ from app.video_shorts.services.clip_planner_v10 import propose_clips_v10
 from app.video_shorts.services.clip_planning import _fallback_clip_plan
 from app.video_shorts.services.clip_title import generate_clip_title
 from app.video_shorts.services.clip_title import _detect_title_language
-from app.video_shorts.services.clip_ranges import ClipRangeResolution, clip_timing, resolve_clip_ranges
+from app.video_shorts.services.clip_ranges import (
+    ClipRangeResolution,
+    clip_timing,
+    effective_hook_ranges,
+    hook_replay_enabled,
+    resolve_clip_ranges,
+)
 from app.video_shorts.services.feature_flags import tiktok_enabled
 from app.video_shorts.services.media_duration import get_or_backfill_media_duration_seconds
 from app.video_shorts.services import render_timing
@@ -4634,7 +4640,7 @@ def _real_cut_candidates_in_timeline_window(
     if clean_end - clean_start <= 1e-6:
         return []
 
-    keep_ranges = _normalize_edit_keep_ranges(source_keep_ranges)
+    keep_ranges = _effective_edit_keep_ranges(source_keep_ranges)
     if not keep_ranges:
         keep_ranges = [{
             "start": float(absolute_start),
@@ -4828,7 +4834,7 @@ def _face_track_shot_boundaries(
     def _inside_fill(value: float) -> bool:
         return any(start < value < end for start, end in fill_ranges)
 
-    keep_ranges = _normalize_edit_keep_ranges(source_keep_ranges)
+    keep_ranges = _effective_edit_keep_ranges(source_keep_ranges)
     range_join_times: list[float] = []
     if detect_scenes and len(keep_ranges) > 1:
         scene_candidates: list[tuple[float, float]] = []
@@ -5538,7 +5544,7 @@ def _sample_face_presence_for_layout(
 ) -> List[Dict[str, Any]]:
     if cache_info is None:
         cache_info = {"hit": True, "analyzed_spans": []}
-    keep_ranges = _normalize_edit_keep_ranges(source_keep_ranges)
+    keep_ranges = _effective_edit_keep_ranges(source_keep_ranges)
     if len(keep_ranges) > 1:
         samples: List[Dict[str, Any]] = []
         timeline_offset = 0.0
@@ -5624,7 +5630,7 @@ def _compute_face_aware_layout_segments(
             "face_detect_cache_hit": "skipped",
         }
     started = time.perf_counter()
-    keep_ranges = _normalize_edit_keep_ranges(source_keep_ranges)
+    keep_ranges = _effective_edit_keep_ranges(source_keep_ranges)
     duration = (
         sum(max(0.0, float(item["end"]) - float(item["start"])) for item in keep_ranges)
         if len(keep_ranges) > 1
@@ -7577,6 +7583,7 @@ def _normalize_edit_keep_ranges(
                 if str(item.get("transition") or "").strip().lower() == "none"
                 else "flash"
             )
+            normalized["hook_replay"] = hook_replay_enabled(item)
             hook = normalized
         else:
             cleaned.append(normalized)
@@ -7686,6 +7693,17 @@ def _edit_keep_ranges_duration(ranges: Any) -> Optional[float]:
     normalized = _normalize_edit_keep_ranges(ranges)
     timing = clip_timing(keep_ranges=normalized)
     return round(timing.duration, 3) if timing else None
+
+
+def _effective_edit_keep_ranges(ranges: Any) -> List[Dict[str, Any]]:
+    return effective_hook_ranges(_normalize_edit_keep_ranges(ranges))
+
+
+def _has_nonreplaying_hook(ranges: Any) -> bool:
+    return any(
+        item.get("role") == "hook" and not hook_replay_enabled(item)
+        for item in _normalize_edit_keep_ranges(ranges)
+    )
 
 
 def _range_word_indexes(words: List[Dict[str, Any]], ranges: List[Dict[str, float]]) -> set[int]:
@@ -7852,7 +7870,7 @@ def _remap_transcript_segments_to_keep_ranges(
     segments: List[Dict[str, Any]],
     keep_ranges: List[Dict[str, float]],
 ) -> List[Dict[str, Any]]:
-    ranges = _normalize_edit_keep_ranges(keep_ranges)
+    ranges = _effective_edit_keep_ranges(keep_ranges)
     if not ranges:
         return segments
     remapped: List[Dict[str, Any]] = []
@@ -29862,7 +29880,9 @@ def add_clip_section(video_pk):
             },
         )
     start_time, end_time = range_resolution.start, range_resolution.end
-    requested_keep_ranges = range_resolution.ranges if had_keep_ranges else []
+    resolved_keep_ranges = range_resolution.ranges if had_keep_ranges else []
+    if had_keep_ranges and not _has_nonreplaying_hook(requested_keep_ranges):
+        requested_keep_ranges = resolved_keep_ranges
     if requested_keep_ranges:
         total_keep_duration = _edit_keep_ranges_duration(requested_keep_ranges) or 0.0
         if total_keep_duration < CLIP_MIN_DURATION_SECONDS:
@@ -29963,7 +29983,9 @@ def add_clip_section(video_pk):
     has_indexed_keep_ranges = any("start_word_index" in item for item in requested_keep_ranges)
     if len(requested_keep_ranges) > 1 or has_indexed_keep_ranges:
         new_entry["edit_keep_ranges"] = requested_keep_ranges
-        new_entry["edit_cut_count"] = max(0, len(requested_keep_ranges) - 1)
+        new_entry["edit_cut_count"] = max(
+            0, len(_effective_edit_keep_ranges(requested_keep_ranges)) - 1
+        )
         total_keep_duration = _edit_keep_ranges_duration(requested_keep_ranges)
         if total_keep_duration is not None:
             new_entry["duration"] = round(total_keep_duration, 3)
@@ -30350,7 +30372,9 @@ def edit_clip_title_time(video_pk: int, plan_index: int):
     cleaned["start"] = range_resolution.start
     cleaned["end"] = range_resolution.end
     cleaned["duration"] = round(range_resolution.end - range_resolution.start, 3)
-    requested_keep_ranges = range_resolution.ranges if had_keep_ranges else []
+    resolved_keep_ranges = range_resolution.ranges if had_keep_ranges else []
+    if had_keep_ranges and not _has_nonreplaying_hook(requested_keep_ranges):
+        requested_keep_ranges = resolved_keep_ranges
     if requested_keep_ranges:
         total_duration = _edit_keep_ranges_duration(requested_keep_ranges) or 0.0
         if total_duration < CLIP_MIN_DURATION_SECONDS:
@@ -30369,10 +30393,14 @@ def edit_clip_title_time(video_pk: int, plan_index: int):
     plan_entry["end"] = cleaned["end"]
     if requested_keep_ranges:
         plan_entry["edit_keep_ranges"] = requested_keep_ranges
-        plan_entry["edit_cut_count"] = max(0, len(requested_keep_ranges) - 1)
+        plan_entry["edit_cut_count"] = max(
+            0, len(_effective_edit_keep_ranges(requested_keep_ranges)) - 1
+        )
         normal_requested_ranges = [
-            item for item in requested_keep_ranges if item.get("role") != "hook"
-        ] or requested_keep_ranges
+            item
+            for item in _effective_edit_keep_ranges(requested_keep_ranges)
+            if item.get("role") != "hook"
+        ] or _effective_edit_keep_ranges(requested_keep_ranges)
         cleaned["start"] = normal_requested_ranges[0]["start"]
         cleaned["end"] = normal_requested_ranges[-1]["end"]
         cleaned["duration"] = _edit_keep_ranges_duration(requested_keep_ranges) or cleaned["duration"]
@@ -36136,7 +36164,7 @@ def autoclip_video(video_pk):
         start, end = range_resolution.start, range_resolution.end
         plan_entry["start"] = round(start, 3)
         plan_entry["end"] = round(end, 3)
-        if plan_keep_ranges:
+        if plan_keep_ranges and not _has_nonreplaying_hook(plan_keep_ranges):
             plan_entry["edit_keep_ranges"] = range_resolution.ranges
     if end <= start:
         return _respond(
@@ -38139,7 +38167,7 @@ def regenerate_clip_video(video_pk: int, plan_index: int):
     start, end = range_resolution.start, range_resolution.end
     plan_entry["start"] = round(start, 3)
     plan_entry["end"] = round(end, 3)
-    if plan_keep_ranges:
+    if plan_keep_ranges and not _has_nonreplaying_hook(plan_keep_ranges):
         plan_entry["edit_keep_ranges"] = range_resolution.ranges
     current_options = _render_settings_options_for_plan_entry(
         video_pk=video_pk,

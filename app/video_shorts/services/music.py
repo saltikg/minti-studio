@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from app.video_shorts.config import FFMPEG_SHORT_TIMEOUT, FFPROBE_TIMEOUT
+from app.video_shorts.services.clip_ranges import effective_hook_ranges
 from app.video_shorts.services.media_utils import _resolve_ffmpeg, run_media_subprocess
 
 
@@ -89,7 +90,7 @@ def _normalize_keep_ranges(raw_ranges: Any) -> list[tuple[float, float]]:
     hook: tuple[float, float] | None = None
     if not isinstance(raw_ranges, Sequence) or isinstance(raw_ranges, (str, bytes)):
         return normalized
-    for item in raw_ranges:
+    for item in effective_hook_ranges(raw_ranges):
         if not isinstance(item, Mapping):
             continue
         start = _number(item.get("start"))

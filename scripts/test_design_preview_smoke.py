@@ -298,6 +298,7 @@ def _assert_make_clip_hook_is_first(page: Page, variant: str) -> None:
               word.classList.contains('is-hook') && word.classList.contains('is-added')),
             summary: document.querySelector('[data-generate-v2-text-parts-summary]')?.textContent || '',
             note: document.querySelector('.generate-v2-text-hook-copy-note')?.textContent || '',
+            replayChecked: document.querySelector('[data-generate-v2-hook-replay]')?.checked,
             expected,
           };
         }"""
@@ -311,7 +312,35 @@ def _assert_make_clip_hook_is_first(page: Page, variant: str) -> None:
     assert result["parts"][1].get("end_word_index") == result["expected"]["normalLast"], result
     assert result["hookHighlighted"], result
     assert result["summary"].startswith("Hook "), result
-    assert result["note"] == "Also plays in its place", result
+    assert "Also play in place" in result["note"], result
+    assert result["replayChecked"] is True, result
+
+    replay_cases = page.evaluate(
+        """() => {
+          const words = getGenerateV2WordTimestamps();
+          if (words.length < 10) return {error: 'not enough transcript words'};
+          const body = rangesFromWordIndexes(words, new Set(Array.from({length: 10}, (_, index) => index)));
+          const midOn = clipKeepRangesWithHook(words, body, 4, 5);
+          const midOff = midOn.map(part => part.role === 'hook' ? {...part, hook_replay: false} : part);
+          const firstOff = clipKeepRangesWithHook(words, body, 0, 1);
+          return {
+            midOnReplay: midOn[0]?.hook_replay,
+            midOnDuration: clipKeepRangesDuration(midOn),
+            midOffDuration: clipKeepRangesDuration(midOff),
+            midOffIndexes: effectiveClipKeepRanges(midOff).map(part =>
+              [part.start_word_index, part.end_word_index]),
+            firstReplay: firstOff[0]?.hook_replay,
+            firstIndexes: effectiveClipKeepRanges(firstOff).map(part =>
+              [part.start_word_index, part.end_word_index]),
+          };
+        }"""
+    )
+    assert not replay_cases.get("error"), replay_cases
+    assert replay_cases["midOnReplay"] is True, replay_cases
+    assert replay_cases["midOnDuration"] > replay_cases["midOffDuration"], replay_cases
+    assert replay_cases["midOffIndexes"] == [[4, 5], [0, 3], [6, 9]], replay_cases
+    assert replay_cases["firstReplay"] is False, replay_cases
+    assert replay_cases["firstIndexes"] == [[0, 1], [2, 9]], replay_cases
 
     page.evaluate(
         """() => {

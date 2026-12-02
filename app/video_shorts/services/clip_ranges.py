@@ -17,6 +17,84 @@ def _as_float(value: Any) -> Optional[float]:
     return parsed if parsed == parsed else None
 
 
+def hook_replay_enabled(item: dict[str, Any]) -> bool:
+    """Missing values are ON so existing saved clips keep their old behavior."""
+    value = item.get("hook_replay", True)
+    if isinstance(value, str):
+        return value.strip().lower() not in {"0", "false", "no", "off"}
+    return value is not False and value != 0
+
+
+def effective_hook_ranges(
+    keep_ranges: Optional[Iterable[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Return output-order ranges, removing a non-replaying hook from the body."""
+    ranges = [dict(item) for item in (keep_ranges or []) if isinstance(item, dict)]
+    hook = next(
+        (item for item in ranges if str(item.get("role") or "").strip().lower() == "hook"),
+        None,
+    )
+    if not hook or hook_replay_enabled(hook):
+        return ranges
+
+    hook_start = _as_float(hook.get("start"))
+    hook_end = _as_float(hook.get("end"))
+    if hook_start is None or hook_end is None or hook_end <= hook_start:
+        return ranges
+    try:
+        hook_first = int(hook.get("start_word_index"))
+        hook_last = int(hook.get("end_word_index"))
+    except (TypeError, ValueError):
+        hook_first = hook_last = -1
+
+    output = [dict(hook)]
+    for item in ranges:
+        if item is hook or str(item.get("role") or "").strip().lower() == "hook":
+            continue
+        start = _as_float(item.get("start"))
+        end = _as_float(item.get("end"))
+        if start is None or end is None or end <= start:
+            continue
+        try:
+            first = int(item.get("start_word_index"))
+            last = int(item.get("end_word_index"))
+        except (TypeError, ValueError):
+            first = last = -1
+
+        if hook_first >= 0 and hook_last >= hook_first and first >= 0 and last >= first:
+            if last < hook_first or first > hook_last:
+                output.append(dict(item))
+                continue
+            if first < hook_first and hook_start > start:
+                left = dict(item)
+                left["end"] = min(end, hook_start)
+                left["end_word_index"] = min(last, hook_first - 1)
+                if left["end"] > start and left["end_word_index"] >= first:
+                    output.append(left)
+            if last > hook_last and hook_end < end:
+                right = dict(item)
+                right["start"] = max(start, hook_end)
+                right["start_word_index"] = max(first, hook_last + 1)
+                if end > right["start"] and last >= right["start_word_index"]:
+                    output.append(right)
+            continue
+
+        if end <= hook_start or start >= hook_end:
+            output.append(dict(item))
+            continue
+        if start < hook_start:
+            left = dict(item)
+            left["end"] = min(end, hook_start)
+            if left["end"] > start:
+                output.append(left)
+        if end > hook_end:
+            right = dict(item)
+            right["start"] = max(start, hook_end)
+            if end > right["start"]:
+                output.append(right)
+    return output
+
+
 def effective_media_end(
     media_duration_seconds: Any,
     fallback_duration_seconds: Any,
@@ -56,7 +134,7 @@ def clip_timing(
     """Return the displayed/rendered timing contract for a clip."""
     parsed_ranges: list[tuple[float, float]] = []
     normal_ranges: list[tuple[float, float]] = []
-    for item in keep_ranges or []:
+    for item in effective_hook_ranges(keep_ranges):
         if not isinstance(item, dict):
             continue
         range_start = _as_float(item.get("start"))
@@ -130,6 +208,7 @@ def resolve_clip_ranges(
         if str(item.get("role") or "").strip().lower() == "hook":
             parsed["role"] = "hook"
             parsed["transition"] = "none" if str(item.get("transition") or "").strip().lower() == "none" else "flash"
+            parsed["hook_replay"] = hook_replay_enabled(item)
         raw_ranges.append(parsed)
     if not raw_ranges:
         raw_ranges = [{"start": parsed_start, "end": parsed_end}]
@@ -168,6 +247,7 @@ def resolve_clip_ranges(
         if item.get("role") == "hook":
             parsed["role"] = "hook"
             parsed["transition"] = item.get("transition", "flash")
+            parsed["hook_replay"] = hook_replay_enabled(item)
         resolved.append(parsed)
 
     if not resolved:

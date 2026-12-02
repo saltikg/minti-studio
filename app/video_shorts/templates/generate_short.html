@@ -7267,7 +7267,10 @@
                   </div>
                   <span class="generate-v2-text-parts-summary" data-generate-v2-text-parts-summary></span>
                   <span class="generate-v2-text-hook-controls d-none" data-generate-v2-text-hook-controls>
-                    <span class="generate-v2-text-hook-copy-note">Also plays in its place</span>
+                    <label class="generate-v2-text-hook-copy-note">
+                      <input type="checkbox" data-generate-v2-hook-replay>
+                      Also play in place
+                    </label>
                     <label>Hook transition
                       <select class="form-select form-select-sm d-inline-block w-auto" data-generate-v2-hook-transition>
                         <option value="flash">Flash</option>
@@ -14334,6 +14337,13 @@ const wordBelongsToClipPart = (word, part) => {
   return wordOverlapsRange(word, Number(part?.start), Number(part?.end));
 };
 
+const hookReplayEnabled = (range) => {
+  if (!Object.prototype.hasOwnProperty.call(range || {}, "hook_replay")) return true;
+  const value = range?.hook_replay;
+  if (typeof value === "string") return !["0", "false", "no", "off"].includes(value.trim().toLowerCase());
+  return value !== false && value !== 0;
+};
+
 const normalizeClipKeepRanges = (ranges) => {
   let hook = null;
   const cleaned = (Array.isArray(ranges) ? ranges : [])
@@ -14351,6 +14361,7 @@ const normalizeClipKeepRanges = (ranges) => {
       if (String(range?.role || "").toLowerCase() === "hook") {
         normalized.role = "hook";
         normalized.transition = String(range?.transition || "").toLowerCase() === "none" ? "none" : "flash";
+        normalized.hook_replay = hookReplayEnabled(range);
       }
       return normalized;
     })
@@ -14393,6 +14404,7 @@ const normalizeClipKeepRanges = (ranges) => {
     end: Number(hook.end.toFixed(3)),
     role: "hook",
     transition: hook.transition === "none" ? "none" : "flash",
+    hook_replay: hookReplayEnabled(hook),
   };
   if (Number.isInteger(hook.start_word_index) && Number.isInteger(hook.end_word_index)) {
     normalizedHook.start_word_index = hook.start_word_index;
@@ -14572,6 +14584,8 @@ const clipKeepRangesWithHook = (words, currentRanges, firstIndex, lastIndex) => 
   for (let index = first; index <= last; index += 1) {
     normalIndexes.add(index);
   }
+  const firstBodyIndex = normalIndexes.size ? Math.min(...normalIndexes) : first;
+  const hookReplay = !(firstBodyIndex >= first && firstBodyIndex <= last);
   const hookStart = Math.max(0, Number(words[first]?.start || 0));
   const hookEnd = Number(words[last]?.end || words[last]?.start || hookStart);
   return normalizeClipKeepRanges([{
@@ -14581,11 +14595,53 @@ const clipKeepRangesWithHook = (words, currentRanges, firstIndex, lastIndex) => 
     end_word_index: last,
     role: "hook",
     transition: "flash",
+    hook_replay: hookReplay,
   }, ...rangesFromWordIndexes(words, normalIndexes)]);
 };
 
-const clipKeepRangesTiming = (ranges) => {
+const effectiveClipKeepRanges = (ranges) => {
   const normalized = normalizeClipKeepRanges(ranges);
+  const hook = normalized.find((range) => range.role === "hook");
+  if (!hook || hookReplayEnabled(hook)) return normalized;
+  const output = [{ ...hook }];
+  normalized.filter((range) => range.role !== "hook").forEach((range) => {
+    const indexed = Number.isInteger(hook.start_word_index)
+      && Number.isInteger(hook.end_word_index)
+      && Number.isInteger(range.start_word_index)
+      && Number.isInteger(range.end_word_index);
+    if (indexed) {
+      if (range.end_word_index < hook.start_word_index || range.start_word_index > hook.end_word_index) {
+        output.push({ ...range });
+        return;
+      }
+      if (range.start_word_index < hook.start_word_index && range.start < hook.start) {
+        output.push({
+          ...range,
+          end: Math.min(range.end, hook.start),
+          end_word_index: hook.start_word_index - 1,
+        });
+      }
+      if (range.end_word_index > hook.end_word_index && range.end > hook.end) {
+        output.push({
+          ...range,
+          start: Math.max(range.start, hook.end),
+          start_word_index: hook.end_word_index + 1,
+        });
+      }
+      return;
+    }
+    if (range.end <= hook.start || range.start >= hook.end) {
+      output.push({ ...range });
+      return;
+    }
+    if (range.start < hook.start) output.push({ ...range, end: hook.start });
+    if (range.end > hook.end) output.push({ ...range, start: hook.end });
+  });
+  return output.filter((range) => range.end > range.start);
+};
+
+const clipKeepRangesTiming = (ranges) => {
+  const normalized = effectiveClipKeepRanges(ranges);
   if (!normalized.length) return null;
   const normalParts = normalized.filter((range) => range.role !== "hook");
   const bounds = normalParts.length ? normalParts : normalized;
@@ -15092,6 +15148,7 @@ window.initGenerateV2TextTranscript = () => {
   const partsSummary = shell.querySelector("[data-generate-v2-text-parts-summary]");
   const hookControls = shell.querySelector("[data-generate-v2-text-hook-controls]");
   const hookTransition = shell.querySelector("[data-generate-v2-hook-transition]");
+  const hookReplay = shell.querySelector("[data-generate-v2-hook-replay]");
   const removeHookBtn = shell.querySelector("[data-generate-v2-remove-hook]");
   const hookHint = shell.querySelector("[data-generate-v2-hook-hint]");
   const previewAllBtn = shell.querySelector("[data-generate-v2-text-preview-all]");
@@ -15189,6 +15246,7 @@ window.initGenerateV2TextTranscript = () => {
     }
     hookControls?.classList.toggle("d-none", !hook);
     if (hookTransition && hook) hookTransition.value = hook.transition === "none" ? "none" : "flash";
+    if (hookReplay && hook) hookReplay.checked = hookReplayEnabled(hook);
     const hookDuration = hook ? hook.end - hook.start : 0;
     const hint = hook && hookDuration < 1.5
       ? "A hook under 1.5s may feel abrupt."
@@ -15694,6 +15752,12 @@ window.initGenerateV2TextTranscript = () => {
     )));
     render();
   });
+  hookReplay?.addEventListener("change", () => {
+    state.parts = normalizeTranscriptParts(state.parts.map((part) => (
+      part.role === "hook" ? { ...part, hook_replay: hookReplay.checked } : part
+    )));
+    render();
+  });
   previewAllBtn?.addEventListener("click", () => {
     window.__videoMusicPreview?.prepare?.();
     void previewPartsSequentially();
@@ -15983,6 +16047,21 @@ const renderClipTextTrimEditor = (form, options = {}) => {
       renderClipTextTrimEditor(form, { preserveScroll: true });
     });
     transitionLabel.appendChild(transition);
+    const replayLabel = document.createElement("label");
+    replayLabel.className = "generate-v2-text-hook-copy-note";
+    const replay = document.createElement("input");
+    replay.type = "checkbox";
+    replay.dataset.editHookReplay = "1";
+    replay.checked = hookReplayEnabled(hook);
+    replay.disabled = form.dataset.readonly === "1";
+    replay.addEventListener("change", () => {
+      keepRangesInput.value = JSON.stringify([
+        { ...hook, hook_replay: replay.checked },
+        ...normalKeepRanges,
+      ]);
+      renderClipTextTrimEditor(form, { preserveScroll: true });
+    });
+    replayLabel.append(replay, document.createTextNode(" Also play in place"));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "btn btn-sm btn-outline-warning";
@@ -15993,7 +16072,7 @@ const renderClipTextTrimEditor = (form, options = {}) => {
       keepRangesInput.value = JSON.stringify(normalKeepRanges);
       renderClipTextTrimEditor(form, { preserveScroll: true });
     });
-    actions.append(transitionLabel, remove);
+    actions.append(replayLabel, transitionLabel, remove);
     hookBlock.append(head, copy, actions);
     fragment.appendChild(hookBlock);
   }
@@ -16055,7 +16134,7 @@ const renderClipTextTrimEditor = (form, options = {}) => {
     keepRangesInput.value = JSON.stringify(keepRanges);
   }
   const duration = clipKeepRangesDuration(keepRanges);
-  const cuts = Math.max(0, keepRanges.length - 1);
+  const cuts = Math.max(0, effectiveClipKeepRanges(keepRanges).length - 1);
   const durationLabel = form.querySelector("[data-edit-duration-label]");
   const warning = form.querySelector("[data-edit-duration-warning]");
   const saveButtons = form.querySelectorAll("[data-edit-title-time-save], [data-edit-title-time-regenerate]");
