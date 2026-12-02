@@ -811,7 +811,14 @@ def generate_niche_outlier_pattern(
         usage = getattr(response, "usage", None)
         input_tokens += int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
         output_tokens += int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
-        themes = _pattern_themes(content, {item["video_id"] for item in titles})
+        try:
+            themes = _pattern_themes(content, {item["video_id"] for item in titles})
+        except NicheOutlierError:
+            broad_after_retry = True
+            if attempt == 0:
+                continue
+            themes = {}
+            break
         broad_after_retry = any(theme_is_broad(theme, banned_labels) for theme in themes.values())
         if not broad_after_retry:
             break
