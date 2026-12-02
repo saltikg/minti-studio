@@ -114,6 +114,24 @@ def _disallowed_customer_details(values: list[Any]) -> list[str]:
     return sorted(term for term in DISALLOWED_CUSTOMER_DETAIL_TERMS if term in text)
 
 
+def _is_health_medical_niche(niche: dict[str, Any]) -> bool:
+    text = " ".join([
+        str(niche.get("slug") or ""),
+        str(niche.get("name") or ""),
+        str(niche.get("description") or ""),
+        str(niche.get("target_focus") or ""),
+        *[str(item) for item in (niche.get("core_topics") or [])],
+        *[str(item) for item in (niche.get("adjacent_topics") or [])],
+    ]).casefold()
+    markers = (
+        "health", "medical", "medicine", "clinical", "doctor", "physician", "hormone",
+        "menopause", "perimenopause", "hrt", "treatment", "therapy", "diagnos",
+    )
+    return str(niche.get("slug") or "") == "menopause_hormones" or any(
+        marker in text for marker in markers
+    )
+
+
 def _normalize_length_range(value: Any) -> str:
     text = " ".join(str(value or "").split())
     numbers = [int(item) for item in re.findall(r"\d+", text)]
@@ -401,6 +419,15 @@ def _generate_idea(
     brand: dict[str, Any], client: Any,
 ) -> dict[str, Any]:
     language = str(niche.get("language") or "en")
+    health_medical = _is_health_medical_niche(niche)
+    health_rule = (
+        " This is a health/medical niche. Every your_version beat must be an editorial talking "
+        "point or content-structure cue, never a clinical instruction, dosage, application step, "
+        "treatment recommendation, or personalized medical advice. Use safe structures such as: "
+        "share the most common mistake you see; explain the concept in your own words; say when to "
+        "talk to a doctor. Set topic_check.health_safe_structure true only if all three beats comply."
+        if health_medical else ""
+    )
     system = (
         "Analyze one successful YouTube Short and create a brand-specific version. KEEP THE SAME specific "
         "topic, core message, claim or teaching, and the same content structure as the source. Change only "
@@ -426,12 +453,14 @@ def _generate_idea(
         "three beats, and ideal_length as a lower–upper seconds range. The title is <=8 words and every beat "
         "is <=12 words. title/first_line/beats use the niche "
         "language. Never copy seven consecutive transcript words."
+        + health_rule
     )
     request_data = {
         "niche": {
             "language": language,
             "description": str(niche.get("description") or ""),
             "core_topics": niche.get("core_topics") or [],
+            "health_medical": health_medical,
         },
         "brand": brand,
         "source": {
@@ -478,9 +507,15 @@ def _generate_idea(
         same_topic = topic_check.get("same_topic") is True
         fits_niche = topic_check.get("fits_niche") is True
         no_invented_facts = topic_check.get("no_invented_facts") is not False
+        health_safe_structure = (
+            not health_medical or topic_check.get("health_safe_structure") is True
+        )
         unsupported_details = topic_check.get("unsupported_details") or []
         last_reason = " ".join(str(topic_check.get("reason") or "").split())
-        if not same_topic or not fits_niche or not no_invented_facts or unsupported_details:
+        if (
+            not same_topic or not fits_niche or not no_invented_facts
+            or not health_safe_structure or unsupported_details
+        ):
             if attempt == 0:
                 continue
             raise NicheShortIdeasError("brand idea failed topic/niche/grounding validation after regeneration")

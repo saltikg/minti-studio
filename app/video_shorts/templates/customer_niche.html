@@ -112,13 +112,12 @@
         <button class="customer-niche-tab" type="button" data-niche-tab="early">Since {{ niche_page.early_start_display }} · early signal</button>
       </div>
       <div class="customer-niche-panel" data-niche-panel="weekly">
-      {% if niche_page.cohorts | length > 1 %}<form class="mb-3" method="get"><label class="customer-niche-muted small me-2" for="niche-week">Week</label><select id="niche-week" name="week" class="form-select form-select-sm d-inline-block w-auto" onchange="this.form.submit()">{% for week in niche_page.cohorts %}<option value="{{ week }}" {% if week == niche_page.selected_cohort %}selected{% endif %}>{{ week }}</option>{% endfor %}</select></form>{% endif %}
       {% if niche_page.cards %}
         <div class="customer-niche-cards">
           {% for card in niche_page.cards %}
             <a class="customer-niche-short" href="{{ card.url }}" target="_blank" rel="noopener noreferrer">
               <div class="customer-niche-thumb"><img src="{{ card.thumbnail_url }}" alt="" loading="lazy"><span class="customer-niche-duration">{{ card.duration_s }}s</span></div>
-              <div class="customer-niche-short-body"><div class="d-flex align-items-baseline gap-2 mb-1"><span class="customer-niche-short-ratio">{{ '%.1f'|format(card.ratio) }}× usual</span><span class="customer-niche-short-views">{{ card.views_display }} views</span></div>
+              <div class="customer-niche-short-body"><div class="d-flex align-items-baseline gap-2 mb-1"><span class="customer-niche-short-ratio">{{ card.ratio_display }}× usual</span><span class="customer-niche-short-views">{{ card.views_display }} views</span></div>
               <div class="customer-niche-short-title mb-1">{{ card.title }}</div>
               {% if card.badges %}<div class="d-flex flex-wrap gap-1 mb-1">{% for badge in card.badges %}<span class="customer-niche-badge">{{ badge }}</span>{% endfor %}</div>{% endif %}
               <div class="customer-niche-short-meta mt-auto">{{ card.channel_name }} · Watch ↗</div></div>
@@ -147,8 +146,8 @@
           {% for idea in niche_page.short_ideas %}
             <article class="customer-niche-idea">
               <div class="d-flex justify-content-between align-items-start gap-3 mb-2">
-                <div class="customer-niche-idea-title">{{ idea.idea_title }}</div>
-                <div class="customer-niche-idea-ratio">{{ '%.1f'|format(idea.source_ratio) }}× usual</div>
+                <div class="customer-niche-idea-title">{{ idea.source_title }}</div>
+                <div class="customer-niche-idea-ratio">{{ idea.source_ratio_display }}× usual</div>
               </div>
               <div class="d-flex flex-wrap align-items-center gap-2 customer-niche-muted small mb-3"><span class="customer-niche-format">{{ idea.format_tag }}</span><span>{{ idea.source_channel_title }} · {{ idea.source_duration_s }}s · <a href="{{ idea.source_url }}" target="_blank" rel="noopener noreferrer">Watch ↗</a></span></div>
               <div class="customer-niche-idea-analysis-label small fw-bold mb-1">Why it worked</div>

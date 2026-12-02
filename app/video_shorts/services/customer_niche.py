@@ -135,6 +135,10 @@ def display_short_title(value: Any) -> str:
     return cleaned or original
 
 
+def _ratio_display(value: Any) -> str:
+    return f"{float(value or 0):.1f}"
+
+
 def _top_outlier_cards(
     rows: list[dict[str, Any]],
     *,
@@ -172,6 +176,7 @@ def _top_outlier_cards(
                 "views": int(row.get("views") or 0),
                 "views_display": compact_number(row.get("views")),
                 "ratio": float(row.get("outlier_ratio") or 0),
+                "ratio_display": _ratio_display(row.get("outlier_ratio")),
                 "speed_ratio": float(row.get("speed_ratio") or 0),
                 "age_days": float(row.get("age_days") or 0),
                 "duration_s": int(row.get("duration_s") or 0),
@@ -200,11 +205,23 @@ def _pattern_line(cards: list[dict[str, Any]]) -> str:
         return ""
     stories = sum(card.get("format_label") == "story" for card in cards)
     durations = [int(card["duration_s"]) for card in cards]
-    return (
-        f"Last week's pattern: {stories} {'was' if stories == 1 else 'were'} stories. "
+    theme_counts = defaultdict(int)
+    for card in cards:
+        theme = str(card.get("theme_label") or "").strip()
+        if theme:
+            theme_counts[theme] += 1
+    repeated = sorted(theme_counts.items(), key=lambda item: (-item[1], item[0].casefold()))
+    repeated = [item for item in repeated if item[1] >= 2]
+    details = []
+    if repeated:
+        details.append(f"{repeated[0][1]} of {len(cards)} winners were about {repeated[0][0]}")
+    if repeated or stories >= 2:
+        details.append("1 was a story" if stories == 1 else f"{stories} were stories")
+    duration_text = (
         f"Most ran {_whole_percentile(durations, .25)}–"
         f"{_whole_percentile(durations, .75)}s."
     )
+    return f"Last week's pattern: {'; '.join(details)}. {duration_text}" if details else duration_text
 
 
 def load_customer_niche_page(
@@ -296,6 +313,15 @@ def load_customer_niche_page(
         views_floor=niche_views_floor(niche),
     )
     ideas_as_of, short_ideas = load_niche_short_ideas(conn, niche["id"], brand_id)
+    cards_by_video = {str(card.get("video_id") or ""): card for card in cards}
+    for idea in short_ideas:
+        idea["source_title"] = display_short_title(idea.get("source_title"))
+        matching_card = cards_by_video.get(str(idea.get("source_video_id") or ""))
+        if matching_card:
+            idea["source_ratio"] = matching_card["ratio"]
+            idea["source_ratio_display"] = matching_card["ratio_display"]
+        else:
+            idea["source_ratio_display"] = _ratio_display(idea.get("source_ratio"))
     recent_shorts = load_brand_recent_shorts(conn, brand_id, niche["id"])
     top_in_niche_ratio = max((float(card.get("ratio") or 0) for card in cards), default=0.0)
     top_in_niche_display = (

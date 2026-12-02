@@ -106,6 +106,52 @@ def test_generate_idea_uses_one_gpt_41_call_and_niche_language():
     assert result["llm_cost_usd"] == pytest.approx(0.0012)
 
 
+def test_health_idea_requires_editorial_beats_not_clinical_instructions():
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            content = json.dumps({
+                "why_it_worked": "A specific misconception hook makes the physician's explanation immediately relevant and easy to follow.",
+                "format": "Tip",
+                "topic_check": {
+                    "same_topic": True,
+                    "fits_niche": True,
+                    "health_safe_structure": True,
+                    "reason": "Same HRT misconception",
+                },
+                "your_version": {
+                    "title": "The HRT mistake I see most",
+                    "first_line": "This HRT assumption deserves a closer look.",
+                    "beats": [
+                        "Name the common HRT misconception",
+                        "Explain the nuance in your words",
+                        "Say when to talk to a doctor",
+                    ],
+                    "ideal_length": "35–50 seconds",
+                },
+            })
+            message = type("Message", (), {"content": content})()
+            choice = type("Choice", (), {"message": message})()
+            usage = type("Usage", (), {"prompt_tokens": 100, "completion_tokens": 50})()
+            return type("Response", (), {"choices": [choice], "usage": usage})()
+
+    client = type("Client", (), {"chat": type("Chat", (), {"completions": Completions()})()})()
+    result = niche_short_ideas._generate_idea(
+        {"title": "The biggest HRT misconception", "duration_s": 42, "outlier_ratio": 8.1},
+        {"transcript": "A physician explains a common misconception using different source wording."},
+        {"slug": "menopause_hormones", "language": "en", "description": "Physician-led menopause education", "core_topics": ["HRT"]},
+        {"channel_name": "Shelley", "channel_description": "Physician explaining hormones", "recent_short_titles": []},
+        client,
+    )
+
+    request = json.loads(calls[0]["messages"][1]["content"])
+    assert request["niche"]["health_medical"] is True
+    assert "never a clinical instruction" in calls[0]["messages"][0]["content"]
+    assert result["beats"][2] == "Say when to talk to a doctor"
+
+
 def test_generate_idea_regenerates_once_when_topic_check_fails():
     calls = []
 

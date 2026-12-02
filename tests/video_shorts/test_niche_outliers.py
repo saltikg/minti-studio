@@ -194,6 +194,59 @@ def test_customer_visible_rows_preserve_niche_floor_screened_results():
     assert niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000) == rows
 
 
+def test_customer_visible_rows_fail_closed_when_topic_verdict_is_missing():
+    rows = [{
+        "youtube_channel_id": "channel-1",
+        "video_id": "unclassified-winner",
+        "views": 50_000,
+        "outlier_ratio": 10,
+        "in_category": None,
+        "engagement": 0.03,
+        "baseline_engagement": 0.03,
+    }]
+
+    assert niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000) == []
+
+
+def test_pattern_without_repeated_theme_or_two_stories_only_shows_duration(monkeypatch):
+    monkeypatch.setattr(niche_outliers, "OPENAI_MODEL", "gpt-4.1-mini")
+
+    class Completions:
+        def create(self, **_kwargs):
+            message = type("Message", (), {"content": json.dumps({"items": [
+                {"video_id": str(index), "theme": f"theme {index}"}
+                for index in range(3)
+            ]})})()
+            choice = type("Choice", (), {"message": message})()
+            usage = type("Usage", (), {"prompt_tokens": 10, "completion_tokens": 5})()
+            return type("Response", (), {"choices": [choice], "usage": usage})()
+
+    client = type("Client", (), {"chat": type("Chat", (), {"completions": Completions()})()})()
+    result = {
+        "niche_id": 1,
+        "as_of": "2026-11-25",
+        "language": "en",
+        "rows": [
+            {
+                "youtube_channel_id": f"channel-{index}",
+                "video_id": str(index),
+                "title": f"Title {index}",
+                "duration_s": 20 + (10 * index),
+                "views": 10_000,
+                "engagement": 0.02,
+                "baseline_engagement": 0.02,
+                "in_category": True,
+                "format_label": "story" if index == 0 else "tip",
+            }
+            for index in range(3)
+        ],
+    }
+
+    pattern = niche_outliers.generate_niche_outlier_pattern(result, client=client)
+
+    assert pattern["pattern_sentence"] == "Most ran 25–35s."
+
+
 def test_topic_classification_uses_one_call_per_short(monkeypatch, tmp_path):
     monkeypatch.setattr(niche_outliers, "OPENAI_MODEL", "gpt-4.1-mini")
     channel_path = tmp_path / "channels" / "UC1.json"
@@ -261,6 +314,7 @@ def test_topic_classification_uses_one_call_per_short(monkeypatch, tmp_path):
     assert "Menopause clinic" not in calls[0]["messages"][1]["content"]
     assert "Video description: " in calls[0]["messages"][1]["content"]
     assert "Hashtags: HRT, #menopause" in calls[0]["messages"][1]["content"]
+    assert "Judge the title first" in calls[0]["messages"][0]["content"]
     description_line = next(
         line for line in calls[0]["messages"][1]["content"].splitlines()
         if line.startswith("Video description:")

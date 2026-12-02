@@ -506,6 +506,18 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
                 [result["niche_id"]],
             ).fetchall()
         }
+        preserved_topics = {
+            str(row[0]): (row[1], row[2], str(row[3]) if row[3] else None)
+            for row in conn.execute(
+                """SELECT video_id,in_category,on_topic,topic_status FROM (
+                       SELECT video_id,in_category,on_topic,topic_status,
+                              ROW_NUMBER() OVER (PARTITION BY video_id ORDER BY as_of DESC) AS row_number
+                       FROM niche_outlier_shorts
+                       WHERE niche_id=? AND in_category IS NOT NULL
+                   ) classified WHERE row_number=1""",
+                [result["niche_id"]],
+            ).fetchall()
+        }
         conn.execute(
             "DELETE FROM niche_outlier_shorts WHERE niche_id = ? AND as_of = ?",
             [result["niche_id"], result["as_of"]],
@@ -518,8 +530,9 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
                     niche_id, as_of, youtube_channel_id, video_id, title,
                     published_at, duration_s, views, baseline, outlier_ratio,
                     engagement, baseline_engagement, signal_type, cohort_start,
-                    age_days, speed_ratio, theme_label, format_label, computed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    age_days, speed_ratio, theme_label, format_label,
+                    in_category, on_topic, topic_status, computed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
                 [
                     row["niche_id"], row["as_of"], row["youtube_channel_id"],
@@ -530,6 +543,7 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
                     row.get("signal_type", "weekly"), row.get("cohort_start"),
                     row.get("age_days"), row.get("speed_ratio"),
                     theme_label, format_label,
+                    *preserved_topics.get(str(row.get("video_id") or ""), (None, None, None)),
                 ],
             )
         conn.commit()
@@ -657,7 +671,7 @@ def load_latest_niche_outliers(
         elif override in {"on_topic", "off_topic"}:
             in_category = override == "on_topic"
         else:
-            in_category = row.get("llm_in_category") is not False
+            in_category = row.get("llm_in_category") is True
         row["in_category"] = in_category
         row["on_topic"] = in_category
         row["topic_status"] = "on_topic" if in_category else "off_topic"
@@ -679,7 +693,7 @@ def customer_visible_outlier_rows(
     eligible = []
     for row in rows:
         if (
-            row.get("in_category", row.get("on_topic")) is False
+            row.get("in_category", row.get("on_topic")) is not True
             or int(row.get("views") or 0) < views_floor
         ):
             continue
@@ -818,13 +832,19 @@ def generate_niche_outlier_pattern(
     repeated = [item for item in repeated if item[1] >= 2]
     stories = sum(str(row.get("format_label") or "") == "story" for row in source_rows)
     story_text = "1 was a story" if stories == 1 else f"{stories} were stories"
-    theme_text = f"{repeated[0][1]} of {len(source_rows)} winners were about {repeated[0][0]}; " if repeated else ""
+    theme_text = f"{repeated[0][1]} of {len(source_rows)} winners were about {repeated[0][0]}" if repeated else ""
+    details = [theme_text]
+    if repeated or stories >= 2:
+        details.append(story_text)
+    lead = "; ".join(part for part in details if part)
+    sentence = (
+        f"Last week's pattern: {lead}. Most ran {p25}–{p75}s."
+        if lead else f"Most ran {p25}–{p75}s."
+    )
     return {
         "niche_id": result["niche_id"],
         "as_of": result["as_of"],
-        "pattern_sentence": (
-            f"Last week's pattern: {theme_text}{story_text}. Most ran {p25}–{p75}s."
-        ),
+        "pattern_sentence": sentence,
         "model": OPENAI_MODEL,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
@@ -975,7 +995,12 @@ def classify_niche_outlier_topics(
                     "content": (
                         "Decide whether this Short belongs in the supplied category definition. "
                         "Return JSON only: {\"in_category\":true|false}. Use the definition as "
-                        "the sole taxonomy source; core and adjacent topics count as in-category."
+                        "the sole taxonomy source; core and adjacent topics count only when this specific "
+                        "Short is actually about one of them. Judge the title first. The creator or channel "
+                        "being niche-relevant is never enough. Description and tags may clarify an ambiguous "
+                        "title, but must not override a title that clearly names an unrelated subject. Reject "
+                        "unrelated recipes/cooking, general first aid, household, or lifestyle topics unless "
+                        "the supplied definition explicitly includes them."
                     ),
                 },
                 {

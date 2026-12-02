@@ -74,6 +74,23 @@ def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():
     assert customer_niche.display_short_title("#menopause #HRT") == "#menopause #HRT"
 
 
+def test_pattern_line_handles_story_grammar_and_suppresses_weak_summary():
+    one_story = [
+        {"theme_label": "theme one", "format_label": "story", "duration_s": 30},
+        {"theme_label": "theme two", "format_label": "tip", "duration_s": 50},
+    ]
+    assert customer_niche._pattern_line(one_story) == "Most ran 35–45s."
+
+    repeated_theme = [
+        {"theme_label": "HRT safety", "format_label": "story", "duration_s": 30},
+        {"theme_label": "HRT safety", "format_label": "tip", "duration_s": 50},
+    ]
+    assert customer_niche._pattern_line(repeated_theme) == (
+        "Last week's pattern: 2 of 2 winners were about HRT safety; "
+        "1 was a story. Most ran 35–45s."
+    )
+
+
 def test_top_outlier_cards_filters_promoted_and_caps_channels():
     pool = {
         "UC1": {"title": "Channel One"},
