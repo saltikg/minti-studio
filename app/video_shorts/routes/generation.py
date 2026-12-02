@@ -25705,19 +25705,24 @@ def admin_scheduled_shorts():
         load_scheduled_shorts,
     )
 
-    include_all_brands = str(request.args.get("scope") or "").strip().lower() == "all"
     selected_brand_id = str(request.args.get("brand") or "").strip()
+    if selected_brand_id.lower() == "all":
+        selected_brand_id = ""
     selected_platform = str(request.args.get("platform") or "").strip().lower()
-    if selected_brand_id and not include_all_brands:
-        # A customer-workspace link may only select the exact converted customer
-        # tenant that the existing admin-operation scope resolver revalidates.
-        _require_admin_operation_scope(
-            brand_id=selected_brand_id,
-            workspace_kind="customer",
-        )
+    if selected_platform not in {"youtube", "instagram", "facebook"}:
+        selected_platform = ""
+    initial_view = str(request.args.get("view") or "").strip().lower()
+    if initial_view not in {"week", "month", "list"}:
+        initial_view = ""
+    initial_date = str(request.args.get("date") or "").strip()
+    try:
+        datetime.strptime(initial_date, "%Y-%m-%d")
+    except ValueError:
+        initial_date = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+    problems_only = str(request.args.get("problems") or "").strip() == "1"
     conn = get_db_readonly()
     try:
-        if selected_brand_id and include_all_brands:
+        if selected_brand_id:
             brand_exists = conn.execute(
                 "SELECT 1 FROM shorts_brands WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR) LIMIT 1",
                 [selected_brand_id],
@@ -25725,16 +25730,24 @@ def admin_scheduled_shorts():
             if not brand_exists:
                 abort(404)
         schedule_items = load_scheduled_shorts(conn)
+        brand_options = [
+            {"id": str(row[0]), "name": str(row[1] or "Untitled brand")}
+            for row in conn.execute(
+                "SELECT CAST(id AS VARCHAR), name FROM shorts_brands ORDER BY lower(name), id"
+            ).fetchall()
+        ]
     finally:
         conn.close()
     page_data = filter_scheduled_shorts(
         schedule_items,
-        include_all_brands=include_all_brands,
+        include_all_brands=True,
         brand_id=selected_brand_id,
         platform=selected_platform,
+        problems_only=problems_only,
     )
-    initial_week = str(request.args.get("week") or "").strip()
-    page_data["initial_week"] = initial_week if re.fullmatch(r"\d{4}-\d{2}-\d{2}", initial_week) else ""
+    page_data["brand_options"] = brand_options
+    page_data["initial_view"] = initial_view
+    page_data["initial_date"] = initial_date
     acting_admin_id = str(current_user.get("id") or "").strip()
     for item in [*page_data["upcoming"], *page_data["published"]]:
         video_pk = item.get("video_pk")
@@ -25754,6 +25767,84 @@ def admin_scheduled_shorts():
         "shorts_admin_scheduled_shorts.html",
         admin_title="Scheduled Shorts",
         **page_data,
+    )
+
+
+@video_shorts_bp.route("/admin/scheduled-shorts/data", methods=["GET"])
+def admin_scheduled_shorts_data():
+    """Return calendar posts for one explicit Pacific-time date range."""
+    current_user = getattr(g, "vs_current_user", None) or {}
+    if str(current_user.get("role") or "").strip().lower() != "admin":
+        abort(403)
+
+    from app.video_shorts.services.admin_scheduled_shorts import (
+        filter_scheduled_shorts,
+        load_scheduled_shorts,
+    )
+
+    start_text = str(request.args.get("start") or "").strip()
+    end_text = str(request.args.get("end") or "").strip()
+    try:
+        pt = ZoneInfo("America/Los_Angeles")
+        range_start = datetime.strptime(start_text, "%Y-%m-%d").replace(tzinfo=pt)
+        range_end = datetime.strptime(end_text, "%Y-%m-%d").replace(tzinfo=pt)
+    except ValueError:
+        return jsonify(success=False, message="Valid start and end dates are required."), 400
+    range_days = (range_end.date() - range_start.date()).days
+    if range_days < 1 or range_days > 50:
+        return jsonify(success=False, message="The calendar range must be between 1 and 50 days."), 400
+
+    selected_brand_id = str(request.args.get("brand") or "").strip()
+    if selected_brand_id.lower() == "all":
+        selected_brand_id = ""
+    selected_platform = str(request.args.get("platform") or "").strip().lower()
+    if selected_platform not in {"youtube", "instagram", "facebook"}:
+        selected_platform = ""
+    problems_only = str(request.args.get("problems") or "").strip() == "1"
+    conn = get_db_readonly()
+    try:
+        if selected_brand_id and not conn.execute(
+            "SELECT 1 FROM shorts_brands WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR) LIMIT 1",
+            [selected_brand_id],
+        ).fetchone():
+            abort(404)
+        schedule_items = load_scheduled_shorts(
+            conn,
+            range_start=range_start,
+            range_end=range_end,
+        )
+    finally:
+        conn.close()
+
+    page_data = filter_scheduled_shorts(
+        schedule_items,
+        include_all_brands=True,
+        brand_id=selected_brand_id,
+        platform=selected_platform,
+        problems_only=problems_only,
+    )
+    acting_admin_id = str(current_user.get("id") or "").strip()
+    editor_urls = {}
+    for item in schedule_items:
+        video_pk = item.get("video_pk")
+        if not video_pk:
+            editor_url = ""
+        elif item.get("has_customer_workspace"):
+            editor_url = url_for(
+                "video_shorts_bp.admin_operation_generate_customer_short",
+                brand_id=item["brand_id"],
+                video_pk=video_pk,
+            )
+        elif item.get("owner_user_id") == acting_admin_id:
+            editor_url = url_for("video_shorts_bp.generate_short", video_pk=video_pk)
+        else:
+            editor_url = ""
+        editor_urls[item["id"]] = editor_url
+    return jsonify(
+        success=True,
+        posts=page_data["week_posts"],
+        all_posts=page_data["calendar_all_posts"],
+        editor_urls=editor_urls,
     )
 
 

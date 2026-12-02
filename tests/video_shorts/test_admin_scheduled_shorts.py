@@ -92,7 +92,7 @@ def test_admin_schedule_data_is_read_only_filtered_and_sorted():
     assert default["upcoming_post_count"] == 2
     assert default["published_count"] == 1
     assert default["published_post_count"] == 1
-    assert default["problem_count"] == 1
+    assert default["problem_count"] == 0
     assert default["upcoming"][0]["is_mismatch"] is True
     assert default["upcoming"][0]["platforms"][0]["channel_name"] == "Customer YouTube"
     assert default["upcoming"][0]["publish_time_label"] == "Mon Nov 2, 9:00 AM"
@@ -142,6 +142,45 @@ def test_different_platform_days_stay_distinct_in_week_and_list_summary():
     assert post_dates == {"youtube": "2026-11-02", "instagram": "2026-11-03"}
 
 
+def test_calendar_range_includes_old_published_posts_and_filters_in_sql():
+    conn = _database()
+    conn.execute(
+        "UPDATE shorts_facebook_queue SET publish_at = ?, published_at = ? WHERE id = 'fb-published'",
+        [datetime(2026, 9, 14, 17, 0), datetime(2026, 9, 14, 17, 5)],
+    )
+
+    list_items = load_scheduled_shorts(conn, now=NOW)
+    assert all(item["section"] != "published" for item in list_items)
+
+    range_items = load_scheduled_shorts(
+        conn,
+        now=NOW,
+        range_start=datetime(2026, 9, 14, tzinfo=timezone.utc),
+        range_end=datetime(2026, 9, 15, tzinfo=timezone.utc),
+    )
+    page = filter_scheduled_shorts(range_items, include_all_brands=True)
+
+    assert len(range_items) == 1
+    assert range_items[0]["section"] == "range"
+    assert [post["id"] for post in page["week_posts"]] == ["fb-published"]
+    assert page["week_posts"][0]["status_key"] == "published"
+
+
+def test_problem_filter_preserves_unfiltered_summary_count():
+    conn = _database()
+    conn.execute("UPDATE shorts_instagram_queue SET status = 'failed' WHERE id = 'ig-mismatch'")
+    page = filter_scheduled_shorts(
+        load_scheduled_shorts(conn, now=NOW),
+        include_all_brands=True,
+        problems_only=True,
+    )
+
+    assert page["problem_count"] == 1
+    assert page["upcoming_count"] == 1
+    assert page["published_count"] == 0
+    assert all(item["has_failed"] for item in page["upcoming"])
+
+
 def test_admin_schedule_template_marks_target_mismatch_red():
     app = Flask(__name__)
     app.secret_key = "test-secret"
@@ -157,6 +196,8 @@ def test_admin_schedule_template_marks_target_mismatch_red():
         html = app.jinja_env.get_template("shorts_admin_scheduled_shorts.html").render(
             vs_current_user={"id": "admin", "role": "admin"},
             vs_admin_new_users_badge_count=0,
+            initial_view="month",
+            initial_date="2026-11-01",
             **page_data,
         )
 
@@ -174,6 +215,18 @@ def test_admin_schedule_template_marks_target_mismatch_red():
     assert 'data-view-mode="week"' in html
     assert 'data-view-mode="month"' in html
     assert 'data-view-mode="list"' in html
+    assert 'data-problems-toggle' in html
+    assert '>All brands</option>' in html
+    assert 'scheduledCalendarDataUrl = "/video_shorts/admin/scheduled-shorts/data"' in html
+    assert "url.searchParams.set('view', currentMode)" in html
+    assert "url.searchParams.set('brand'" in html
+    assert "url.searchParams.set('platform'" in html
+    assert "url.searchParams.set('date'" in html
+    assert "fetchCalendarPosts" in html
+    assert "window.addEventListener('popstate'" in html
+    assert 'name="scope"' not in html
+    assert '>Apply<' not in html
+    assert '>Reset<' not in html
     assert "adminScheduledShortsView" in html
     assert "localStorage.getItem" in html
     assert "localStorage.setItem" in html
@@ -192,7 +245,7 @@ def test_admin_schedule_template_marks_target_mismatch_red():
     assert "closeCalendarPopovers" in html
     assert "Click a Short to reschedule, unschedule or open it in the editor." in html
     assert "const clipPostsFor" in html
-    assert "const calendarAllPosts" in html
+    assert "let calendarAllPosts" in html
     assert "openClipPopover(card, post)" in html
     assert "Open in editor →" in html
     assert "Uploaded to YouTube 🔒" in html
@@ -320,7 +373,7 @@ def test_admin_instagram_edit_is_brand_scoped_and_uses_latest_clip(monkeypatch):
         method="POST",
         json={
             "action": "edit", "platform": "instagram", "post_id": "ig-1",
-            "brand_id": "brand-a", "publish_at": "2026-11-22T10:00",
+            "brand_id": "brand-a", "publish_at": "2027-11-22T10:00",
         },
     ):
         g.vs_current_user = {"id": "admin", "role": "admin"}
@@ -344,7 +397,23 @@ def test_customer_workspace_has_tenant_filtered_scheduled_link():
     assert ">Scheduled</a>" in template
 
 
+class _ReadOnlyResult:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
 class _ReadOnlyConnection:
+    def execute(self, sql, params=None):
+        if "SELECT 1 FROM shorts_brands" in sql:
+            return _ReadOnlyResult([(1,)])
+        return _ReadOnlyResult([])
+
     def close(self):
         pass
 
@@ -371,7 +440,40 @@ def test_admin_schedule_route_is_200_for_admin_and_403_for_non_admin(monkeypatch
         assert error.value.code == 403
 
 
-def test_admin_schedule_brand_filter_revalidates_customer_scope(monkeypatch):
+def test_admin_schedule_data_requires_admin_and_passes_explicit_pt_range(monkeypatch):
+    app = Flask(__name__)
+    app.secret_key = "test-secret"
+    app.register_blueprint(video_shorts_bp)
+    captured = {}
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadOnlyConnection())
+
+    def _load(_conn, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(
+        "app.video_shorts.services.admin_scheduled_shorts.load_scheduled_shorts",
+        _load,
+    )
+
+    path = "/video_shorts/admin/scheduled-shorts/data?start=2026-11-30&end=2027-01-04&brand=all&platform=all"
+    with app.test_request_context(path):
+        g.vs_current_user = {"id": "admin", "role": "admin"}
+        response = app.make_response(generation.admin_scheduled_shorts_data())
+        assert response.status_code == 200
+        assert response.get_json()["posts"] == []
+
+    assert captured["range_start"].tzinfo.key == "America/Los_Angeles"
+    assert captured["range_start"].strftime("%Y-%m-%d") == "2026-11-30"
+    assert captured["range_end"].strftime("%Y-%m-%d") == "2027-01-04"
+
+    with app.test_request_context(path):
+        g.vs_current_user = {"id": "member", "role": "member"}
+        with pytest.raises(Forbidden):
+            generation.admin_scheduled_shorts_data()
+
+
+def test_admin_schedule_brand_filter_is_admin_scoped_and_validates_brand(monkeypatch):
     app = Flask(__name__)
     app.secret_key = "test-secret"
     app.register_blueprint(video_shorts_bp)
@@ -392,4 +494,4 @@ def test_admin_schedule_brand_filter_revalidates_customer_scope(monkeypatch):
         g.vs_current_user = {"id": "admin", "role": "admin"}
         assert app.make_response(generation.admin_scheduled_shorts()).status_code == 200
 
-    assert checked == [{"brand_id": "customer-brand", "workspace_kind": "customer"}]
+    assert checked == []

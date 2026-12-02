@@ -74,10 +74,15 @@ def _rows(conn, sql: str, params: Optional[list[Any]] = None) -> list[dict[str, 
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
 
-def _table_rows(conn, table_name: str, sql: str) -> list[dict[str, Any]]:
+def _table_rows(
+    conn,
+    table_name: str,
+    sql: str,
+    params: Optional[list[Any]] = None,
+) -> list[dict[str, Any]]:
     if not table_columns(conn, table_name):
         return []
-    return _rows(conn, sql)
+    return _rows(conn, sql, params)
 
 
 def _status(raw_status: Any) -> tuple[str, str]:
@@ -302,6 +307,7 @@ def _build_item(
         "is_mismatch": mismatch,
         "status_key": status_key,
         "status_label": status_label,
+        "is_failed": status_key in {"blocked", "failed"},
         "is_problem": mismatch or status_key in {"blocked", "failed"},
         "publish_at": publish_dt,
         "publish_at_iso": publish_dt.isoformat().replace("+00:00", "Z") if publish_dt else "",
@@ -341,6 +347,7 @@ def _group_platform_items(
     *,
     now_utc: datetime,
     published_cutoff: datetime,
+    include_history: bool = False,
 ) -> list[dict[str, Any]]:
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for item in items:
@@ -400,7 +407,9 @@ def _group_platform_items(
             (item["event_at"] for item in platforms if item.get("event_at")),
             default=None,
         )
-        if has_scheduled:
+        if include_history:
+            section = "range"
+        elif has_scheduled:
             section = "upcoming"
         elif recent_event and recent_event >= published_cutoff:
             section = "published"
@@ -408,6 +417,7 @@ def _group_platform_items(
             continue
 
         is_problem = any(item["is_problem"] for item in platforms)
+        has_failed = any(item["is_failed"] for item in platforms)
         shorts.append(
             {
                 "id": "|".join(group_key),
@@ -425,6 +435,7 @@ def _group_platform_items(
                 "post_count": len(platforms),
                 "problem_post_count": sum(1 for item in platforms if item["is_problem"]),
                 "is_problem": is_problem,
+                "has_failed": has_failed,
                 "is_mismatch": is_problem,
                 "publish_at": earliest_time,
                 "publish_time_label": _pt_label(earliest_time),
@@ -439,10 +450,27 @@ def _group_platform_items(
     return shorts
 
 
-def load_scheduled_shorts(conn, *, now: Optional[datetime] = None) -> list[dict[str, Any]]:
+def load_scheduled_shorts(
+    conn,
+    *,
+    now: Optional[datetime] = None,
+    range_start: Optional[datetime] = None,
+    range_end: Optional[datetime] = None,
+) -> list[dict[str, Any]]:
     """Return one row per generated Short with its platform posts grouped."""
     now_utc = _utc(now) or datetime.now(timezone.utc)
     published_cutoff = now_utc - timedelta(days=7)
+    start_utc = _utc(range_start)
+    end_utc = _utc(range_end)
+    if bool(start_utc) != bool(end_utc) or (start_utc and end_utc and start_utc >= end_utc):
+        raise ValueError("A valid start and end are required together.")
+    range_clause = " AND publish_at >= ? AND publish_at < ?" if start_utc else ""
+    # Schedule columns are stored as naive UTC timestamps in both supported databases.
+    range_params = (
+        [start_utc.replace(tzinfo=None), end_utc.replace(tzinfo=None)]
+        if start_utc and end_utc
+        else []
+    )
     (
         users,
         brands,
@@ -465,7 +493,9 @@ def load_scheduled_shorts(conn, *, now: Optional[datetime] = None) -> list[dict[
                status, publish_at, {upload_due_select}, youtube_video_id, {resumable_select}, updated_at
         FROM shorts_youtube_schedules
         WHERE lower(status) NOT IN ('cancelled', 'canceled')
+        {range_clause}
         """,
+        range_params,
     )
     for row in youtube_rows:
         owner, brand, token_key = _scope(row.get("user_id"), row.get("brand_id"))
@@ -513,6 +543,7 @@ def load_scheduled_shorts(conn, *, now: Optional[datetime] = None) -> list[dict[
                    published_at, instagram_media_id, permalink, updated_at
             FROM shorts_instagram_queue
             WHERE lower(status) NOT IN ('cancelled', 'canceled')
+            {range_clause}
             """,
             "instagram_business_account_id",
             "instagram_username",
@@ -527,12 +558,13 @@ def load_scheduled_shorts(conn, *, now: Optional[datetime] = None) -> list[dict[
                    facebook_video_id, permalink, updated_at
             FROM shorts_facebook_queue
             WHERE lower(status) NOT IN ('cancelled', 'canceled')
+            {range_clause}
             """,
             "page_id",
             "page_name",
         ),
     ):
-        for row in _table_rows(conn, table_name, query):
+        for row in _table_rows(conn, table_name, query.format(range_clause=range_clause), range_params):
             owner, brand, token_key = _scope(row.get("user_id"), row.get("brand_id"))
             source_video_id = str(row.get("video_id") or "").strip()
             video = videos_by_scope_source.get((owner, brand, source_video_id))
@@ -562,7 +594,12 @@ def load_scheduled_shorts(conn, *, now: Optional[datetime] = None) -> list[dict[
             )
             items.append(item)
 
-    return _group_platform_items(items, now_utc=now_utc, published_cutoff=published_cutoff)
+    return _group_platform_items(
+        items,
+        now_utc=now_utc,
+        published_cutoff=published_cutoff,
+        include_history=bool(start_utc),
+    )
 
 
 def filter_scheduled_shorts(
@@ -571,6 +608,7 @@ def filter_scheduled_shorts(
     include_all_brands: bool,
     brand_id: str = "",
     platform: str = "",
+    problems_only: bool = False,
 ) -> dict[str, Any]:
     platform = str(platform or "").strip().lower()
     if platform not in {"youtube", "instagram", "facebook"}:
@@ -585,12 +623,22 @@ def filter_scheduled_shorts(
         },
         key=lambda value: value[1].lower(),
     )
-    filtered = [
+    selected = [
         item
         for item in scope_items
         if (not brand_id or item["brand_id"] == brand_id)
         and (not platform or platform in item["platform_names"])
     ]
+    def scoped_posts(item: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            post for post in item["platforms"]
+            if not platform or post["platform"] == platform
+        ]
+
+    def has_scoped_failure(item: dict[str, Any]) -> bool:
+        return any(post["is_failed"] for post in scoped_posts(item))
+
+    filtered = [item for item in selected if not problems_only or has_scoped_failure(item)]
     upcoming = sorted(
         (item for item in filtered if item["section"] == "upcoming"),
         key=lambda item: item["publish_at"] or datetime.max.replace(tzinfo=timezone.utc),
@@ -626,7 +674,7 @@ def filter_scheduled_shorts(
 
     week_posts = []
     calendar_all_posts = []
-    for item in [*upcoming, *published]:
+    for item in filtered:
         for post in item["platforms"]:
             serialized = calendar_post(item, post)
             calendar_all_posts.append(serialized)
@@ -638,14 +686,17 @@ def filter_scheduled_shorts(
         "published": published,
         "brand_options": [{"id": item[0], "name": item[1]} for item in brand_options],
         "upcoming_count": len(upcoming),
-        "upcoming_post_count": sum(item["post_count"] for item in upcoming),
+        "upcoming_post_count": sum(len(scoped_posts(item)) for item in upcoming),
         "published_count": len(published),
-        "published_post_count": sum(item["post_count"] for item in published),
-        "problem_count": sum(1 for item in filtered if item["is_problem"]),
-        "problem_post_count": sum(item["post_count"] for item in filtered if item["is_problem"]),
+        "published_post_count": sum(len(scoped_posts(item)) for item in published),
+        "problem_count": sum(1 for item in selected if has_scoped_failure(item)),
+        "problem_post_count": sum(
+            1 for item in selected for post in scoped_posts(item) if post["is_failed"]
+        ),
         "platform": platform,
         "brand_id": brand_id,
         "include_all_brands": include_all_brands,
+        "problems_only": bool(problems_only),
         "week_posts": week_posts,
         "calendar_all_posts": calendar_all_posts,
     }

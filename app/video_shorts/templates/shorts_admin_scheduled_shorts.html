@@ -15,11 +15,17 @@
       margin-bottom: 18px;
     }
     .scheduled-counter {
+      width: 100%;
       padding: 16px 18px;
       border: 1px solid rgba(255, 255, 255, 0.08);
       border-radius: 14px;
+      color: inherit;
       background: rgba(255, 255, 255, 0.035);
+      text-align: left;
     }
+    button.scheduled-counter { cursor: pointer; }
+    button.scheduled-counter:hover { border-color: rgba(252, 165, 165, 0.42); background: rgba(239, 68, 68, 0.08); }
+    button.scheduled-counter[aria-pressed="true"] { border-color: rgba(252, 165, 165, 0.72); background: rgba(239, 68, 68, 0.14); box-shadow: inset 0 0 0 1px rgba(252, 165, 165, 0.18); }
     .scheduled-counter-label {
       color: rgba(255, 255, 255, 0.52);
       font-size: 0.72rem;
@@ -41,20 +47,6 @@
       font-weight: 600;
     }
     .scheduled-counter.is-problem .scheduled-counter-value { color: #fca5a5; }
-    .scheduled-filters {
-      display: grid;
-      grid-template-columns: minmax(180px, 1fr) minmax(160px, 220px) auto auto;
-      gap: 12px;
-      align-items: end;
-      margin-bottom: 18px;
-    }
-    .scheduled-toggle {
-      display: flex;
-      align-items: center;
-      min-height: 38px;
-      gap: 9px;
-      white-space: nowrap;
-    }
     .scheduled-table-wrap { overflow-x: auto; }
     .scheduled-table {
       width: 100%;
@@ -228,13 +220,18 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 12px;
-      margin-bottom: 16px;
+      margin-bottom: 10px;
     }
+    .scheduled-toolbar-filters,
+    .scheduled-toolbar-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .scheduled-toolbar-filters .form-select { width: auto; min-width: 150px; max-width: 230px; }
+    .scheduled-toolbar-filters .scheduled-brand-select { min-width: 190px; }
     .scheduled-view-toggle { display: inline-flex; gap: 4px; padding: 4px; border-radius: 10px; background: rgba(255,255,255,.06); }
     .scheduled-view-toggle button[aria-pressed="true"] { color: #fff; background: #2563eb; border-color: #2563eb; }
-    .scheduled-week-nav { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
-    .scheduled-week-label { min-width: 170px; color: rgba(255,255,255,.9); font-weight: 700; text-align: center; }
+    .scheduled-week-nav { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+    .scheduled-week-label { min-width: 150px; color: rgba(255,255,255,.9); font-weight: 700; text-align: left; }
     .scheduled-week-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
     .scheduled-calendar-grid {
       display: grid;
@@ -273,7 +270,7 @@
     .scheduled-week-card:focus-within { border-color: rgba(147,197,253,.55); background: rgba(255,255,255,.09); }
     .scheduled-week-thumb { width: 34px; height: 34px; border-radius: 6px; object-fit: cover; background: rgba(255,255,255,.07); }
     .scheduled-week-time { display: flex; align-items: center; gap: 5px; font-size: .72rem; font-weight: 700; }
-    .scheduled-week-title { overflow: hidden; margin-top: 2px; font-size: .72rem; text-overflow: ellipsis; white-space: nowrap; }
+    .scheduled-week-title { overflow: hidden; margin-top: 2px; font-size: .75rem; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
     .scheduled-week-brand { overflow: hidden; color: rgba(255,255,255,.48); font-size: .64rem; text-overflow: ellipsis; white-space: nowrap; }
     .scheduled-day-platforms { display: flex; align-items: flex-start; gap: 3px; }
     .scheduled-day-platform {
@@ -304,7 +301,8 @@
     .scheduled-week-popover-title { margin-bottom: 5px; font-size: .82rem; font-weight: 700; }
     .scheduled-week-popover-date { color: rgba(255,255,255,.58); font-size: .72rem; }
     .scheduled-week-popover-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
-    .scheduled-calendar-hint { margin: -4px 0 12px; color: rgba(255,255,255,.48); font-size: .76rem; }
+    .scheduled-calendar-hint { margin: 0 0 12px; color: rgba(255,255,255,.48); font-size: .76rem; }
+    .scheduled-calendar-error { margin-bottom: 10px; color: #fca5a5; font-size: .78rem; }
     .scheduled-detail-head { display: grid; grid-template-columns: 70px minmax(0,1fr); align-items: center; gap: 11px; margin-bottom: 12px; }
     .scheduled-detail-thumb { width: 70px; height: 44px; border-radius: 8px; object-fit: cover; background: rgba(255,255,255,.07); }
     .scheduled-detail-thumb.scheduled-thumb-placeholder { display: grid; width: 70px; height: 44px; place-items: center; }
@@ -325,9 +323,17 @@
     .scheduled-day-popover-list { max-height: min(520px, 70vh); overflow-y: auto; }
     @media (max-width: 900px) {
       .scheduled-counters { grid-template-columns: 1fr; }
-      .scheduled-filters { grid-template-columns: 1fr; }
-      .scheduled-view-toolbar { align-items: flex-start; flex-direction: column; }
+      .scheduled-view-toolbar { align-items: flex-start; }
+      .scheduled-toolbar-filters { flex: 1 1 100%; }
+      .scheduled-view-toggle { order: 2; }
+      .scheduled-toolbar-nav { order: 3; }
       .scheduled-week-nav { justify-content: flex-start; }
+    }
+    @media (max-width: 680px) {
+      .scheduled-toolbar-filters .form-select { flex: 1 1 145px; min-width: 0; max-width: none; }
+      .scheduled-view-toggle { flex: 1 1 auto; }
+      .scheduled-toolbar-nav { flex: 1 1 100%; }
+      .scheduled-week-label { min-width: 0; }
     }
     @media (max-width: 600px) {
       .scheduled-month-grid .scheduled-week-card { grid-template-columns: 1fr auto; }
@@ -435,19 +441,6 @@
 
 {% block content %}
   <div class="scheduled-page-shell">
-  <div class="scheduled-view-toolbar">
-    <div class="scheduled-view-toggle" aria-label="Schedule view">
-      <button class="btn btn-sm btn-outline-light" type="button" data-view-mode="week" aria-pressed="true">Week</button>
-      <button class="btn btn-sm btn-outline-light" type="button" data-view-mode="month" aria-pressed="false">Month</button>
-      <button class="btn btn-sm btn-outline-light" type="button" data-view-mode="list" aria-pressed="false">List</button>
-    </div>
-    <div class="scheduled-week-nav" data-week-nav>
-      <button class="btn btn-sm btn-outline-light" type="button" data-week-step="-1" aria-label="Previous week">←</button>
-      <button class="btn btn-sm btn-outline-light" type="button" data-this-week>This week</button>
-      <div class="scheduled-week-label" data-week-label></div>
-      <button class="btn btn-sm btn-outline-light" type="button" data-week-step="1" aria-label="Next week">→</button>
-    </div>
-  </div>
   <div class="scheduled-counters">
     <div class="scheduled-counter">
       <div class="scheduled-counter-label">Upcoming</div>
@@ -457,44 +450,47 @@
       <div class="scheduled-counter-label">Published (7d)</div>
       <div class="scheduled-counter-value"><span>{{ published_count }}</span><span class="scheduled-counter-posts">· {{ published_post_count }} posts</span></div>
     </div>
-    <div class="scheduled-counter is-problem">
+    <button class="scheduled-counter is-problem" type="button" data-problems-toggle aria-pressed="{{ 'true' if problems_only else 'false' }}">
       <div class="scheduled-counter-label">Problems</div>
       <div class="scheduled-counter-value"><span>{{ problem_count }}</span><span class="scheduled-counter-posts">· {{ problem_post_count }} posts</span></div>
-    </div>
+    </button>
   </div>
 
   <section class="vs-admin-card p-3 p-lg-4">
-    <form method="get" class="scheduled-filters" id="scheduled-short-filters">
-      <input type="hidden" name="week" value="{{ initial_week }}" data-week-filter>
-      <div>
-        <label class="form-label" for="scheduled-brand">Brand</label>
-        <select class="form-select" id="scheduled-brand" name="brand">
-          <option value="">All visible brands</option>
+    <div class="scheduled-view-toolbar">
+      <div class="scheduled-toolbar-filters">
+        <label class="visually-hidden" for="scheduled-brand">Brand</label>
+        <select class="form-select form-select-sm scheduled-brand-select" id="scheduled-brand" name="brand">
+          <option value="">All brands</option>
           {% for option in brand_options %}
             <option value="{{ option.id }}" {% if option.id == brand_id %}selected{% endif %}>{{ option.name }}</option>
           {% endfor %}
         </select>
-      </div>
-      <div>
-        <label class="form-label" for="scheduled-platform">Platform</label>
-        <select class="form-select" id="scheduled-platform" name="platform">
+        <label class="visually-hidden" for="scheduled-platform">Platform</label>
+        <select class="form-select form-select-sm" id="scheduled-platform" name="platform">
           <option value="">All platforms</option>
           <option value="youtube" {% if platform == 'youtube' %}selected{% endif %}>YouTube</option>
           <option value="instagram" {% if platform == 'instagram' %}selected{% endif %}>Instagram</option>
           <option value="facebook" {% if platform == 'facebook' %}selected{% endif %}>Facebook</option>
         </select>
       </div>
-      <label class="scheduled-toggle">
-        <input class="form-check-input" type="checkbox" name="scope" value="all" {% if include_all_brands %}checked{% endif %} onchange="this.form.submit()">
-        <span>All brands</span>
-      </label>
-      <div class="d-flex gap-2">
-        <button class="btn btn-primary" type="submit">Apply</button>
-        <a class="btn btn-outline-light" href="{{ url_for('video_shorts_bp.admin_scheduled_shorts') }}">Reset</a>
+      <div class="scheduled-view-toggle" aria-label="Schedule view">
+        <button class="btn btn-sm btn-outline-light" type="button" data-view-mode="week" aria-pressed="false">Week</button>
+        <button class="btn btn-sm btn-outline-light" type="button" data-view-mode="month" aria-pressed="false">Month</button>
+        <button class="btn btn-sm btn-outline-light" type="button" data-view-mode="list" aria-pressed="false">List</button>
       </div>
-    </form>
+      <div class="scheduled-toolbar-nav">
+        <div class="scheduled-week-nav" data-week-nav>
+          <button class="btn btn-sm btn-outline-light" type="button" data-week-step="-1" aria-label="Previous period">←</button>
+          <button class="btn btn-sm btn-outline-light" type="button" data-this-week>Today</button>
+          <button class="btn btn-sm btn-outline-light" type="button" data-week-step="1" aria-label="Next period">→</button>
+          <div class="scheduled-week-label" data-week-label></div>
+        </div>
+      </div>
+    </div>
 
     <div class="scheduled-calendar-hint" data-calendar-hint>Click a Short to reschedule, unschedule or open it in the editor.</div>
+    <div class="scheduled-calendar-error" data-calendar-error hidden></div>
 
     <div data-scheduled-view="week">
       <div class="scheduled-week-scroll">
@@ -544,14 +540,17 @@
 {% block extra_scripts %}
   <script>
     const scheduledPostMutationUrl = {{ url_for('video_shorts_bp.admin_scheduled_short_post')|tojson }};
-    const weekPosts = {{ week_posts|tojson }};
-    const calendarAllPosts = {{ calendar_all_posts|tojson }};
-    const clipEditorUrls = {
+    const scheduledCalendarDataUrl = {{ url_for('video_shorts_bp.admin_scheduled_shorts_data')|tojson }};
+    let weekPosts = [];
+    let calendarAllPosts = [];
+    let clipEditorUrls = {
       {% for item in upcoming %}{{ item.id|tojson }}: {{ item.editor_url|tojson }},{% endfor %}
       {% for item in published %}{{ item.id|tojson }}: {{ item.editor_url|tojson }},{% endfor %}
     };
-    const showWeekBrand = {{ include_all_brands|tojson }};
-    const initialWeek = {{ (initial_week|default(''))|tojson }};
+    const showWeekBrand = {{ (not brand_id)|tojson }};
+    const initialView = {{ (initial_view|default(''))|tojson }};
+    const initialDate = {{ (initial_date|default(''))|tojson }};
+    const problemsOnly = {{ (problems_only|default(false))|tojson }};
     const PT_TIME_ZONE = 'America/Los_Angeles';
 
     const makeElement = (tag, className = '', text = '') => {
@@ -590,7 +589,7 @@
       return addDays(key, -offset);
     };
     const todayPT = ptDateKey(new Date());
-    let selectedMonday = mondayFor(initialWeek || todayPT);
+    let selectedMonday = mondayFor(initialDate || todayPT);
 
     const shortPTTime = (value) => new Intl.DateTimeFormat('en-US', {
       timeZone: PT_TIME_ZONE, hour: 'numeric', minute: '2-digit',
@@ -993,7 +992,59 @@
     };
 
     let currentMode = 'week';
-    let selectedMonth = `${(initialWeek || todayPT).slice(0, 7)}-01`;
+    let selectedMonth = `${(initialDate || todayPT).slice(0, 7)}-01`;
+
+    const visibleRange = () => {
+      if (currentMode === 'week') return {start: selectedMonday, end: addDays(selectedMonday, 7)};
+      const start = mondayFor(selectedMonth);
+      const monthDate = keyDate(selectedMonth);
+      const lastDate = new Date(Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth() + 1, 0, 12));
+      const lastKey = keyFromDate(lastDate);
+      const dayCount = Math.max(35, Math.ceil((Math.round((keyDate(lastKey) - keyDate(start)) / 86400000) + 1) / 7) * 7);
+      return {start, end: addDays(start, dayCount)};
+    };
+
+    const currentDateParam = () => currentMode === 'month' ? selectedMonth : selectedMonday;
+    const updateUrlState = (push = true) => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('view', currentMode);
+      url.searchParams.set('brand', document.querySelector('#scheduled-brand')?.value || 'all');
+      url.searchParams.set('platform', document.querySelector('#scheduled-platform')?.value || 'all');
+      url.searchParams.set('date', currentDateParam());
+      if (problemsOnly) url.searchParams.set('problems', '1');
+      else url.searchParams.delete('problems');
+      url.searchParams.delete('scope');
+      url.searchParams.delete('week');
+      window.history[push ? 'pushState' : 'replaceState']({}, '', url);
+    };
+
+    const fetchCalendarPosts = async () => {
+      if (currentMode === 'list') return;
+      const error = document.querySelector('[data-calendar-error]');
+      error.hidden = true;
+      const range = visibleRange();
+      const url = new URL(scheduledCalendarDataUrl, window.location.origin);
+      url.searchParams.set('start', range.start);
+      url.searchParams.set('end', range.end);
+      url.searchParams.set('brand', document.querySelector('#scheduled-brand')?.value || 'all');
+      url.searchParams.set('platform', document.querySelector('#scheduled-platform')?.value || 'all');
+      if (problemsOnly) url.searchParams.set('problems', '1');
+      try {
+        const response = await fetch(url, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.success) throw new Error(result.message || 'Could not load this calendar range.');
+        weekPosts = Array.isArray(result.posts) ? result.posts : [];
+        calendarAllPosts = Array.isArray(result.all_posts) ? result.all_posts : weekPosts;
+        clipEditorUrls = result.editor_urls || {};
+        renderCalendar();
+      } catch (fetchError) {
+        weekPosts = [];
+        calendarAllPosts = [];
+        renderCalendar();
+        error.textContent = fetchError.message;
+        error.hidden = false;
+      }
+    };
 
     const renderCalendar = (reopenClipKey = '') => {
       if (currentMode === 'list') return;
@@ -1048,33 +1099,32 @@
       document.querySelector('[data-week-label]').textContent = isMonth
         ? new Intl.DateTimeFormat('en-US', {month: 'long', year: 'numeric', timeZone: 'UTC'}).format(keyDate(selectedMonth))
         : `${labelDate(selectedMonday)} – ${labelDate(addDays(selectedMonday, 6))}`;
-      const todayButton = document.querySelector('[data-this-week]');
-      todayButton.textContent = isMonth ? 'This month' : 'This week';
-      const filter = document.querySelector('[data-week-filter]');
-      if (filter) filter.value = isMonth ? selectedMonth : selectedMonday;
-      const url = new URL(window.location.href);
-      url.searchParams.set('week', isMonth ? selectedMonth : selectedMonday);
-      window.history.replaceState({}, '', url);
     };
 
-    const setViewMode = (mode, remember = true) => {
+    const setViewMode = async (mode, remember = true, push = true) => {
       const normalized = ['week', 'month', 'list'].includes(mode) ? mode : 'week';
-      if (normalized === 'month' && currentMode === 'week') selectedMonth = `${selectedMonday.slice(0, 7)}-01`;
+      if (normalized === 'month' && currentMode === 'week') selectedMonth = `${addDays(selectedMonday, 3).slice(0, 7)}-01`;
       if (normalized === 'week' && currentMode === 'month') selectedMonday = mondayFor(selectedMonth);
       currentMode = normalized;
       document.querySelectorAll('[data-scheduled-view]').forEach((view) => { view.hidden = view.dataset.scheduledView !== normalized; });
       document.querySelectorAll('[data-view-mode]').forEach((button) => button.setAttribute('aria-pressed', button.dataset.viewMode === normalized ? 'true' : 'false'));
-      document.querySelector('[data-week-nav]').hidden = normalized === 'list';
-      document.querySelector('[data-calendar-hint]').hidden = normalized === 'list';
+      document.querySelectorAll('[data-week-step], [data-this-week]').forEach((control) => { control.hidden = normalized === 'list'; });
       if (remember) {
         try { localStorage.setItem('adminScheduledShortsView', normalized); } catch (_error) {}
       }
-      renderCalendar();
+      if (push) updateUrlState(true);
+      if (normalized === 'list') {
+        document.querySelector('[data-week-label]').textContent = 'Upcoming + last 7 days';
+      } else {
+        await fetchCalendarPosts();
+      }
     };
-    let initialMode = 'week';
-    try { initialMode = localStorage.getItem('adminScheduledShortsView') || 'week'; } catch (_error) {}
+    let initialMode = initialView;
+    if (!initialMode) {
+      try { initialMode = localStorage.getItem('adminScheduledShortsView') || 'week'; } catch (_error) { initialMode = 'week'; }
+    }
     document.querySelectorAll('[data-view-mode]').forEach((button) => button.addEventListener('click', () => setViewMode(button.dataset.viewMode)));
-    document.querySelectorAll('[data-week-step]').forEach((button) => button.addEventListener('click', () => {
+    document.querySelectorAll('[data-week-step]').forEach((button) => button.addEventListener('click', async () => {
       const step = Number(button.dataset.weekStep);
       if (currentMode === 'month') {
         const date = keyDate(selectedMonth);
@@ -1082,14 +1132,33 @@
       } else {
         selectedMonday = addDays(selectedMonday, step * 7);
       }
-      renderCalendar();
+      updateUrlState(true);
+      await fetchCalendarPosts();
     }));
-    document.querySelector('[data-this-week]')?.addEventListener('click', () => {
+    document.querySelector('[data-this-week]')?.addEventListener('click', async () => {
       if (currentMode === 'month') selectedMonth = `${todayPT.slice(0, 7)}-01`;
       else selectedMonday = mondayFor(todayPT);
-      renderCalendar();
+      updateUrlState(true);
+      await fetchCalendarPosts();
     });
-    setViewMode(initialMode, false);
+    const reloadForFilter = () => {
+      updateUrlState(false);
+      window.location.assign(window.location.href);
+    };
+    document.querySelector('#scheduled-brand')?.addEventListener('change', reloadForFilter);
+    document.querySelector('#scheduled-platform')?.addEventListener('change', reloadForFilter);
+    document.querySelector('[data-problems-toggle]')?.addEventListener('click', () => {
+      const url = new URL(window.location.href);
+      if (problemsOnly) url.searchParams.delete('problems');
+      else url.searchParams.set('problems', '1');
+      url.searchParams.set('view', currentMode);
+      url.searchParams.set('brand', document.querySelector('#scheduled-brand')?.value || 'all');
+      url.searchParams.set('platform', document.querySelector('#scheduled-platform')?.value || 'all');
+      url.searchParams.set('date', currentDateParam());
+      window.location.assign(url);
+    });
+    window.addEventListener('popstate', () => window.location.reload());
+    setViewMode(initialMode, false, false).then(() => updateUrlState(false));
 
     document.querySelectorAll('.scheduled-row[data-href]').forEach((row) => {
       const openRow = () => { window.location.href = row.dataset.href; };
