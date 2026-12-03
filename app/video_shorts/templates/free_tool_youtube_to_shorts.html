@@ -547,7 +547,7 @@
     <section class="free-tool-hero">
       <h1>{{ page_h1 }}</h1>
       <p class="free-tool-subhead">
-        {{ "Bir YouTube bağlantısı yapıştır — Minti en güçlü anı bulur ve düzenlemeye hazır bir Short’a dönüştürür." if is_tr else "Paste a YouTube video URL and let Minti's AI identify promising clips, generate a captioned Short, and open it for caption and vertical-framing adjustments. Try it without registration." }}
+        {{ "Bir YouTube bağlantısı yapıştır — Minti en güçlü anı bulur ve düzenlemeye hazır bir Short’a dönüştürür." if is_tr else "Paste a YouTube video URL and let Minti's AI identify promising clips, generate a captioned Short, and open it for caption and vertical-framing adjustments. Free to try, no sign-up to start." }}
       </p>
       <div class="free-tool-card" id="free-tool-paste-box">
         {% if processing_context %}
@@ -576,7 +576,7 @@
           ) }}
           {% include "_turnstile_widget.html" %}
           <div class="free-tool-note">
-            {{ "30 dakikaya kadar videolar · kayıt gerekmez" if is_tr else "Videos up to 30 min · no sign-up needed" }}
+            {{ "30 dakikaya kadar videolar · kayıt gerekmez" if is_tr else "Videos up to 30 min · no sign-up to start" }}
           </div>
         </form>
         {% endif %}

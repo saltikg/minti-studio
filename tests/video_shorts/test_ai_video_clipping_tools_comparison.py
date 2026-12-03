@@ -30,11 +30,11 @@ def test_comparison_source_uses_opus_alternatives_canonical_url_and_seo_metadata
     source = _source()
 
     assert source.slug == TARGET_SLUG == "best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work"
-    assert source.title == "Best AI Video Clipping Tools in 2026: 6 Tools Compared"
-    assert source.meta_title == "Opus Clip Alternatives: Tools, Agencies, and the Option in Between"
+    assert source.title == "Best Opus Clip Alternatives in 2026: 6 AI Clipping Tools Compared"
+    assert source.meta_title == "Best Opus Clip Alternatives (2026): 6 AI Clipping Tools Compared"
     assert source.meta_description == (
-        "Looking for an Opus Clip alternative? Compare AI clipping tools, agencies, "
-        "and MintiStudio's done-for-you Shorts service."
+        "Looking for an Opus Clip alternative? We compared six AI clipping tools, "
+        "from DIY editors to Minti Studio's done-for-you service."
     )
 
 
@@ -61,8 +61,10 @@ def test_comparison_markdown_has_one_template_h1_and_semantic_sections() -> None
     assert html.count("<h2") >= 10
     assert "Quick comparison of the best AI video clipping tools in 2026" in html
     assert "Frequently asked questions" in html
-    assert "Why people look for an Opus Clip alternative" in html
+    assert "The 6 best Opus Clip alternatives at a glance" in html
     assert "What's the best Opus Clip alternative?" in source.body
+    assert "software-led" not in source.body
+    assert "quso.ai and Submagic" not in source.body
     assert "<table>" in html
 
 

@@ -193,6 +193,9 @@ def main() -> None:
     assert "How this YouTube clip maker works" in page_html
     assert "Who it's for" in page_html
     assert "Is this YouTube clip maker free?" in page_html
+    assert "Free to try, no sign-up to start." in page_html
+    assert "Videos up to 30 min · no sign-up to start" in page_html
+    assert "Try it without registration." not in page_html
     json_ld_blocks = re.findall(r'<script type="application/ld\+json">\s*(.*?)\s*</script>', page_html, re.DOTALL)
     faq_schema = next(payload for payload in map(json.loads, json_ld_blocks) if payload.get("@type") == "FAQPage")
     assert len(faq_schema["mainEntity"]) == 5
