@@ -40,6 +40,12 @@ def test_discovery_quality_only_seeds_before_current_gate_runs():
     assert phase_a._should_seed_discovery_quality(True, "2026-12-03T10:00:00Z") is False
 
 
+def test_discovery_sync_preserves_verified_cohort_email_evidence():
+    assert phase_a._should_sync_discovery_email("verified") is False
+    assert phase_a._should_sync_discovery_email("no_email_found") is True
+    assert phase_a._should_sync_discovery_email(None) is True
+
+
 def test_enrichment_selection_avoids_postgres_question_mark_operator(monkeypatch):
     class EmptyResult:
         @staticmethod
@@ -51,6 +57,8 @@ def test_enrichment_selection_avoids_postgres_question_mark_operator(monkeypatch
 
         def execute(self, sql, params=None):
             assert "?|" not in sql
+            assert "'no_email_found'" in sql
+            assert "COALESCE(al.creator_email, '') = ''" not in sql
             assert sql.count("?") == len(params or [])
             return EmptyResult()
 

@@ -275,6 +275,11 @@ def _should_seed_discovery_quality(icp_fit: Any, quality_checked_at: Any) -> boo
     return icp_fit is not None and quality_checked_at is None
 
 
+def _should_sync_discovery_email(enrichment_status: Any) -> bool:
+    """Never replace public evidence already verified by the cohort run."""
+    return _clean(enrichment_status) != "verified"
+
+
 def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> dict[str, int]:
     """Reuse already collected public evidence without overwriting existing lead data."""
     require_cohort_schema(conn)
@@ -286,7 +291,7 @@ def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG)
                dl.email_validation_scope, dl.email_role, dl.is_generic_email,
                dl.icp_fit, dl.icp_reason, dl.longform_last_60d, dl.last_upload_at,
                COALESCE(NULLIF(dl.channel_url, ''), 'https://www.youtube.com/channel/' || c.youtube_channel_id),
-               dl.best_source_video_id, c.quality_checked_at
+               dl.best_source_video_id, c.quality_checked_at, c.enrichment_status
         FROM {COHORT_TABLE} c
         JOIN autopilot_leads al ON CAST(al.id AS VARCHAR) = CAST(c.autopilot_lead_id AS VARCHAR)
         LEFT JOIN discovery_leads dl ON dl.youtube_channel_id = c.youtube_channel_id
@@ -302,7 +307,8 @@ def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG)
         source_type = _clean(row[3])
         evidence_url = _public_evidence_url(row[4], source_type, _clean(row[13]), row[14])
         verification = verify_public_email(email, row[5], row[7]) if email else None
-        if email and evidence_url and verification and verification["accepted"]:
+        should_sync_email = _should_sync_discovery_email(row[16])
+        if email and evidence_url and verification and verification["accepted"] and should_sync_email:
             conn.execute(
                 """
                 UPDATE autopilot_leads
@@ -328,7 +334,7 @@ def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG)
                 ],
             )
             counts["verified_existing"] += 1
-        elif email:
+        elif email and should_sync_email:
             conn.execute(
                 f"""
                 UPDATE {COHORT_TABLE}
@@ -387,8 +393,7 @@ def enrich_missing_public_emails(
         FROM {COHORT_TABLE} c
         JOIN autopilot_leads al ON CAST(al.id AS VARCHAR) = CAST(c.autopilot_lead_id AS VARCHAR)
         WHERE c.niche_slug = ?
-          AND COALESCE(al.creator_email, '') = ''
-          AND COALESCE(c.enrichment_status, '') NOT IN ('verified')
+          AND COALESCE(c.enrichment_status, '') NOT IN ('verified', 'no_email_found')
           AND NOT EXISTS (
               SELECT 1
               FROM jsonb_array_elements_text(COALESCE(c.exclusion_reasons, '[]'::jsonb)) exclusion(reason)
