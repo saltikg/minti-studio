@@ -808,31 +808,25 @@
 
   .ap-4jobs-play {
     position: absolute;
-    top: 50%;
-    left: 50%;
+    bottom: clamp(12px, 2vw, 18px);
+    left: clamp(12px, 2vw, 18px);
     z-index: 1;
-    width: clamp(64px, 9vw, 86px);
-    height: clamp(64px, 9vw, 86px);
-    display: grid;
-    place-items: center;
-    transform: translate(-50%, -50%);
-    border: 1px solid rgba(255, 255, 255, 0.55);
-    border-radius: 50%;
-    background: rgba(4, 13, 16, 0.82);
-    color: var(--ap-ink);
+    min-height: 48px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.65rem 1rem;
+    border: 1px solid rgba(255, 255, 255, 0.42);
+    border-radius: 999px;
+    background: rgba(4, 13, 16, 0.84);
+    color: #fff;
+    font-size: 1.125rem;
+    font-weight: 720;
+    line-height: 1;
+    white-space: nowrap;
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38);
     backdrop-filter: blur(8px);
-    transition: transform 180ms ease, background 180ms ease;
-  }
-
-  .ap-4jobs-play::before {
-    content: "";
-    width: 0;
-    height: 0;
-    margin-left: 5px;
-    border-top: 11px solid transparent;
-    border-bottom: 11px solid transparent;
-    border-left: 17px solid currentColor;
+    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
   }
 
   .ap-4jobs-facade:hover img,
@@ -843,8 +837,9 @@
 
   .ap-4jobs-facade:hover .ap-4jobs-play,
   .ap-4jobs-facade:focus-visible .ap-4jobs-play {
-    transform: translate(-50%, -50%) scale(1.06);
-    background: rgba(27, 174, 153, 0.92);
+    transform: scale(1.03);
+    border-color: var(--ap-mint);
+    box-shadow: 0 0 0 3px rgba(101, 234, 212, 0.34), 0 14px 34px rgba(0, 0, 0, 0.38);
   }
 
   .ap-4jobs-facade:focus-visible {
@@ -1479,7 +1474,7 @@
                 decoding="async"
                 onerror="this.onerror=null;this.src='https://i.ytimg.com/vi/Ge81p94MN94/hqdefault.jpg';"
               >
-              <span class="ap-4jobs-play" aria-hidden="true"></span>
+              <span class="ap-4jobs-play" aria-hidden="true">▶ Watch · 2:50</span>
             </button>
           </div>
           <p class="ap-4jobs-caption">The 4 jobs behind every growing channel · 2:50</p>
