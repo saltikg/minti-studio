@@ -3,9 +3,9 @@
 
 {% set is_tr = locale == 'tr' %}
 {% set switch_href = '/tools/youtube-to-shorts' if is_tr else '/tr/araclar/youtube-shorts' %}
-{% set page_title = "YouTube Linkinden Ücretsiz Shorts | Minti Studio" if is_tr else "Free YouTube to Shorts Tool — Paste a Link | Minti Studio" %}
-{% set page_description = "YouTube linkini yapıştır, dakikalar içinde altyazılı dikey bir Short oluştur. Denemek ücretsiz; yalnızca indirmek için giriş yap." if is_tr else "Paste a YouTube link and get a captioned vertical Short in minutes. Free to try; sign in only when you're ready to download." %}
-{% set page_h1 = "YouTube'dan Shorts — Ücretsiz AI Klip Bulucu" if is_tr else "YouTube to Shorts: Free AI Video Clipping Tool" %}
+{% set page_title = "YouTube Linkinden Ücretsiz Shorts | Minti Studio" if is_tr else "Free YouTube Clip Maker: Turn Videos into Shorts | MintiStudio" %}
+{% set page_description = "YouTube linkini yapıştır, dakikalar içinde altyazılı dikey bir Short oluştur. Denemek ücretsiz; yalnızca indirmek için giriş yap." if is_tr else "Free YouTube clip maker. Paste a link and AI finds the best moments, adds captions and makes vertical Shorts. Free to try, no sign-up to start." %}
+{% set page_h1 = "YouTube'dan Shorts — Ücretsiz AI Klip Bulucu" if is_tr else "Free YouTube Clip Maker" %}
 {% set canonical_path = '/tr/araclar/youtube-shorts' if is_tr else '/tools/youtube-to-shorts' %}
 {% set alternate_path = '/tools/youtube-to-shorts' if is_tr else '/tr/araclar/youtube-shorts' %}
 {% set site_origin = 'https://mintistudio.com' %}
@@ -20,14 +20,11 @@
   ] %}
 {% else %}
   {% set faq_items = [
-    ('Is this AI video clipping tool really free?', 'Yes. Paste a YouTube video up to 30 minutes and Minti creates your first captioned Short automatically — no sign-up or credit card required. You can edit the captions and framing and create up to two more Shorts. A free account is required for downloads, scheduling, longer videos and more AI suggestions.'),
-    ('How do I turn a long YouTube video into Shorts?', 'Copy the video link, paste it above and click Find Shorts. Minti transcribes the video, finds the strongest self-contained moment, reframes it to vertical 9:16 and adds captions. You land in the editor to fine-tune it.'),
-    ('Do I need to download the video first?', 'No. Just paste the YouTube link — Minti fetches the video for you. Nothing to install, it runs in your browser.'),
-    ('How does the AI pick the best moments?', "Minti transcribes the full video with its own speech model (not YouTube's auto-captions), then scores each passage for a strong hook, clarity and whether it makes sense without the rest of the video. The highest-scoring moment becomes your first Short."),
-    ('How long are the Shorts?', 'AI-picked clips are usually 25–60 seconds. In the editor, you can lengthen or shorten a clip between 5 and 180 seconds by adding or removing words from the transcript.'),
-    ('Can I edit the captions and vertical framing?', 'Yes. Remove words from the transcript to cut them from the video, fix caption text, change the title and caption style, and choose face-aware vertical framing or the original 16:9 layout before regenerating.'),
-    ('Which videos work best?', "Videos where people talk: podcasts, interviews, lessons, talks, sermons, reviews and vlogs. Music videos or footage without speech don't give the AI much to work with."),
-    ("Can I use someone else's YouTube video?", "Use videos you own or have permission to repurpose. Posting clips of other creators' content without permission can lead to copyright claims on your channel.")
+    ('Is this YouTube clip maker free?', 'Yes. You can try it without an account. Downloading your Shorts takes a free account, no card needed.'),
+    ('How long can my video be?', 'Up to 30 minutes on the free tool. Create an account for longer videos.'),
+    ('How long can YouTube Shorts be?', 'YouTube allows Shorts up to 3 minutes. Shorter usually works better, so Minti suggests clips that make one point and end.'),
+    ('Is it an AI clip maker or do I pick the clips?', 'Both. The AI suggests clips, and in the editor you can also highlight sentences in the transcript to make your own.'),
+    ("Can someone make my Shorts for me every week?", "Yes. With Minti's done-for-you service, our editors make your Shorts and publish them to your channel.")
   ] %}
 {% endif %}
 
@@ -613,17 +610,24 @@
 {% else %}
       <section class="free-tool-section" aria-labelledby="free-tool-how-title">
         <div class="free-tool-section-head">
-          <h2 id="free-tool-how-title">How This AI Video Clipping Tool Works</h2>
+          <h2 id="free-tool-how-title">How this YouTube clip maker works</h2>
         </div>
         <ol class="free-tool-content-grid">
-          <li class="free-tool-content-card"><strong>Paste a YouTube URL</strong> — Use a public video up to 30 minutes long; there is nothing to upload or install.</li>
-          <li class="free-tool-content-card"><strong>AI identifies promising clips</strong> — Minti transcribes the video and scores self-contained moments with clear hooks.</li>
-          <li class="free-tool-content-card"><strong>Adjust your captioned Short</strong> — Review the generated clip, edit captions, and choose vertical or original framing in the editor.</li>
+          <li class="free-tool-content-card"><strong>Paste a YouTube link</strong> — Any public video up to 30 minutes.</li>
+          <li class="free-tool-content-card"><strong>AI finds the best moments</strong> — It transcribes the video, then picks and scores the moments that work on their own.</li>
+          <li class="free-tool-content-card"><strong>Get your Shorts</strong> — Your first Short is made automatically: vertical and captioned. Fine-tune it in the editor, then download it with a free account.</li>
         </ol>
-        <p class="free-tool-related-guides">
-          Learn more in our guides to <a href="/video_shorts/blog/free-youtube-to-shorts-tool/">turning YouTube videos into Shorts with AI</a>
-          and <a href="/video_shorts/blog/ai-can-suggest-your-clips-you-should-still-decide-which-ones-go-out/">reviewing AI clip suggestions</a>.
-        </p>
+      </section>
+
+      <section class="free-tool-section" aria-labelledby="free-tool-audience-title">
+        <div class="free-tool-section-head">
+          <h2 id="free-tool-audience-title">Who it's for</h2>
+        </div>
+        <ul class="free-tool-content-grid is-audience">
+          <li class="free-tool-content-card"><strong>Educators and coaches</strong> — Turn a lesson into short, shareable tips.</li>
+          <li class="free-tool-content-card"><strong>Podcasters and interviewers</strong> — Pull out your best answers as separate Shorts.</li>
+          <li class="free-tool-content-card"><strong>Consultants and experts</strong> — Share advice people can watch in under a minute.</li>
+        </ul>
       </section>
 
 {% endif %}    <section class="free-tool-section" aria-labelledby="free-tool-get-title">
@@ -666,7 +670,7 @@
 
     <section class="free-tool-section" id="faq" aria-labelledby="free-tool-faq-title">
       <div class="free-tool-section-head">
-        <h2 id="free-tool-faq-title">{{ "Sık sorulan sorular" if is_tr else "AI Video Clipping Tool FAQ" }}</h2>
+        <h2 id="free-tool-faq-title">{{ "Sık sorulan sorular" if is_tr else "FAQ" }}</h2>
       </div>
       <div class="free-tool-faq" id="free-tool-faq">
         {% for question, answer in faq_items %}

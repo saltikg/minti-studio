@@ -17,8 +17,8 @@ from app.video_shorts.services.blog_articles import (
 from app.video_shorts.services.blog_markdown import render_markdown
 
 
-OLD_AI_CLIPPING_COMPARISON_SLUG = "best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work"
-AI_CLIPPING_COMPARISON_SLUG = "best-ai-video-clipping-tools-2026"
+OLD_AI_CLIPPING_COMPARISON_SLUG = "best-ai-video-clipping-tools-2026"
+AI_CLIPPING_COMPARISON_SLUG = "best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work"
 OLD_DOCTORS_SHORTS_GUIDE_SLUG = "youtube-shorts-for-doctors-practical-guide-educational-clips-without-extra-admin"
 DOCTORS_SHORTS_GUIDE_SLUG = "youtube-shorts-for-doctors-guide"
 

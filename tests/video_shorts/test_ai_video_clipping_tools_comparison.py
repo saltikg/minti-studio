@@ -26,14 +26,16 @@ def _source():
     return parse_post_source(Path(POST_SOURCE).read_text(encoding="utf-8"))
 
 
-def test_comparison_source_uses_new_canonical_url_and_preserves_seo_metadata() -> None:
+def test_comparison_source_uses_opus_alternatives_canonical_url_and_seo_metadata() -> None:
     source = _source()
 
-    assert source.slug == TARGET_SLUG == "best-ai-video-clipping-tools-2026"
+    assert source.slug == TARGET_SLUG == "best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work"
     assert source.title == "Best AI Video Clipping Tools in 2026: 6 Tools Compared"
-    assert source.meta_title == "Best AI Video Clipping Tools in 2026 | Minti Studio"
-    assert source.meta_description.startswith("Compare the best AI video clipping tools")
-    assert 140 <= len(source.meta_description) <= 180
+    assert source.meta_title == "Opus Clip Alternatives: Tools, Agencies, and the Option in Between"
+    assert source.meta_description == (
+        "Looking for an Opus Clip alternative? Compare AI clipping tools, agencies, "
+        "and MintiStudio's done-for-you Shorts service."
+    )
 
 
 def test_comparison_is_balanced_and_contains_verified_workflow_links() -> None:
@@ -59,6 +61,8 @@ def test_comparison_markdown_has_one_template_h1_and_semantic_sections() -> None
     assert html.count("<h2") >= 10
     assert "Quick comparison of the best AI video clipping tools in 2026" in html
     assert "Frequently asked questions" in html
+    assert "Why people look for an Opus Clip alternative" in html
+    assert "What's the best Opus Clip alternative?" in source.body
     assert "<table>" in html
 
 
@@ -122,17 +126,17 @@ def test_slug_migration_preserves_article_id_and_publication_time() -> None:
 
     article_id = update_comparison_article(conn, _source())
     row = conn.execute(
-        "SELECT id, slug, published_at FROM blog_articles WHERE id = 42"
+        "SELECT id, slug, published_at, content_updated_at FROM blog_articles WHERE id = 42"
     ).fetchone()
 
     assert article_id == 42
-    assert row == (42, TARGET_SLUG, published_at)
+    assert row == (42, TARGET_SLUG, published_at, datetime(2026, 12, 2, 0, 0, 0))
     assert conn.execute("SELECT COUNT(*) FROM blog_articles").fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM blog_articles WHERE slug = ?", [OLD_SLUG]).fetchone()[0] == 0
     conn.close()
 
 
-def test_old_route_redirects_and_new_route_is_indexable_and_self_canonical(monkeypatch) -> None:
+def test_previous_route_redirects_and_opus_route_is_indexable_and_self_canonical(monkeypatch) -> None:
     source = _source()
     published_at = datetime(2026, 10, 7, 13, 0, 0)
     article = {
@@ -148,7 +152,7 @@ def test_old_route_redirects_and_new_route_is_indexable_and_self_canonical(monke
         "reading_time": source.reading_time,
         "view_count": 0,
         "published_at": published_at,
-        "content_updated_at": published_at,
+        "content_updated_at": datetime(2026, 12, 2, 0, 0, 0),
         "updated_at": published_at,
         "status": "published",
     }
@@ -181,6 +185,7 @@ def test_old_route_redirects_and_new_route_is_indexable_and_self_canonical(monke
     assert f"<title>{source.meta_title}</title>" in html
     assert f'<link rel="canonical" href="https://mintistudio.com{TARGET_PATH}">' in html
     assert '<meta name="robots" content="index, follow">' in html
+    assert '<meta property="article:modified_time" content="2026-12-02T00:00:00+00:00">' in html
     assert html.count("<h1") == 1
     assert f'<h1 class="vs-blog-article-title">{source.title}</h1>' in html
     assert OLD_PATH not in html

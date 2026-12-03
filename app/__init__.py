@@ -280,6 +280,7 @@ def create_app():
                 [
                     {
                         "loc": _absolute_public_url("/tools/youtube-to-shorts"),
+                        "lastmod": "2026-12-02",
                         "alternates": [
                             ("en", _absolute_public_url("/tools/youtube-to-shorts")),
                             ("tr", _absolute_public_url("/tr/araclar/youtube-shorts")),

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import json
@@ -184,14 +185,17 @@ def main() -> None:
     preview = client.get("/tools/youtube-to-shorts?preview=preview-secret")
     assert preview.status_code == 200, preview.status_code
     page_html = preview.get_data(as_text=True)
-    assert "<title>YouTube to Shorts | Free AI Video Clipping Tool | Minti Studio</title>" in page_html
-    assert '<meta name="description" content="Turn long YouTube videos into captioned Shorts with Minti Studio&#39;s free AI video clipping tool. Paste a URL and try it without registration.">' in page_html
-    assert '<h1>YouTube to Shorts: Free AI Video Clipping Tool</h1>' in page_html
+    assert "<title>Free YouTube Clip Maker: Turn Videos into Shorts | MintiStudio</title>" in page_html
+    assert '<meta name="description" content="Free YouTube clip maker. Paste a link and AI finds the best moments, adds captions and makes vertical Shorts. Free to try, no sign-up to start.">' in page_html
+    assert '<h1>Free YouTube Clip Maker</h1>' in page_html
     assert '<link rel="canonical" href="https://mintistudio.com/tools/youtube-to-shorts">' in page_html
     assert '<meta name="robots" content="index, follow">' in page_html
-    assert "How This AI Video Clipping Tool Works" in page_html
-    assert "/video_shorts/blog/free-youtube-to-shorts-tool/" in page_html
-    assert "/video_shorts/blog/ai-can-suggest-your-clips-you-should-still-decide-which-ones-go-out/" in page_html
+    assert "How this YouTube clip maker works" in page_html
+    assert "Who it's for" in page_html
+    assert "Is this YouTube clip maker free?" in page_html
+    json_ld_blocks = re.findall(r'<script type="application/ld\+json">\s*(.*?)\s*</script>', page_html, re.DOTALL)
+    faq_schema = next(payload for payload in map(json.loads, json_ld_blocks) if payload.get("@type") == "FAQPage")
+    assert len(faq_schema["mainEntity"]) == 5
 
     service_page = client.get("/services/short-form-video-editing")
     assert service_page.status_code == 200, service_page.status_code
@@ -238,7 +242,7 @@ def main() -> None:
     free_tool_tr_url = "https://mintistudio.com/tr/araclar/youtube-shorts"
     service_url = "https://mintistudio.com/services/short-form-video-editing"
     comparison_url = f"https://mintistudio.com/video_shorts/blog/{TARGET_SLUG}/"
-    assert sitemap_entries[free_tool_url] is None
+    assert sitemap_entries[free_tool_url] == "2026-12-02"
     assert sitemap_entries[free_tool_tr_url] is None
     assert sitemap_entries[service_url] is None
     assert sitemap_entries[comparison_url] == "2026-10-31T18:45:00+00:00"

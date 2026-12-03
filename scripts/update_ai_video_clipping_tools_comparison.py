@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare or apply the reviewed 2026 AI clipping tools comparison.
+"""Prepare or apply the reviewed Opus Clip alternatives SEO update.
 
-The script migrates the existing comparison row to the new keyword-focused
-slug, preserving its database ID and publication date. It is deliberately
-separate from the automated blog pipeline and defaults to a transactional dry
-run. Use ``--apply`` only for manual publication.
+The script restores the requested canonical URL, preserves the existing database
+ID and publication date, and sets the reviewed content-modified date. It defaults
+to a transactional dry run. Use ``--apply`` only for manual publication.
 """
 
 from __future__ import annotations
@@ -34,11 +33,12 @@ POST_SOURCE = (
     / "manual_posts"
     / "best-ai-video-clipping-tools-2026.md"
 )
-OLD_SLUG = "best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work"
-TARGET_SLUG = "best-ai-video-clipping-tools-2026"
+OLD_SLUG = "best-ai-video-clipping-tools-2026"
+TARGET_SLUG = "best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work"
 OLD_PATH = f"/video_shorts/blog/{OLD_SLUG}/"
 TARGET_PATH = f"/video_shorts/blog/{TARGET_SLUG}/"
-RELATED_LINK = f"- [Best AI Video Clipping Tools in 2026: 6 Tools Compared]({TARGET_PATH})"
+RELATED_LINK = f"- [Opus Clip Alternatives: Tools, Agencies, and the Option in Between]({TARGET_PATH})"
+CONTENT_UPDATED_AT = "2026-12-02 00:00:00"
 
 
 @dataclass(frozen=True)
@@ -49,12 +49,6 @@ class ArticleSource:
     meta_description: str
     body: str
     reading_time: int
-
-
-BACKLINK_SLUGS = (
-    "free-youtube-to-shorts-tool",
-    "how-to-repurpose-long-videos-into-short-clips",
-)
 
 
 def parse_post_source(text: str) -> ArticleSource:
@@ -147,7 +141,7 @@ def update_comparison_article(conn, source: ArticleSource) -> int:
             meta_description = ?,
             author_name = 'Minti Studio Team',
             reading_time = ?,
-            content_updated_at = CURRENT_TIMESTAMP,
+            content_updated_at = ?,
             import_source = 'manual_blog_post',
             import_source_id = ?,
             updated_at = CURRENT_TIMESTAMP
@@ -161,6 +155,7 @@ def update_comparison_article(conn, source: ArticleSource) -> int:
             source.meta_title,
             source.meta_description,
             source.reading_time,
+            CONTENT_UPDATED_AT,
             source.slug,
             article_id,
         ],
@@ -178,44 +173,9 @@ def main() -> int:
     from app.video_shorts.services.db import get_db
 
     conn = get_db()
-    backlink_changes: list[str] = []
     try:
-        published_rows = conn.execute(
-            "SELECT slug, content FROM blog_articles WHERE status = 'published'"
-        ).fetchall()
-        published_content = {str(row[0]): str(row[1] or "") for row in published_rows}
-        backlink_updates: dict[str, str] = {}
-
-        for slug, content in published_content.items():
-            if slug == OLD_SLUG:
-                continue
-            if OLD_PATH not in content:
-                continue
-            updated = content.replace(OLD_PATH, TARGET_PATH)
-            backlink_changes.append(slug)
-            backlink_updates[slug] = updated
-
-        for slug in BACKLINK_SLUGS:
-            if slug not in published_content:
-                raise RuntimeError(f"Backlink article not found: {slug}")
-            base_content = backlink_updates.get(slug, published_content[slug])
-            updated, changed = add_related_link(base_content)
-            if changed:
-                if slug not in backlink_changes:
-                    backlink_changes.append(slug)
-                backlink_updates[slug] = updated
-
         if args.apply:
             update_comparison_article(conn, source)
-            for slug, content in backlink_updates.items():
-                conn.execute(
-                    """
-                    UPDATE blog_articles
-                    SET content = ?, content_updated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                    WHERE slug = ? AND status = 'published'
-                    """,
-                    [content, slug],
-                )
             conn.commit()
         else:
             conn.rollback()
@@ -229,7 +189,6 @@ def main() -> int:
     print(f"{mode} target={source.slug}")
     print(f"title={source.title}")
     print(f"reading_time={source.reading_time}")
-    print(f"backlinks={','.join(backlink_changes) or 'already-present'}")
     return 0
 
 
