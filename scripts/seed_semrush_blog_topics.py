@@ -110,13 +110,62 @@ def _published_keyword_match(conn, keyword: str) -> str | None:
 
 
 def seed_semrush_topics(conn) -> dict[str, list[dict[str, Any]]]:
-    inserted: list[dict[str, Any]] = []
+    seeded: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     for seed in SEEDS:
         keyword = seed["primary_keyword"]
         published_match = _published_keyword_match(conn, keyword)
         if published_match:
             skipped.append({"keyword": keyword, "reason": f"published article already targets keyword: {published_match}"})
+            continue
+        existing = conn.execute(
+            """
+            SELECT id, status, title, source_type
+            FROM blog_topics
+            WHERE LOWER(primary_keyword) = LOWER(?)
+              AND status IN ('queued', 'in_production', 'draft_ready', 'published')
+            ORDER BY id
+            LIMIT 1
+            """,
+            [keyword],
+        ).fetchone()
+        if existing:
+            topic_id, status, existing_title, source_type = existing
+            if status != "queued":
+                skipped.append(
+                    {
+                        "keyword": keyword,
+                        "reason": f"active topic {int(topic_id)} ({status}) cannot be reseeded safely: {existing_title}",
+                    }
+                )
+                continue
+            conn.execute(
+                """
+                UPDATE blog_topics
+                SET title = ?,
+                    category = 'craft',
+                    intent = 'informational',
+                    source_type = 'semrush',
+                    source_name = 'Semrush',
+                    source_url = ?,
+                    source_title = ?,
+                    fit_score = 95,
+                    judge_reason = 'keyword-targeted Semrush seed',
+                    brief = ?,
+                    cluster_slug = 'general'
+                WHERE id = ?
+                  AND status = 'queued'
+                """,
+                [
+                    seed["title"],
+                    f"semrush://{keyword.replace(' ', '-')}",
+                    seed["title"],
+                    seed["brief"],
+                    int(topic_id),
+                ],
+            )
+            action = "already_seeded" if source_type == "semrush" and existing_title == seed["title"] else "updated_queued_topic"
+            seeded.append({"id": int(topic_id), "action": action, "keyword": keyword, "title": seed["title"]})
             continue
         row = conn.execute(
             """
@@ -141,7 +190,7 @@ def seed_semrush_topics(conn) -> dict[str, list[dict[str, Any]]]:
             ],
         ).fetchone()
         if row:
-            inserted.append({"id": int(row[0]), "keyword": keyword, "title": seed["title"]})
+            seeded.append({"id": int(row[0]), "action": "inserted", "keyword": keyword, "title": seed["title"]})
         else:
             existing = conn.execute(
                 """
@@ -158,7 +207,7 @@ def seed_semrush_topics(conn) -> dict[str, list[dict[str, Any]]]:
             if existing:
                 reason = f"active topic {int(existing[0])} ({existing[1]}): {existing[2]}"
             skipped.append({"keyword": keyword, "reason": reason})
-    return {"inserted": inserted, "skipped": skipped}
+    return {"seeded": seeded, "skipped": skipped}
 
 
 def main() -> int:
