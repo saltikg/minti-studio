@@ -1,0 +1,33 @@
+from app.video_shorts.services import niche_outreach_phase_a as phase_a
+
+
+def test_verify_public_email_accepts_provider_verified_role_address(monkeypatch):
+    monkeypatch.setattr(phase_a, "_mx_exists", lambda _domain: True)
+    result = phase_a.verify_public_email("info@example.org", "deliverable", "role")
+    assert result == {
+        "accepted": True,
+        "status": "deliverable",
+        "mx_valid": True,
+        "role": "role",
+        "generic": True,
+    }
+
+
+def test_verify_public_email_rejects_invalid_and_missing_mx(monkeypatch):
+    monkeypatch.setattr(phase_a, "_mx_exists", lambda _domain: False)
+    assert phase_a.verify_public_email("not-an-email")["status"] == "invalid_syntax"
+    result = phase_a.verify_public_email("person@example.org")
+    assert result["accepted"] is False
+    assert result["status"] == "mx_missing"
+
+
+def test_public_evidence_requires_public_non_login_url():
+    assert phase_a._public_evidence_url("https://creator.example/about", "website", "") == "https://creator.example/about"
+    assert phase_a._public_evidence_url("https://creator.example/login", "website", "") == ""
+    assert phase_a._public_evidence_url("", "youtube_description", "https://youtube.com/channel/UC1") == "https://youtube.com/channel/UC1"
+    assert phase_a._public_evidence_url("", "video_desc", "", "video-1") == "https://www.youtube.com/watch?v=video-1"
+
+
+def test_quality_score_rewards_fit_activity_and_longform():
+    assert phase_a._quality_score(icp_fit=True, longform_60d=3, last_upload_at="2026-12-01", generic_email=False) == 100
+    assert phase_a._quality_score(icp_fit=False, longform_60d=0, last_upload_at=None, generic_email=True) == 30
