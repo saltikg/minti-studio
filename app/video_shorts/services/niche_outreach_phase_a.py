@@ -384,7 +384,11 @@ def enrich_missing_public_emails(
         WHERE c.niche_slug = ?
           AND COALESCE(al.creator_email, '') = ''
           AND COALESCE(c.enrichment_status, '') NOT IN ('verified')
-          AND NOT (COALESCE(c.exclusion_reasons, '[]'::jsonb) ?| ARRAY['paying_customer','signed_up','internal_test','declined_dnc','unsubscribed','active_followup'])
+          AND NOT EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(COALESCE(c.exclusion_reasons, '[]'::jsonb)) exclusion(reason)
+              WHERE exclusion.reason IN ('paying_customer','signed_up','internal_test','declined_dnc','unsubscribed','active_followup')
+          )
         ORDER BY c.niche_rank ASC, c.subscriber_count DESC NULLS LAST
         """,
         [niche_slug],

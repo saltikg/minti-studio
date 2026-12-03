@@ -31,3 +31,26 @@ def test_public_evidence_requires_public_non_login_url():
 def test_quality_score_rewards_fit_activity_and_longform():
     assert phase_a._quality_score(icp_fit=True, longform_60d=3, last_upload_at="2026-12-01", generic_email=False) == 100
     assert phase_a._quality_score(icp_fit=False, longform_60d=0, last_upload_at=None, generic_email=True) == 30
+
+
+def test_enrichment_selection_avoids_postgres_question_mark_operator(monkeypatch):
+    class EmptyResult:
+        @staticmethod
+        def fetchall():
+            return []
+
+    class FakeConnection:
+        backend_name = "postgres"
+
+        def execute(self, sql, params=None):
+            assert "?|" not in sql
+            assert sql.count("?") == len(params or [])
+            return EmptyResult()
+
+        @staticmethod
+        def commit():
+            return None
+
+    monkeypatch.setattr(phase_a, "require_cohort_schema", lambda _conn: None)
+    result = phase_a.enrich_missing_public_emails(FakeConnection())
+    assert result == {"selected": 0, "cost_estimate_mills": 0}
