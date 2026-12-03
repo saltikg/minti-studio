@@ -89,6 +89,10 @@ PRICE_MENTION_RE = re.compile(
     r"\$\s*\d|\b\d+(?:\.\d+)?\s*(?:USD|dollars?)\b|\bper\s+month\b|/\s*mo\b",
     re.I,
 )
+DESIGNER_WRAPPER_TYPES = frozenset({
+    "action", "cards", "checklist", "compare", "flow", "info", "key",
+    "long", "motion", "short", "steps", "tip", "tour", "warning",
+})
 IMAGE_MARKERS = ("IMAGE_1", "IMAGE_2", "IMAGE_3")
 BLOG_MAX_VISUAL_ITEMS = 4
 logger = logging.getLogger(__name__)
@@ -1327,6 +1331,8 @@ def _stable_prefix() -> dict[str, Any]:
         "allowed_components": {
             "callouts": [":::key\\nOne key sentence.\\n:::", ":::info\\nBody\\n:::", ":::tip\\nBody\\n:::", ":::warning\\nBody\\n:::", ":::action\\nCTA sentence.\\n:::"],
             "steps": ":::steps\\n### Step title\\nOne or two sentences.\\n\\n### Next step title\\nOne or two sentences.\\n:::",
+            "checklist": ":::checklist\\n### Check title\\nOne short sentence.\\n\\n### Next check\\nOne short sentence.\\n:::",
+            "cards": ":::cards\\n### Featured option {featured, icon: editor}\\nShort body.\\n\\n### Second option {icon: scissors}\\nShort body.\\n:::",
             "flow": ":::flow Optional short caption\\nvideo | Long video | Your full recording\\nclips | 5 Shorts | Best moments, captioned\\ncalendar | Weekly calendar | Mon, Wed, Fri\\n:::",
             "compare": ":::compare Optional short caption\\neye | Clear focus | Easy to follow | up\\nusers | Mixed signals | Harder to act | down\\nnote: Qualitative contrasts work best unless the exact metric is stated in prose.\\n:::",
             "specimens": [":::short\\nShort example text.\\n:::", ":::long\\nLong-form example text.\\n:::"],
@@ -1959,8 +1965,20 @@ def _strip_design_syntax(text: str) -> str:
 
 
 def _strip_designer_wrappers(text: str) -> str:
-    text = re.sub(r"(?m)^:::[A-Za-z][^\n]*$", "", text or "")
+    allowed = "|".join(sorted(re.escape(item) for item in DESIGNER_WRAPPER_TYPES))
+    text = re.sub(rf"(?mi)^:::(?:{allowed})(?:[ \t]+[^\n]*)?$", "", text or "")
     text = re.sub(r"(?m)^:::\s*$", "", text)
+
+    def strip_card_attributes(match: re.Match[str]) -> str:
+        attributes = [item.strip() for item in match.group(2).split(",") if item.strip()]
+        if attributes and all(
+            item.casefold() == "featured" or re.fullmatch(r"icon\s*:\s*[a-z]+", item, flags=re.I)
+            for item in attributes
+        ):
+            return match.group(1)
+        return match.group(0)
+
+    text = re.sub(r"(?m)^(###\s+.+?)\s+\{([^{}]+)\}\s*$", strip_card_attributes, text)
     text = re.sub(r"<!--\s*IMAGE_[123]\s*-->", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -2959,7 +2977,7 @@ def _designer_prompt() -> str:
 Do not add, invent, or write markdown image syntax under any circumstances. Never create ![alt](path) image links. Never change image paths. Never add new IMAGE markers. Only keep existing <!-- IMAGE_n --> markers exactly where they already are.
 Never add internal production labels as headings, including "Final CTA", "CTA", "Intro", "Introduction", "Conclusion section", or "Call to action". Keep descriptive reader-facing headings unchanged.
 
-Use :::steps for any sequential workflow, at least one :::key, and :::tip or :::warning where useful. If the writer already included :::flow or :::compare, preserve it exactly. Keep the preservation guard passing by preserving approved prose exactly."""
+Allowed wrappers include :::steps, :::checklist, :::cards, :::key, :::action, :::tip, :::info, and :::warning. Use :::checklist for a non-sequential set of checks with existing ### item labels. Use :::cards for exactly two or three existing options; card headings may add only presentation attributes such as {featured, icon: editor} or {icon: scissors}. Use :::steps for any sequential workflow, at least one :::key, and :::tip or :::warning where useful. If the writer already included :::flow or :::compare, preserve it exactly. Keep the preservation guard passing by preserving approved prose exactly."""
 
 
 def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:

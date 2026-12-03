@@ -21,6 +21,7 @@ _COMPONENT_TOKEN_RE = re.compile(r"(?:<p>)?BLOG_COMPONENT_(\d+)(?:</p>)?")
 _CALLOUT_TYPES = {"warning", "tip", "info"}
 _DIAGRAM_TYPES = {"flow", "compare"}
 _DIAGRAM_ICONS = {"video", "clips", "scissors", "calendar", "clock", "eye", "users", "chart", "mic", "upload", "check", "sparkles"}
+_CARD_ICONS = _DIAGRAM_ICONS | {"bulb", "editor", "info"}
 _CHECK_CELL_RE = re.compile(r"(<td[^>]*>)(.*?)(</td>)", re.I | re.S)
 _IMAGE_WITH_EM_CAPTION_RE = re.compile(r"<p>\s*(<img\b[^>]*>)\s*</p>\s*<p>\s*<em>(.*?)</em>\s*</p>", re.I | re.S)
 _IMAGE_RE = re.compile(r"<p>\s*(<img\b[^>]*>)\s*</p>", re.I)
@@ -111,6 +112,7 @@ def _svg_icon(name: str) -> str:
         "mic": '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/><path d="M8 22h8"/>',
         "upload": '<path d="M12 16V3"/><path d="m7 8 5-5 5 5"/><path d="M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3"/>',
         "check": '<path d="m20 6-11 11-5-5"/>',
+        "editor": '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/><path d="m15 5 3 3"/>',
         "up": '<path d="m5 15 7-7 7 7"/><path d="M12 8v13"/>',
         "down": '<path d="m19 9-7 7-7-7"/><path d="M12 3v13"/>',
         "flat": '<path d="M5 12h14"/>',
@@ -408,6 +410,89 @@ def _steps_html(body: str) -> str:
     return f'<div class="steps">{"".join(items)}</div>'
 
 
+def _checklist_html(body: str) -> str:
+    items: list[tuple[str, str]] = []
+    current_title = ""
+    current_body: list[str] = []
+    for line in (body or "").splitlines():
+        heading = re.match(r"^###\s+(.+?)\s*$", line)
+        if heading:
+            if current_title:
+                items.append((current_title, "\n".join(current_body).strip()))
+            current_title = heading.group(1).strip()
+            current_body = []
+        else:
+            current_body.append(line)
+    if current_title:
+        items.append((current_title, "\n".join(current_body).strip()))
+    if not items:
+        return ""
+    rendered = []
+    for title, item_body in items:
+        body_html = _render_markdown(item_body, expand_components=False)
+        rendered.append(
+            '<div class="step checklist-item"><div class="step-num checklist-check" '
+            'aria-hidden="true">✓</div><div>'
+            f"<h3>{escape(title)}</h3>{body_html}</div></div>"
+        )
+    return f'<div class="steps checklist" data-blog-component="checklist">{"".join(rendered)}</div>'
+
+
+def _card_title_and_attributes(raw_title: str) -> tuple[str, str, bool]:
+    title = (raw_title or "").strip()
+    icon = "sparkles"
+    featured = False
+    match = re.match(r"^(.*?)\s*\{([^{}]+)\}\s*$", title)
+    if match:
+        title = match.group(1).strip()
+        for attribute in match.group(2).split(","):
+            key, separator, value = attribute.strip().partition(":")
+            if key.strip().lower() == "featured" and not separator:
+                featured = True
+            elif key.strip().lower() == "icon" and separator:
+                candidate = value.strip().lower()
+                if candidate in _CARD_ICONS:
+                    icon = candidate
+    return title, icon, featured
+
+
+def _cards_html(body: str) -> str:
+    cards: list[tuple[str, str, str, bool]] = []
+    current_title = ""
+    current_icon = "sparkles"
+    current_featured = False
+    current_body: list[str] = []
+    for line in (body or "").splitlines():
+        heading = re.match(r"^###\s+(.+?)\s*$", line)
+        if heading:
+            if current_title:
+                cards.append((current_title, "\n".join(current_body).strip(), current_icon, current_featured))
+            current_title, current_icon, current_featured = _card_title_and_attributes(heading.group(1))
+            current_body = []
+        else:
+            current_body.append(line)
+    if current_title:
+        cards.append((current_title, "\n".join(current_body).strip(), current_icon, current_featured))
+    if len(cards) not in {2, 3}:
+        return ""
+    rendered = []
+    featured_used = False
+    for title, card_body, icon, featured in cards:
+        is_featured = featured and not featured_used
+        featured_used = featured_used or is_featured
+        featured_class = " blog-card--featured" if is_featured else ""
+        body_html = _render_markdown(card_body, expand_components=False)
+        rendered.append(
+            f'<article class="blog-card{featured_class}">'
+            f'<div class="blog-card-icon">{_svg_icon(icon)}</div>'
+            f"<h3>{escape(title)}</h3>{body_html}</article>"
+        )
+    return (
+        f'<div class="blog-cards blog-cards--{len(cards)}" data-blog-component="cards">'
+        f'{"".join(rendered)}</div>'
+    )
+
+
 def _limit_words(text: str, limit: int) -> str:
     words = re.findall(r"\S+", re.sub(r"\s+", " ", text or "").strip())
     return " ".join(words[:limit])
@@ -517,6 +602,10 @@ def _component_html(component_type: str, title: str, body: str) -> str:
         )
     if component_type == "steps":
         return _steps_html(body)
+    if component_type == "checklist":
+        return _checklist_html(body)
+    if component_type == "cards":
+        return _cards_html(body)
     if component_type in _SPECIMEN_TAGS:
         tag = _SPECIMEN_TAGS[component_type]
         return (
@@ -544,7 +633,7 @@ def _extract_component_blocks(markdown_text: str) -> tuple[str, list[str]]:
         supported_types = (
             _CALLOUT_TYPES
             | _DIAGRAM_TYPES
-            | {"key", "action", "steps", "motion", "tour"}
+            | {"key", "action", "steps", "checklist", "cards", "motion", "tour"}
             | set(_SPECIMEN_TAGS)
         )
         if component_type not in supported_types:

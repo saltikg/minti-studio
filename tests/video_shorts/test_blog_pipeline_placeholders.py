@@ -913,6 +913,50 @@ def test_designer_guard_allows_component_wrapping_and_markers():
     assert reason == "prose preserved"
 
 
+def test_designer_guard_allows_checklist_and_cards_with_presentation_attributes():
+    before = """## Choose
+
+### One point
+The Short makes a single point.
+
+### Let editors do it
+Editors prepare every Short.
+
+### Do it yourself
+Pick the sentences yourself.
+"""
+    after = """## Choose
+
+:::checklist
+### One point
+The Short makes a single point.
+:::
+
+:::cards
+### Let editors do it {featured, icon: editor}
+Editors prepare every Short.
+
+### Do it yourself {icon: scissors}
+Pick the sentences yourself.
+:::
+"""
+
+    ok, reason = blog_pipeline._guard_designer(before, after)
+
+    assert ok
+    assert reason == "prose preserved"
+
+
+def test_designer_guard_rejects_wrapper_outside_whitelist():
+    before = "## Choose\n\nKeep this sentence."
+    after = "## Choose\n\n:::carousel\nKeep this sentence.\n:::"
+
+    ok, reason = blog_pipeline._guard_designer(before, after)
+
+    assert not ok
+    assert reason.startswith("designer altered approved prose")
+
+
 def test_strip_injected_designer_markdown_images_before_guard():
     before = "\n\n".join(
         [
