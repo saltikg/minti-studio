@@ -918,8 +918,44 @@ def _normalize_article_payload(article: dict[str, Any], topic: dict[str, Any] | 
         article["meta_description"] = article.get("summary") or ""
     article["meta_title"] = re.sub(r"\s+", " ", str(article.get("meta_title") or "")).strip()
     article["meta_description"] = re.sub(r"\s+", " ", str(article.get("meta_description") or "")).strip()
+    article["faq"] = [
+        {
+            "question": re.sub(r"\s+", " ", str(item.get("question") or "")).strip(),
+            "answer": re.sub(r"\s+", " ", str(item.get("answer") or "")).strip(),
+        }
+        for item in (article.get("faq") or [])
+        if isinstance(item, dict)
+        and str(item.get("question") or "").strip()
+        and str(item.get("answer") or "").strip()
+    ][:5]
     article["reading_time"] = _coerce_reading_time_minutes(article.get("reading_time"), str(article.get("content_md") or ""))
     return article
+
+
+def _contains_keyword(value: Any, keyword: str) -> bool:
+    normalized_value = re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+    normalized_keyword = re.sub(r"\s+", " ", str(keyword or "")).strip().casefold()
+    return bool(normalized_keyword and normalized_keyword in normalized_value)
+
+
+def _keyword_faq_issues(article: dict[str, Any], topic: dict[str, Any] | None) -> list[str]:
+    keyword = str((topic or {}).get("primary_keyword") or "").strip()
+    if not keyword:
+        return []
+    issues: list[str] = []
+    for field, label in (
+        ("title", "title/H1"),
+        ("meta_title", "meta title"),
+        ("meta_description", "meta description"),
+    ):
+        if not _contains_keyword(article.get(field), keyword):
+            issues.append(f'primary keyword "{keyword}" is missing from {label}')
+    faq = [item for item in (article.get("faq") or []) if isinstance(item, dict)]
+    if len(faq) < 3:
+        issues.append("faq must contain at least 3 question/answer items")
+    elif not any(_contains_keyword(item.get("question"), keyword) for item in faq):
+        issues.append(f'at least one faq question must contain primary keyword "{keyword}"')
+    return issues
 
 
 def _review_score(review: dict[str, Any]) -> int:
@@ -1297,52 +1333,67 @@ def _pop_topic(conn, topic_id: int | None, *, dry_run: bool = False) -> dict[str
             [int(topic_id)],
         ).fetchone()
     else:
+        row = conn.execute(
+            f"""
+            SELECT {select_columns}
+            FROM blog_topics
+            WHERE status = 'queued'
+              AND source_type = 'semrush'
+            ORDER BY fit_score DESC NULLS LAST, created_at ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+            """
+        ).fetchone()
+        if row:
+            logger.info("BLOG_TOPIC_PICK source_type=semrush")
+        else:
+            row = None
         auto_categories = BLOG_AUTO_CATEGORIES or ("persona", "craft", "workflow", "monetization", "news")
         placeholders = ", ".join(["?"] * len(auto_categories))
-        clusters = list_blog_clusters(conn, active_only=True)
-        recent = _recent_generated_cluster_slugs(conn)
-        ranked = rank_clusters_by_deficit(clusters, recent)
-        row = None
-        for cluster_row in ranked:
-            cluster = cluster_row["cluster"]
-            row = conn.execute(
-                f"""
-                SELECT {select_columns}
-                FROM blog_topics
-                WHERE status = 'queued'
-                  AND created_at >= CURRENT_TIMESTAMP - INTERVAL '45 days'
-                  AND COALESCE(cluster_slug, 'general') = ?
-                ORDER BY fit_score DESC NULLS LAST, created_at ASC
-                FOR UPDATE SKIP LOCKED
-                LIMIT 1
-                """,
-                [cluster.slug],
-            ).fetchone()
-            logger.info(
-                "BLOG_CLUSTER_PICK cluster=%s deficit=%.3f target=%.3f actual=%.3f recent=%s queued_found=%s",
-                cluster.slug,
-                cluster_row["deficit"],
-                cluster_row["target_share"],
-                cluster_row["actual_share"],
-                recent,
-                bool(row),
-            )
-            if row:
-                break
-        if row is None and not ranked:
-            row = conn.execute(
-                f"""
-                SELECT {select_columns}
-                FROM blog_topics
-                WHERE status = 'queued'
-                  AND created_at >= CURRENT_TIMESTAMP - INTERVAL '45 days'
-                  AND LOWER(COALESCE(category, '')) IN ({placeholders})
-                ORDER BY fit_score DESC NULLS LAST, created_at ASC
-                FOR UPDATE SKIP LOCKED
-                LIMIT 1
-                """,
-                list(auto_categories),
-            ).fetchone()
+        if row is None:
+            clusters = list_blog_clusters(conn, active_only=True)
+            recent = _recent_generated_cluster_slugs(conn)
+            ranked = rank_clusters_by_deficit(clusters, recent)
+            for cluster_row in ranked:
+                cluster = cluster_row["cluster"]
+                row = conn.execute(
+                    f"""
+                    SELECT {select_columns}
+                    FROM blog_topics
+                    WHERE status = 'queued'
+                      AND created_at >= CURRENT_TIMESTAMP - INTERVAL '45 days'
+                      AND COALESCE(cluster_slug, 'general') = ?
+                    ORDER BY fit_score DESC NULLS LAST, created_at ASC
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                    """,
+                    [cluster.slug],
+                ).fetchone()
+                logger.info(
+                    "BLOG_CLUSTER_PICK cluster=%s deficit=%.3f target=%.3f actual=%.3f recent=%s queued_found=%s",
+                    cluster.slug,
+                    cluster_row["deficit"],
+                    cluster_row["target_share"],
+                    cluster_row["actual_share"],
+                    recent,
+                    bool(row),
+                )
+                if row:
+                    break
+            if row is None and not ranked:
+                row = conn.execute(
+                    f"""
+                    SELECT {select_columns}
+                    FROM blog_topics
+                    WHERE status = 'queued'
+                      AND created_at >= CURRENT_TIMESTAMP - INTERVAL '45 days'
+                      AND LOWER(COALESCE(category, '')) IN ({placeholders})
+                    ORDER BY fit_score DESC NULLS LAST, created_at ASC
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                    """,
+                    list(auto_categories),
+                ).fetchone()
     if not row:
         return None
     topic = _row_to_dict(conn.description, row)
@@ -1924,6 +1975,7 @@ def _ensure_cover_metadata_columns(conn) -> None:
         "blog_articles": {
             "cover_archetype": "VARCHAR",
             "cover_character_json": "TEXT",
+            "faq_json": "JSON",
         },
         "blog_pipeline_runs": {
             "cover_archetype": "VARCHAR",
@@ -2195,9 +2247,10 @@ def _save_draft(conn, *, state: PipelineState, article: dict[str, Any], visuals_
         """
         INSERT INTO blog_articles (
             title, slug, summary, content, cover_image_url, meta_title, meta_description,
-            author_name, reading_time, view_count, status, published_at, content_updated_at, import_source, import_source_id
+            author_name, reading_time, view_count, status, published_at, content_updated_at, import_source, import_source_id,
+            faq_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'Minti Studio Team', ?, 0, 'draft', NULL, CURRENT_TIMESTAMP, 'blog_pipeline', ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'Minti Studio Team', ?, 0, 'draft', NULL, CURRENT_TIMESTAMP, 'blog_pipeline', ?, ?)
         RETURNING id
         """,
         [
@@ -2210,6 +2263,7 @@ def _save_draft(conn, *, state: PipelineState, article: dict[str, Any], visuals_
             article.get("meta_description"),
             article.get("reading_time"),
             str(state.run_id or "dry-run"),
+            json.dumps(article.get("faq") or [], ensure_ascii=False),
         ],
     ).fetchone()
     article_id = int(row[0])
@@ -2368,8 +2422,9 @@ def run_images_for_existing_draft(*, run_id: int, article_id: int, low_medium_te
 def _writer_prompt() -> str:
     return f"""You are the Minti Studio blog Writer. Return strict JSON only. Write original, practical long-form blog content for the supplied topic. Use the stable context as binding instructions.
 
-Required JSON keys: title, slug, summary, content_md, meta_title, meta_description, reading_time, cover, visuals.
+Required JSON keys: title, slug, summary, content_md, meta_title, meta_description, reading_time, faq, cover, visuals.
 The article title and H1 must equal topic.title exactly. Never rewrite, lengthen, subtitle, or improve it. Topic titles already follow the scout's plain search-style rules, contain the cluster search phrase, avoid poetic wording, and stay near 70 characters.
+Do not add an FAQ heading or FAQ questions to content_md. The renderer appends the structured faq array after the article body.
 Never state a price, dollar amount, monthly amount, package amount, or price-derived claim anywhere in an auto-generated post. Link to /autopilot or /video_shorts/#pricing for current plan details instead.
 Use at most one product pitch section, titled "Where Minti Studio helps", plus the final CTA. Do not add separate DIY, Autopilot, pricing, product-example, or repeated product-pitch sections.
 Generate meta_title at no more than 60 characters and meta_description at no more than 155 characters. Both must be deliberately written to fit; meta_description must end as a complete sentence. Never truncate either field.
@@ -2397,7 +2452,9 @@ Compare at most 3 competitor tools in one article. Pick the 3 most relevant to t
 Minti Studio must appear as a clear, concrete option in the comparison and conclusion, stated plainly and tied to the reader's bottleneck. Do not hedge Minti with words like "usually", "maybe", "for the right buyer", or "might be". Do not claim Minti is best at everything; recommend it for the specific need it fits, such as done-for-you Autopilot for readers short on time or self-serve clipping for readers who want control. Do not trash competitors; they are capable tools, and the article helps the reader find the best fit.
 Never write sentences that disclaim, hedge, or caution about Minti Studio itself. If a Minti detail is not in minti_facts.md, omit it. Make an honest, clear case for Autopilot where it genuinely fits and tie Minti features to the reader's problem.
 Use the primary keyword naturally, with correct hyphenation such as "done-for-you"; never place it as a standalone bolded SEO phrase.
-Do not force the exact-match keyword phrase awkwardly into a sentence or repeat it for SEO. One natural use is enough. If the exact phrase reads stiffly, rephrase it for a human, such as "short-form video can be such a useful channel for consultants" instead of "youtube shorts for consultants can be such a useful channel."
+When topic.primary_keyword is present, its exact phrase must appear naturally and case-insensitively in topic.title (the H1), meta_title, and meta_description. Return faq as 3-5 objects with question and answer keys, and include the exact primary keyword naturally in at least one FAQ question.
+When topic.primary_keyword is present, use only numbers, dates, statistics, thresholds, and platform limits that appear in topic.brief or in sources explicitly listed by that brief. Never invent a statistic or numeric claim.
+Keep the required exact-match placements readable and natural. Outside title/H1, meta_title, meta_description, and the required FAQ question, do not repeat the keyword merely for SEO.
 In body prose, spell out small quantities as words: one, two, three. Never write constructions like "a 1 clear idea" or "a 1 private story"; write "one clear idea" or "one private story." Digits are allowed only for real data/statistics such as "10 million views", "15 videos/month", percentages, years, or component/infographic specs, not ordinary prose.
 When Minti Studio features are mentioned, tie each one to the reader's task in the same sentence; never use a comma-separated feature list.
 Screenshot placement: if the article covers Autopilot, prefer placing a relevant screenshot in or near the Autopilot or "Where Minti Studio helps" section when the screenshot library has a suitable image."""
@@ -2427,9 +2484,13 @@ Non-blocking fix: a Minti Studio section that reads as a feature list without ty
 
 
 def _revision_prompt() -> str:
-    return """You are the Minti Studio blog Reviser. Return strict JSON only. Apply only the listed reviewer fixes and blocking issues. Return the full article, not a patch or excerpt. Never shorten, summarize, delete, or rewrite sections that are not mentioned in the fixes. Preserve valid metadata, links, cover, visuals, and exact [[BLOCK_N]] protected tokens unless a fix explicitly requires moving the surrounding paragraph. Keep every [[BLOCK_N]] token exactly once and in the same relative position. Never drop the visuals array.
+    return """You are the Minti Studio blog Reviser. Return strict JSON only. Apply only the listed reviewer fixes and blocking issues. Return the full article, not a patch or excerpt. Never shorten, summarize, delete, or rewrite sections that are not mentioned in the fixes. Preserve valid metadata, links, cover, visuals, faq, and exact [[BLOCK_N]] protected tokens unless a fix explicitly requires moving the surrounding paragraph. Keep every [[BLOCK_N]] token exactly once and in the same relative position. Never drop the visuals or faq array.
 
 If a reviewer flags compare metrics because numbers in a :::compare block are not stated in prose, fix the compare block by removing the digits and making the values qualitative. Do not add filler prose just to justify the metric numbers."""
+
+
+def _keyword_faq_revision_prompt() -> str:
+    return """You are the Minti Studio blog SEO reviser. Return strict JSON only with the complete article. Fix only the supplied primary-keyword and FAQ validation issues. Preserve the article body, headings, links, cover, visuals, and all valid metadata. Keep topic.title exactly unchanged. Return faq as 3-5 concise question/answer objects, with the exact primary keyword naturally present in at least one question. Use only numbers, dates, statistics, thresholds, and platform limits found in topic.brief or sources explicitly listed by that brief. Never invent a statistic or numeric claim."""
 
 
 def _designer_prompt() -> str:
@@ -2582,6 +2643,67 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                 state.seq += 1
                 _record_pipeline_stage(state, stage="checks", status="done" if checks["ok"] else "failed", output=checks, notes=_checks_notes(checks))
 
+        keyword_faq_issues = _keyword_faq_issues(article, topic)
+        if keyword_faq_issues:
+            previous_article = dict(article)
+            masked_previous, previous_masked_content, previous_blocks = _masked_article(previous_article)
+            previous_visuals = list(previous_article.get("visuals") or [])
+            candidate_article, cost = _call_stage(
+                state,
+                "keyword_faq_revision",
+                BLOG_MODEL_WRITER,
+                _keyword_faq_revision_prompt(),
+                {
+                    **user_base,
+                    "article": masked_previous,
+                    "validation_issues": keyword_faq_issues,
+                },
+            )
+            candidate_article, token_repairs = _restore_candidate_article(
+                candidate_article,
+                previous_masked_content,
+                previous_blocks,
+            )
+            if not candidate_article.get("visuals") and previous_visuals:
+                candidate_article["visuals"] = previous_visuals
+            candidate_article = _prepare_cover_plan(_normalize_article_payload(candidate_article, topic), topic)
+            rejection_reason = _revision_rejection_reason(previous_article, candidate_article)
+            if rejection_reason:
+                article = previous_article
+                revision_status = "rejected"
+                revision_notes = _join_notes(rejection_reason, token_repairs)
+                revision_output = {
+                    "rejected_reason": rejection_reason,
+                    "token_repairs": token_repairs,
+                    "candidate": candidate_article,
+                    "kept_previous": True,
+                }
+            else:
+                article = candidate_article
+                revision_status = "done"
+                revision_notes = _join_notes(token_repairs)
+                revision_output = {**article, "token_repairs": token_repairs} if token_repairs else article
+            state.seq += 1
+            _record_pipeline_stage(
+                state,
+                stage="keyword_faq_revision",
+                status=revision_status,
+                model=BLOG_MODEL_WRITER,
+                output=revision_output,
+                notes=revision_notes,
+                cost_usd=cost,
+            )
+
+        keyword_faq_issues = _keyword_faq_issues(article, topic)
+        state.seq += 1
+        _record_pipeline_stage(
+            state,
+            stage="keyword_faq_validation",
+            status="failed" if keyword_faq_issues else "done",
+            output={"issues": keyword_faq_issues},
+            notes="; ".join(keyword_faq_issues) or None,
+        )
+
         before_design = str(article.get("content_md") or "")
         masked_design_content, design_blocks = _mask_protected_blocks(before_design)
         designer_payload = {
@@ -2609,6 +2731,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         _record_pipeline_stage(state, stage="designer", status=designer_status, model=BLOG_MODEL_DESIGNER, output={"guard": guard_note, "source_content_md": before_design, "content_md": after_design, "visuals": article.get("visuals"), "token_repairs": token_repairs}, notes=guard_note, cost_usd=cost, set_current=True)
 
         checks = _code_checks(article, screenshots, published, topic)
+        keyword_faq_issues = _keyword_faq_issues(article, topic)
         state.seq += 1
         _record_pipeline_stage(state, stage="checks", status="done" if checks["ok"] else "failed", output=checks, notes=_checks_notes(checks))
         if not checks.get("ok"):
@@ -2632,7 +2755,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         )
         run_status = "draft_ready"
         final_score = _review_score(final_review)
-        if designer_status != "done" or image_status != "done" or final_score < BLOG_REVIEW_PASS or _blocking_issues(final_review, checks) or not checks.get("ok"):
+        if keyword_faq_issues or designer_status != "done" or image_status != "done" or final_score < BLOG_REVIEW_PASS or _blocking_issues(final_review, checks) or not checks.get("ok"):
             run_status = "needs_you"
 
         result = {
@@ -2641,6 +2764,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             "article": article,
             "review": final_review,
             "checks": checks,
+            "keyword_faq_issues": keyword_faq_issues,
             "designer_guard": guard_note,
             "images": image_output,
             "total_cost_usd": str(state.run_cost),
@@ -2668,6 +2792,8 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             final_score=final_score,
             image_status=image_status,
         )
+        if keyword_faq_issues:
+            publish_reason = "keyword/FAQ validation failed after one revision: " + "; ".join(keyword_faq_issues)
         result["published"] = published
         result["publish_reason"] = publish_reason
         result["publish_verification"] = publish_verification

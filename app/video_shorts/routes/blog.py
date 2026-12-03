@@ -89,6 +89,32 @@ def _article_json_ld(article: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+def _faq_json_ld(article: dict[str, Any]) -> str | None:
+    faq = [
+        item
+        for item in (article.get("faq") or [])
+        if isinstance(item, dict) and str(item.get("question") or "").strip() and str(item.get("answer") or "").strip()
+    ]
+    if not faq:
+        return None
+    payload = {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {
+                "@type": "Question",
+                "name": str(item["question"]).strip(),
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": str(item["answer"]).strip(),
+                },
+            }
+            for item in faq
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 # TODO: No sitemap.xml integration point exists in the current app yet.
 # Add published blog_articles once a sitemap route/module is introduced.
 
@@ -147,4 +173,5 @@ def blog_article(slug: str):
         meta_title=article.get("meta_title") or f"{article['title']} | Minti Studio Blog",
         meta_description=article.get("meta_description") or article["summary"],
         article_json_ld=_article_json_ld(article),
+        faq_json_ld=_faq_json_ld(article),
     )

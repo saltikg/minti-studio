@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import date, datetime, time
@@ -76,6 +77,22 @@ def _row_to_article(row: Any) -> dict[str, Any]:
     content_updated_at = _normalize_datetime(row[14])
     created_at = _normalize_datetime(row[11])
     updated_at = _normalize_datetime(row[12])
+    raw_faq = row[18] if len(row) > 18 else None
+    if isinstance(raw_faq, str):
+        try:
+            raw_faq = json.loads(raw_faq)
+        except (TypeError, ValueError):
+            raw_faq = []
+    faq = [
+        {
+            "question": str(item.get("question") or "").strip(),
+            "answer": str(item.get("answer") or "").strip(),
+        }
+        for item in (raw_faq if isinstance(raw_faq, list) else [])
+        if isinstance(item, dict)
+        and str(item.get("question") or "").strip()
+        and str(item.get("answer") or "").strip()
+    ][:5]
     return {
         "id": int(row[0]),
         "title": row[1] or "",
@@ -95,11 +112,13 @@ def _row_to_article(row: Any) -> dict[str, Any]:
         "status": row[15] or "draft",
         "import_source": row[16] or "",
         "import_source_id": row[17] or "",
+        "faq": faq,
     }
 
 
-def _select_columns_sql() -> str:
-    return """
+def _select_columns_sql(conn) -> str:
+    faq_sql = "COALESCE(faq_json, '[]')" if "faq_json" in table_columns(conn, BLOG_ARTICLES_TABLE) else "NULL"
+    return f"""
         SELECT
             id,
             title,
@@ -118,7 +137,8 @@ def _select_columns_sql() -> str:
             content_updated_at,
             status,
             COALESCE(import_source, ''),
-            COALESCE(import_source_id, '')
+            COALESCE(import_source_id, ''),
+            {faq_sql} AS faq_json
         FROM blog_articles
     """
 
@@ -273,7 +293,7 @@ def list_published_blog_articles(*, limit: Optional[int] = None) -> list[dict[st
         if not _table_exists(conn):
             return []
         sql = f"""
-            {_select_columns_sql()}
+            {_select_columns_sql(conn)}
             WHERE status = 'published'
             ORDER BY published_at DESC NULLS LAST, created_at DESC
         """
@@ -299,7 +319,7 @@ def get_published_blog_article_by_slug(slug: str) -> Optional[dict[str, Any]]:
             return None
         row = conn.execute(
             f"""
-            {_select_columns_sql()}
+            {_select_columns_sql(conn)}
             WHERE slug = ?
               AND status = 'published'
             LIMIT 1
@@ -323,7 +343,7 @@ def list_admin_blog_articles() -> list[dict[str, Any]]:
             return []
         rows = conn.execute(
             f"""
-            {_select_columns_sql()}
+            {_select_columns_sql(conn)}
             ORDER BY
                 CASE status
                     WHEN 'published' THEN 0
@@ -351,7 +371,7 @@ def get_blog_article_by_id(article_id: int) -> Optional[dict[str, Any]]:
             return None
         row = conn.execute(
             f"""
-            {_select_columns_sql()}
+            {_select_columns_sql(conn)}
             WHERE id = ?
             LIMIT 1
             """,

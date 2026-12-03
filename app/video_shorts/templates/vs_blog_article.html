@@ -18,6 +18,9 @@
     <meta property="article:modified_time" content="{{ article.updated_at_iso }}">
   {% endif %}
   <script type="application/ld+json">{{ article_json_ld|safe }}</script>
+  {% if faq_json_ld %}
+    <script type="application/ld+json">{{ faq_json_ld|safe }}</script>
+  {% endif %}
 {% endblock %}
 
 {% block social_image_meta %}
@@ -70,6 +73,16 @@
   <section class="vs-blog-richtext">
     {{ article.content_html|safe }}
   </section>
+
+  {% if article.faq %}
+    <section class="vs-blog-richtext vs-blog-faq" aria-labelledby="blog-faq-title">
+      <h2 id="blog-faq-title">FAQ</h2>
+      {% for item in article.faq %}
+        <h3>{{ item.question }}</h3>
+        <p>{{ item.answer }}</p>
+      {% endfor %}
+    </section>
+  {% endif %}
 
   {% if related_articles %}
     <section class="vs-blog-related" aria-labelledby="related-articles-title">
