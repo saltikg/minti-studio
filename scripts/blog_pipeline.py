@@ -2490,7 +2490,46 @@ If a reviewer flags compare metrics because numbers in a :::compare block are no
 
 
 def _keyword_faq_revision_prompt() -> str:
-    return """You are the Minti Studio blog SEO reviser. Return strict JSON only with the complete article. Fix only the supplied primary-keyword and FAQ validation issues. Preserve the article body, headings, links, cover, visuals, and all valid metadata. Keep topic.title exactly unchanged. Return faq as 3-5 concise question/answer objects, with the exact primary keyword naturally present in at least one question. Use only numbers, dates, statistics, thresholds, and platform limits found in topic.brief or sources explicitly listed by that brief. Never invent a statistic or numeric claim."""
+    return """You are the Minti Studio blog SEO reviser. Return strict JSON only with the complete article. Fix only the supplied primary-keyword and FAQ validation issues. Preserve the article body, headings, links, cover, visuals, and all valid metadata. Keep topic.title exactly unchanged. meta_description must be one complete, grammatical sentence or two and no more than 155 characters total. Place the primary keyword naturally; a question form is fine, such as \"How long can YouTube Shorts be? ...\" Keyword matching is case-insensitive, so use proper capitalization such as \"YouTube\". Return faq as 3-5 concise question/answer objects, with the exact primary keyword naturally present in at least one question. Use only numbers, dates, statistics, thresholds, and platform limits found in topic.brief or sources explicitly listed by that brief. Never invent a statistic or numeric claim."""
+
+
+META_DESCRIPTION_CHECK_ISSUE = "meta description must be a complete sentence of at most 155 characters"
+
+
+def _meta_description_retry_issue(article: dict[str, Any], checks: dict[str, Any]) -> str | None:
+    if META_DESCRIPTION_CHECK_ISSUE not in (checks.get("issues") or []):
+        return None
+    meta_description = str(article.get("meta_description") or "")
+    return (
+        f"The previous meta_description is {len(meta_description)} characters; it must be one or two complete, "
+        "grammatical sentences totaling no more than 155 characters. Keep the exact primary keyword natural and "
+        "properly capitalized. Return the complete article and change only meta_description."
+    )
+
+
+def _designer_guard_path(before: str, after: str, *, final_attempt: bool) -> tuple[str, str, str]:
+    guard_ok, guard_note = _guard_designer(before, after)
+    if guard_ok:
+        return after, "done", guard_note
+    if final_attempt:
+        return before, "skipped", "designer skipped: prose changed"
+    return before, "retry", guard_note
+
+
+def _prepare_designer_output(
+    before: str,
+    masked_source: str,
+    blocks: list[MaskedBlock],
+    output: dict[str, Any],
+) -> tuple[str, list[str], list[str]]:
+    candidate, token_repairs = _restore_masked_blocks(
+        masked_source,
+        str(output.get("content_md") or ""),
+        blocks,
+    )
+    candidate = _normalize_image_placeholder_syntax(candidate)
+    candidate, removed_images = _strip_injected_markdown_images(before, candidate)
+    return candidate, token_repairs, removed_images
 
 
 def _designer_prompt() -> str:
@@ -2644,7 +2683,9 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                 _record_pipeline_stage(state, stage="checks", status="done" if checks["ok"] else "failed", output=checks, notes=_checks_notes(checks))
 
         keyword_faq_issues = _keyword_faq_issues(article, topic)
+        keyword_revision_ran = False
         if keyword_faq_issues:
+            keyword_revision_ran = True
             previous_article = dict(article)
             masked_previous, previous_masked_content, previous_blocks = _masked_article(previous_article)
             previous_visuals = list(previous_article.get("visuals") or [])
@@ -2694,6 +2735,76 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                 cost_usd=cost,
             )
 
+        pre_designer_checks = _code_checks(article, screenshots, published, topic)
+        state.seq += 1
+        _record_pipeline_stage(
+            state,
+            stage="checks",
+            status="done" if pre_designer_checks["ok"] else "failed",
+            output=pre_designer_checks,
+            notes=_checks_notes(pre_designer_checks),
+        )
+        meta_retry_issue = _meta_description_retry_issue(article, pre_designer_checks) if keyword_revision_ran else None
+        if meta_retry_issue:
+            previous_article = dict(article)
+            masked_previous, previous_masked_content, previous_blocks = _masked_article(previous_article)
+            previous_visuals = list(previous_article.get("visuals") or [])
+            candidate_article, cost = _call_stage(
+                state,
+                "keyword_faq_revision_retry",
+                BLOG_MODEL_WRITER,
+                _keyword_faq_revision_prompt(),
+                {
+                    **user_base,
+                    "article": masked_previous,
+                    "validation_issues": [meta_retry_issue],
+                },
+            )
+            candidate_article, token_repairs = _restore_candidate_article(
+                candidate_article,
+                previous_masked_content,
+                previous_blocks,
+            )
+            if not candidate_article.get("visuals") and previous_visuals:
+                candidate_article["visuals"] = previous_visuals
+            candidate_article = _prepare_cover_plan(_normalize_article_payload(candidate_article, topic), topic)
+            rejection_reason = _revision_rejection_reason(previous_article, candidate_article)
+            if rejection_reason:
+                article = previous_article
+                revision_status = "rejected"
+                revision_notes = _join_notes(rejection_reason, token_repairs)
+                revision_output = {
+                    "rejected_reason": rejection_reason,
+                    "token_repairs": token_repairs,
+                    "candidate": candidate_article,
+                    "kept_previous": True,
+                }
+            else:
+                article = candidate_article
+                revision_status = "done"
+                revision_notes = _join_notes(token_repairs)
+                revision_output = {**article, "token_repairs": token_repairs} if token_repairs else article
+            state.seq += 1
+            _record_pipeline_stage(
+                state,
+                stage="keyword_faq_revision_retry",
+                status=revision_status,
+                model=BLOG_MODEL_WRITER,
+                output=revision_output,
+                notes=revision_notes,
+                cost_usd=cost,
+            )
+            pre_designer_checks = _code_checks(article, screenshots, published, topic)
+            state.seq += 1
+            _record_pipeline_stage(
+                state,
+                stage="checks",
+                status="done" if pre_designer_checks["ok"] else "failed",
+                output=pre_designer_checks,
+                notes=_checks_notes(pre_designer_checks),
+            )
+        meta_retry_failed = bool(_meta_description_retry_issue(article, pre_designer_checks))
+
         keyword_faq_issues = _keyword_faq_issues(article, topic)
         state.seq += 1
         _record_pipeline_stage(
@@ -2714,27 +2825,78 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             "content_md": masked_design_content,
         }
         designer_output, cost = _call_stage(state, "designer", BLOG_MODEL_DESIGNER, _designer_prompt(), designer_payload)
-        after_design, token_repairs = _restore_masked_blocks(masked_design_content, str(designer_output.get("content_md") or ""), design_blocks)
-        after_design = _normalize_image_placeholder_syntax(after_design)
-        after_design, removed_images = _strip_injected_markdown_images(before_design, after_design)
-        guard_ok, guard_note = _guard_designer(before_design, after_design)
+        after_design, token_repairs, removed_images = _prepare_designer_output(
+            before_design,
+            masked_design_content,
+            design_blocks,
+            designer_output,
+        )
+        selected_design, designer_status, guard_note = _designer_guard_path(
+            before_design,
+            after_design,
+            final_attempt=False,
+        )
         if removed_images:
             guard_note = _join_notes(guard_note, f"removed designer-injected markdown images: {len(removed_images)}") or guard_note
         if token_repairs:
             guard_note = _join_notes(guard_note, token_repairs) or guard_note
-        if guard_ok:
-            article["content_md"] = after_design
-            designer_status = "done"
-        else:
-            designer_status = "failed"
         state.seq += 1
-        _record_pipeline_stage(state, stage="designer", status=designer_status, model=BLOG_MODEL_DESIGNER, output={"guard": guard_note, "source_content_md": before_design, "content_md": after_design, "visuals": article.get("visuals"), "token_repairs": token_repairs}, notes=guard_note, cost_usd=cost, set_current=True)
+        _record_pipeline_stage(
+            state,
+            stage="designer",
+            status="failed" if designer_status == "retry" else designer_status,
+            model=BLOG_MODEL_DESIGNER,
+            output={"guard": guard_note, "path": designer_status, "source_content_md": before_design, "content_md": after_design, "visuals": article.get("visuals"), "token_repairs": token_repairs},
+            notes=_join_notes(guard_note, "retrying designer" if designer_status == "retry" else None),
+            cost_usd=cost,
+            set_current=True,
+        )
+        designer_notification_note = None
+        if designer_status == "retry":
+            retry_output, retry_cost = _call_stage(
+                state,
+                "designer_retry",
+                BLOG_MODEL_DESIGNER,
+                _designer_prompt(),
+                designer_payload,
+            )
+            retry_design, retry_token_repairs, retry_removed_images = _prepare_designer_output(
+                before_design,
+                masked_design_content,
+                design_blocks,
+                retry_output,
+            )
+            selected_design, designer_status, retry_guard_note = _designer_guard_path(
+                before_design,
+                retry_design,
+                final_attempt=True,
+            )
+            if retry_removed_images:
+                retry_guard_note = _join_notes(retry_guard_note, f"removed designer-injected markdown images: {len(retry_removed_images)}") or retry_guard_note
+            if retry_token_repairs:
+                retry_guard_note = _join_notes(retry_guard_note, retry_token_repairs) or retry_guard_note
+            guard_note = _join_notes(f"first attempt: {guard_note}", f"retry: {retry_guard_note}") or retry_guard_note
+            state.seq += 1
+            _record_pipeline_stage(
+                state,
+                stage="designer_retry",
+                status=designer_status,
+                model=BLOG_MODEL_DESIGNER,
+                output={"guard": guard_note, "path": designer_status, "source_content_md": before_design, "content_md": retry_design, "selected_content_md": selected_design, "visuals": article.get("visuals"), "token_repairs": retry_token_repairs},
+                notes=guard_note,
+                cost_usd=retry_cost,
+                set_current=True,
+            )
+            if designer_status == "skipped":
+                designer_notification_note = "designer skipped: prose changed"
+        article["content_md"] = selected_design
 
         checks = _code_checks(article, screenshots, published, topic)
         keyword_faq_issues = _keyword_faq_issues(article, topic)
         state.seq += 1
         _record_pipeline_stage(state, stage="checks", status="done" if checks["ok"] else "failed", output=checks, notes=_checks_notes(checks))
-        if not checks.get("ok"):
+        draft_only_meta_failure = meta_retry_failed and set(checks.get("issues") or []) == {META_DESCRIPTION_CHECK_ISSUE}
+        if not checks.get("ok") and not draft_only_meta_failure:
             raise RuntimeError("pre-save blog checks failed: " + "; ".join(checks.get("issues") or []))
 
         article = _prepare_cover_plan(article, topic)
@@ -2755,7 +2917,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         )
         run_status = "draft_ready"
         final_score = _review_score(final_review)
-        if keyword_faq_issues or designer_status != "done" or image_status != "done" or final_score < BLOG_REVIEW_PASS or _blocking_issues(final_review, checks) or not checks.get("ok"):
+        if keyword_faq_issues or designer_status not in {"done", "skipped"} or image_status != "done" or final_score < BLOG_REVIEW_PASS or _blocking_issues(final_review, checks) or not checks.get("ok"):
             run_status = "needs_you"
 
         result = {
@@ -2765,6 +2927,8 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             "review": final_review,
             "checks": checks,
             "keyword_faq_issues": keyword_faq_issues,
+            "meta_retry_failed": meta_retry_failed,
+            "designer_status": designer_status,
             "designer_guard": guard_note,
             "images": image_output,
             "total_cost_usd": str(state.run_cost),
@@ -2792,6 +2956,11 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             final_score=final_score,
             image_status=image_status,
         )
+        if meta_retry_failed:
+            publish_reason = (
+                f"meta_description is {len(str(article.get('meta_description') or ''))} characters after "
+                "keyword/FAQ revision retry; maximum is 155"
+            )
         if keyword_faq_issues:
             publish_reason = "keyword/FAQ validation failed after one revision: " + "; ".join(keyword_faq_issues)
         result["published"] = published
@@ -2837,7 +3006,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             article_id=article_id,
             reviewer_score=final_score,
             total_cost=str(state.run_cost),
-            reason=publish_reason,
+            reason=_join_notes(publish_reason, designer_notification_note),
             published=published,
         )
         result["notification"] = notification

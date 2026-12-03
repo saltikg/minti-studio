@@ -2,6 +2,9 @@ import scripts.blog_pipeline as blog_pipeline
 from scripts.blog_pipeline import (
     CTA_URL,
     _coerce_reading_time_minutes,
+    _designer_guard_path,
+    _keyword_faq_revision_prompt,
+    _meta_description_retry_issue,
     _move_visual_blocks_after_intro_lists,
     _normalize_article_payload,
     _revision_rejection_reason,
@@ -18,6 +21,37 @@ def _base_article(content_md: str, visuals=None):
         "content_md": content_md,
         "visuals": visuals if visuals is not None else [],
     }
+
+
+def test_keyword_faq_meta_retry_reports_failing_length_and_prompt_limit():
+    meta_description = "x" * 158
+    checks = {
+        "ok": False,
+        "issues": ["meta description must be a complete sentence of at most 155 characters"],
+    }
+
+    retry_issue = _meta_description_retry_issue({"meta_description": meta_description}, checks)
+
+    assert "158 characters" in retry_issue
+    assert "no more than 155 characters" in retry_issue
+    assert "change only meta_description" in retry_issue
+    assert "no more than 155 characters total" in _keyword_faq_revision_prompt()
+    assert _meta_description_retry_issue({"meta_description": "Short sentence."}, {"ok": True, "issues": []}) is None
+
+
+def test_designer_guard_retries_once_then_falls_back_to_approved_prose():
+    approved = "## Keep this heading\n\nKeep this approved sentence."
+    changed = "Keep this approved sentence."
+
+    content, status, first_note = _designer_guard_path(approved, changed, final_attempt=False)
+    assert content == approved
+    assert status == "retry"
+    assert "designer altered approved prose" in first_note
+
+    content, status, final_note = _designer_guard_path(approved, changed, final_attempt=True)
+    assert content == approved
+    assert status == "skipped"
+    assert final_note == "designer skipped: prose changed"
 
 
 def test_reading_time_is_coerced_to_integer_minutes():
