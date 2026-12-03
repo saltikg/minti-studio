@@ -14,7 +14,10 @@
   {% if article.published_on_iso %}
     <meta property="article:published_time" content="{{ article.published_on_iso }}">
   {% endif %}
-  {% if article.slug == 'best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work' and article.updated_at_iso %}
+  {% if article.slug in [
+    'best-opusclip-alternatives-for-busy-experts-who-need-less-clipping-work',
+    'how-long-can-youtube-shorts-be-2026-limits-and-the-length-that-works',
+  ] and article.updated_at_iso %}
     <meta property="article:modified_time" content="{{ article.updated_at_iso }}">
   {% endif %}
   <script type="application/ld+json">{{ article_json_ld|safe }}</script>
