@@ -57,6 +57,47 @@ def test_writer_and_reviewer_prompts_make_policy_blocking():
     assert "no required approval step" in reviewer
 
 
+def test_semrush_topics_require_a_markdown_table_and_every_brief_source():
+    topic = {
+        "source_type": "semrush",
+        "brief": (
+            "Use the official facts from https://support.google.com/youtube/answer/15424877 "
+            "and https://support.google.com/youtube/answer/10059070."
+        ),
+    }
+    complete_content = """## Rules at a glance
+
+| Rule | Detail |
+|---|---|
+| Maximum | Use the official limit. |
+
+Source: [YouTube Help](https://support.google.com/youtube/answer/15424877)
+Also see [YouTube Shorts help](https://support.google.com/youtube/answer/10059070).
+"""
+
+    assert blog_pipeline._semrush_content_issues(complete_content, topic) == []
+
+    issues = blog_pipeline._semrush_content_issues(
+        "Read https://support.google.com/youtube/answer/15424877.",
+        topic,
+    )
+
+    assert "Semrush topic content must include at least one markdown table" in issues
+    assert (
+        "brief source URL is missing from content: https://support.google.com/youtube/answer/10059070"
+        in issues
+    )
+
+
+def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
+    writer = blog_pipeline._writer_prompt()
+
+    assert 'topic.source_type is "semrush"' in writer
+    assert 'one compact "at a glance" Markdown table near the top' in writer
+    assert "Link every official source URL listed in topic.brief" in writer
+    assert "keep all other sections neutral and educational" in writer
+
+
 def test_product_facts_use_current_autopilot_description_without_prices():
     facts = Path("app/video_shorts/blog_pipeline/minti_facts.md").read_text(encoding="utf-8")
 

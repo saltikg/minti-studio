@@ -1643,6 +1643,38 @@ def _rename_archived_pipeline_slug_conflict(conn, slug: str) -> str | None:
     return archived_slug
 
 
+def _brief_source_urls(topic: dict[str, Any] | None) -> list[str]:
+    brief = str((topic or {}).get("brief") or "")
+    urls = re.findall(r"https?://[^\s<>\]\)\"']+", brief)
+    return list(dict.fromkeys(url.rstrip(".,;:") for url in urls))
+
+
+def _has_markdown_table(content: str) -> bool:
+    lines = [line.strip() for line in (content or "").splitlines()]
+    for index in range(len(lines) - 1):
+        header = lines[index].strip("|")
+        separator = lines[index + 1].strip("|")
+        header_cells = [cell.strip() for cell in header.split("|")]
+        separator_cells = [cell.strip() for cell in separator.split("|")]
+        if len(header_cells) < 2 or len(header_cells) != len(separator_cells):
+            continue
+        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in separator_cells):
+            return True
+    return False
+
+
+def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[str]:
+    if str((topic or {}).get("source_type") or "").lower() != "semrush":
+        return []
+    issues: list[str] = []
+    if not _has_markdown_table(content):
+        issues.append("Semrush topic content must include at least one markdown table")
+    for url in _brief_source_urls(topic):
+        if url not in content:
+            issues.append(f"brief source URL is missing from content: {url}")
+    return issues
+
+
 def _code_checks(
     article: dict[str, Any],
     screenshots: list[dict[str, Any]],
@@ -1660,6 +1692,7 @@ def _code_checks(
         fixed["slug"] = slug
         article["slug"] = slug
     content = str(article.get("content_md") or "")
+    blocking_issues.extend(_semrush_content_issues(content, topic))
     required_title = str((topic or {}).get("title") or "").strip()
     if required_title and article.get("title") != required_title:
         blocking_issues.append("article title must exactly match the topic title")
@@ -2462,6 +2495,7 @@ Never write sentences that disclaim, hedge, or caution about Minti Studio itself
 Use the primary keyword naturally, with correct hyphenation such as "done-for-you"; never place it as a standalone bolded SEO phrase.
 When topic.primary_keyword is present, its exact phrase must appear naturally and case-insensitively in topic.title (the H1), meta_title, and meta_description. Return faq as 3-5 objects with question and answer keys, and include the exact primary keyword naturally in at least one FAQ question.
 When topic.primary_keyword is present, use only numbers, dates, statistics, thresholds, and platform limits that appear in topic.brief or in sources explicitly listed by that brief. Never invent a statistic or numeric claim.
+For a Semrush topic (topic.source_type is "semrush"), include one compact "at a glance" Markdown table near the top, covering rules, facts, or options and using only facts from topic.brief or its listed sources. Link every official source URL listed in topic.brief at the point where its fact is used. Minti Studio may appear only in one dedicated "Where Minti Studio helps" section plus the final CTA; keep all other sections neutral and educational.
 Keep the required exact-match placements readable and natural. Outside title/H1, meta_title, meta_description, and the required FAQ question, do not repeat the keyword merely for SEO.
 In body prose, spell out small quantities as words: one, two, three. Never write constructions like "a 1 clear idea" or "a 1 private story"; write "one clear idea" or "one private story." Digits are allowed only for real data/statistics such as "10 million views", "15 videos/month", percentages, years, or component/infographic specs, not ordinary prose.
 When Minti Studio features are mentioned, tie each one to the reader's task in the same sentence; never use a comma-separated feature list.
