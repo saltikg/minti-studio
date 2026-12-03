@@ -270,6 +270,11 @@ def _quality_score(*, icp_fit: bool | None, longform_60d: int, last_upload_at: A
     return max(0, min(100, score))
 
 
+def _should_seed_discovery_quality(icp_fit: Any, quality_checked_at: Any) -> bool:
+    """Seed legacy discovery evidence only before the cohort's current gate runs."""
+    return icp_fit is not None and quality_checked_at is None
+
+
 def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> dict[str, int]:
     """Reuse already collected public evidence without overwriting existing lead data."""
     require_cohort_schema(conn)
@@ -281,7 +286,7 @@ def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG)
                dl.email_validation_scope, dl.email_role, dl.is_generic_email,
                dl.icp_fit, dl.icp_reason, dl.longform_last_60d, dl.last_upload_at,
                COALESCE(NULLIF(dl.channel_url, ''), 'https://www.youtube.com/channel/' || c.youtube_channel_id),
-               dl.best_source_video_id
+               dl.best_source_video_id, c.quality_checked_at
         FROM {COHORT_TABLE} c
         JOIN autopilot_leads al ON CAST(al.id AS VARCHAR) = CAST(c.autopilot_lead_id AS VARCHAR)
         LEFT JOIN discovery_leads dl ON dl.youtube_channel_id = c.youtube_channel_id
@@ -342,7 +347,7 @@ def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG)
                 ],
             )
             counts["unverified_existing"] += 1
-        if row[9] is not None:
+        if _should_seed_discovery_quality(row[9], row[15]):
             longform_60d = int(row[11] or 0)
             score = _quality_score(
                 icp_fit=bool(row[9]), longform_60d=longform_60d,

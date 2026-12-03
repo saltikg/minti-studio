@@ -33,6 +33,13 @@ def test_quality_score_rewards_fit_activity_and_longform():
     assert phase_a._quality_score(icp_fit=False, longform_60d=0, last_upload_at=None, generic_email=True) == 30
 
 
+def test_discovery_quality_only_seeds_before_current_gate_runs():
+    assert phase_a._should_seed_discovery_quality(True, None) is True
+    assert phase_a._should_seed_discovery_quality(False, None) is True
+    assert phase_a._should_seed_discovery_quality(None, None) is False
+    assert phase_a._should_seed_discovery_quality(True, "2026-12-03T10:00:00Z") is False
+
+
 def test_enrichment_selection_avoids_postgres_question_mark_operator(monkeypatch):
     class EmptyResult:
         @staticmethod
