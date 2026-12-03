@@ -46,6 +46,20 @@ def test_discovery_sync_preserves_verified_cohort_email_evidence():
     assert phase_a._should_sync_discovery_email(None) is True
 
 
+def test_enrichment_timeout_is_retryable_not_no_email():
+    status, detail = phase_a._failed_enrichment_result(
+        email="", evidence_url="", verification_status="", error_detail="actor timeout"
+    )
+    assert (status, detail) == ("enrichment_error", "actor timeout")
+
+
+def test_clean_enrichment_miss_is_no_email_found():
+    status, detail = phase_a._failed_enrichment_result(
+        email="", evidence_url="", verification_status="", error_detail=""
+    )
+    assert (status, detail) == ("no_email_found", "no_email_found")
+
+
 def test_enrichment_selection_avoids_postgres_question_mark_operator(monkeypatch):
     class EmptyResult:
         @staticmethod

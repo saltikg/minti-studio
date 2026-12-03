@@ -280,6 +280,18 @@ def _should_sync_discovery_email(enrichment_status: Any) -> bool:
     return _clean(enrichment_status) != "verified"
 
 
+def _failed_enrichment_result(
+    *, email: str, evidence_url: str, verification_status: str, error_detail: str
+) -> tuple[str, str]:
+    if email and not evidence_url:
+        return "missing_public_evidence", "missing_public_evidence"
+    if email and verification_status:
+        return "verification_failed", verification_status
+    if error_detail:
+        return "enrichment_error", error_detail
+    return "no_email_found", "no_email_found"
+
+
 def sync_existing_discovery_evidence(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> dict[str, int]:
     """Reuse already collected public evidence without overwriting existing lead data."""
     require_cohort_schema(conn)
@@ -459,12 +471,12 @@ def enrich_missing_public_emails(
                 )
                 counts["verified"] += 1
             else:
-                status = "no_email_found"
-                detail = _clean(result.get("error")) or fallback_error or status
-                if email and not evidence_url:
-                    status, detail = "missing_public_evidence", "missing_public_evidence"
-                elif email and verification:
-                    status, detail = "verification_failed", _clean(verification.get("status"))
+                status, detail = _failed_enrichment_result(
+                    email=email,
+                    evidence_url=evidence_url,
+                    verification_status=_clean((verification or {}).get("status")),
+                    error_detail=_clean(result.get("error")) or fallback_error,
+                )
                 conn.execute(
                     """
                     UPDATE autopilot_leads

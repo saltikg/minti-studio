@@ -96,6 +96,7 @@ def main() -> int:
     parser.add_argument("--niche", default=DEFAULT_NICHE_SLUG)
     parser.add_argument("--skip-enrichment", action="store_true")
     parser.add_argument("--skip-quality", action="store_true")
+    parser.add_argument("--enrichment-timeout", type=int, default=600)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if not args.apply:
@@ -123,7 +124,11 @@ def main() -> int:
                 conn.commit()
                 print(json.dumps({"quality": quality}, sort_keys=True), flush=True)
             if not args.skip_enrichment:
-                enriched = enrich_missing_public_emails(conn, niche_slug=args.niche)
+                enriched = enrich_missing_public_emails(
+                    conn,
+                    niche_slug=args.niche,
+                    timeout_seconds=max(60, args.enrichment_timeout),
+                )
                 print(json.dumps({"enrichment": enriched}, sort_keys=True), flush=True)
             final = refresh_exclusions_and_ready(conn, args.niche)
             conn.commit()
