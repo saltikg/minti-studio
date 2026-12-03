@@ -808,25 +808,31 @@
 
   .ap-4jobs-play {
     position: absolute;
-    bottom: clamp(12px, 2vw, 18px);
-    left: clamp(12px, 2vw, 18px);
+    top: 70%;
+    left: 27%;
     z-index: 1;
-    min-height: 48px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.65rem 1rem;
-    border: 1px solid rgba(255, 255, 255, 0.42);
-    border-radius: 999px;
-    background: rgba(4, 13, 16, 0.84);
+    width: 96px;
+    height: 96px;
+    display: grid;
+    place-items: center;
+    transform: translate(-50%, -50%);
+    border: 2px solid rgba(101, 234, 212, 0.82);
+    border-radius: 50%;
+    background: rgba(4, 13, 16, 0.8);
     color: #fff;
-    font-size: 1.125rem;
-    font-weight: 720;
-    line-height: 1;
-    white-space: nowrap;
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.4), 0 0 0 4px rgba(101, 234, 212, 0.08);
     backdrop-filter: blur(8px);
-    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
+  }
+
+  .ap-4jobs-play::before {
+    content: "";
+    width: 0;
+    height: 0;
+    margin-left: 7px;
+    border-top: 15px solid transparent;
+    border-bottom: 15px solid transparent;
+    border-left: 23px solid currentColor;
   }
 
   .ap-4jobs-facade:hover img,
@@ -837,9 +843,42 @@
 
   .ap-4jobs-facade:hover .ap-4jobs-play,
   .ap-4jobs-facade:focus-visible .ap-4jobs-play {
-    transform: scale(1.03);
-    border-color: var(--ap-mint);
-    box-shadow: 0 0 0 3px rgba(101, 234, 212, 0.34), 0 14px 34px rgba(0, 0, 0, 0.38);
+    transform: translate(-50%, -50%) scale(1.06);
+    border-color: #8ff7e6;
+    background: rgba(4, 18, 20, 0.9);
+    box-shadow: 0 0 0 5px rgba(101, 234, 212, 0.24), 0 16px 38px rgba(0, 0, 0, 0.42);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .ap-4jobs-play.is-pulsing {
+      animation: ap4JobsPlayPulse 900ms ease-out 1;
+    }
+
+    @keyframes ap4JobsPlayPulse {
+      0%, 100% {
+        transform: translate(-50%, -50%) scale(1);
+        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.4), 0 0 0 4px rgba(101, 234, 212, 0.08);
+      }
+      50% {
+        transform: translate(-50%, -50%) scale(1.08);
+        box-shadow: 0 16px 38px rgba(0, 0, 0, 0.42), 0 0 0 11px rgba(101, 234, 212, 0.2);
+      }
+    }
+  }
+
+  @media (max-width: 650px) {
+    .ap-4jobs-play {
+      top: 74%;
+      width: 64px;
+      height: 64px;
+    }
+
+    .ap-4jobs-play::before {
+      margin-left: 4px;
+      border-top-width: 10px;
+      border-bottom-width: 10px;
+      border-left-width: 16px;
+    }
   }
 
   .ap-4jobs-facade:focus-visible {
@@ -1474,10 +1513,10 @@
                 decoding="async"
                 onerror="this.onerror=null;this.src='https://i.ytimg.com/vi/Ge81p94MN94/hqdefault.jpg';"
               >
-              <span class="ap-4jobs-play" aria-hidden="true">▶ Watch · 2:50</span>
+              <span class="ap-4jobs-play" aria-hidden="true"></span>
             </button>
           </div>
-          <p class="ap-4jobs-caption">The 4 jobs behind every growing channel · 2:50</p>
+          <p class="ap-4jobs-caption">▶ Watch · 2:50 — The 4 jobs behind every growing channel</p>
         </div>
         <div class="ap-why-list">
           <article class="ap-why-item">
@@ -1646,8 +1685,27 @@
 <script>
   const fourJobsPlayer = document.querySelector("[data-ap-4jobs-player]");
   const fourJobsPlay = document.querySelector("[data-ap-4jobs-play]");
+  const fourJobsPlayIcon = fourJobsPlay?.querySelector(".ap-4jobs-play");
 
   if (fourJobsPlayer && fourJobsPlay) {
+    if (fourJobsPlayIcon && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const startFourJobsPulse = function () {
+        fourJobsPlayIcon.classList.add("is-pulsing");
+        fourJobsPlayIcon.addEventListener("animationend", function () {
+          fourJobsPlayIcon.classList.remove("is-pulsing");
+        }, { once: true });
+      };
+
+      if ("IntersectionObserver" in window) {
+        const fourJobsObserver = new IntersectionObserver(function (entries) {
+          if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+          fourJobsObserver.disconnect();
+          startFourJobsPulse();
+        }, { threshold: 0.45 });
+        fourJobsObserver.observe(fourJobsPlayer);
+      }
+    }
+
     fourJobsPlay.addEventListener("click", function () {
       if (typeof trackMintiEvent === "function") {
         trackMintiEvent("autopilot_4jobs_play", { page: "autopilot" });
