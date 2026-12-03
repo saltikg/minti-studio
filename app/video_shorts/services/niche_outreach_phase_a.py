@@ -389,6 +389,9 @@ def enrich_missing_public_emails(
         """,
         [niche_slug],
     ).fetchall()
+    # Do not leave a PostgreSQL transaction idle while the external enrichment
+    # actor runs (production enforces idle_in_transaction_session_timeout).
+    conn.commit()
     counts: Counter[str] = Counter(selected=len(rows))
     for start in range(0, len(rows), max(1, min(20, int(batch_size)))):
         chunk = rows[start : start + max(1, min(20, int(batch_size)))]
@@ -602,6 +605,22 @@ def apply_quality_evidence(
         """,
         [niche_slug],
     ).fetchall()
+    # AI classification is network I/O and can take longer than PostgreSQL's
+    # idle-in-transaction timeout. Finish the read transaction before calling it.
+    conn.commit()
+    decisions: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row[2] is not None:
+            continue
+        channel_id = _clean(row[0])
+        item = evidence.get(channel_id) or {}
+        decisions[channel_id] = classify_missing(
+            {
+                **item,
+                "sweetspot_score": row[4],
+                "best_source_video_minutes": row[5],
+            }
+        )
     counts: Counter[str] = Counter()
     for row in rows:
         channel_id = _clean(row[0])
@@ -612,13 +631,7 @@ def apply_quality_evidence(
         reason = _clean(row[3])
         gate_source = "discovery_existing"
         if icp_fit is None:
-            decision = classify_missing(
-                {
-                    **item,
-                    "sweetspot_score": row[4],
-                    "best_source_video_minutes": row[5],
-                }
-            )
+            decision = decisions.get(channel_id) or {}
             icp_fit = decision.get("icp_fit")
             reason = _clean(decision.get("icp_reason"))
             gate_source = "discovery_ai_current"

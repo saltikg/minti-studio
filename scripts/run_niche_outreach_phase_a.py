@@ -45,6 +45,9 @@ def _iso(value):
 
 def collect_activity_evidence(conn, niche_slug: str) -> dict[str, dict]:
     _niche, pool = ranked_niche_pool(conn, niche_slug)
+    # The YouTube scan is network-bound; close the read transaction before it
+    # so production's idle-in-transaction timeout cannot drop the connection.
+    conn.commit()
     ids = [str(row.get("youtube_channel_id") or "").strip() for row in pool]
     cache = ROOT / "data" / "research" / "niche_outreach_phase_a" / niche_slug
     session = requests.Session()
@@ -134,7 +137,12 @@ def main() -> int:
                 print(report)
             return 0
         except Exception:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except Exception:
+                # The original exception is more useful when PostgreSQL has
+                # already closed a timed-out connection.
+                pass
             raise
         finally:
             conn.close()
