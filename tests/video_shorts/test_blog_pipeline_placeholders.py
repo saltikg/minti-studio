@@ -4,6 +4,7 @@ from scripts.blog_pipeline import (
     _apply_keyword_faq_revision,
     _coerce_reading_time_minutes,
     _designer_guard_path,
+    _existing_article_code_checks,
     _keyword_faq_revision_prompt,
     _keyword_faq_payload,
     _meta_description_retry_issue,
@@ -67,6 +68,22 @@ def test_keyword_faq_revision_never_receives_or_changes_content_md():
     assert "content_md" not in payload["current_metadata"]
     assert revised["content_md"] == article["content_md"]
     assert revised["meta_description"] == output["meta_description"]
+
+
+def test_existing_article_checks_cannot_mutate_approved_body(monkeypatch):
+    article = {"content_md": "## Approved heading\n\nApproved body.", "slug": "approved"}
+
+    def mutating_checks(candidate, _screenshots, _published, _topic):
+        candidate["content_md"] = "rewritten"
+        candidate["slug"] = "approved-2"
+        return {"ok": True, "fixed": {"slug": "approved-2"}, "issues": []}
+
+    monkeypatch.setattr(blog_pipeline, "_code_checks", mutating_checks)
+    checks = _existing_article_code_checks(article, [], [], {})
+
+    assert article["content_md"] == "## Approved heading\n\nApproved body."
+    assert article["slug"] == "approved"
+    assert "slug" not in checks["fixed"]
 
 
 def test_designer_guard_retries_once_then_falls_back_to_approved_prose():

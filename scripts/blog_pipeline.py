@@ -2606,9 +2606,8 @@ def _existing_article_code_checks(
     published: list[dict[str, Any]],
     topic: dict[str, Any],
 ) -> dict[str, Any]:
-    existing_slug = str(article.get("slug") or "")
-    checks = _code_checks(article, screenshots, published, topic)
-    article["slug"] = existing_slug
+    check_article = dict(article)
+    checks = _code_checks(check_article, screenshots, published, topic)
     if (checks.get("fixed") or {}).get("slug"):
         checks["fixed"].pop("slug", None)
     return checks
