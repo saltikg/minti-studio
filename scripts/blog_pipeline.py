@@ -100,6 +100,7 @@ VISUAL_TYPES = {"screenshot", "flow", "compare", "generate"}
 IMAGE_VISUAL_TYPES = {"screenshot", "generate"}
 FLOW_BLOCK_RE = re.compile(r"(?ms)^:::flow(?:\s+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
 COMPARE_BLOCK_RE = re.compile(r"(?ms)^:::compare(?:\s+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
+CARDS_BLOCK_RE = re.compile(r"(?ms)^:::cards(?:[ \t]+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
 IMAGE_COMMENT_RE = re.compile(r"<!--\s*IMAGE_([123])\s*-->")
 MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\([^\)\n]+\)")
 PROTECTED_TOKEN_RE = re.compile(r"\[\[BLOCK_(\d+)\]\]")
@@ -1784,10 +1785,49 @@ def _has_markdown_table(content: str) -> bool:
     return False
 
 
+def _semrush_cards_issues(content: str) -> list[str]:
+    issues: list[str] = []
+    openings = re.findall(r"(?m)^:::cards(?:[ \t]+[^\n]*)?$", content or "")
+    blocks = list(CARDS_BLOCK_RE.finditer(content or ""))
+    if len(openings) != 1 or len(blocks) != 1:
+        return ["Semrush topic content must contain exactly one complete :::cards block"]
+
+    block = blocks[0]
+    where_section = re.search(
+        r"(?ms)^## Where Minti Studio helps\s*\n(?P<body>.*?)(?=^##\s+|\Z)",
+        content or "",
+    )
+    if not where_section or not (where_section.start("body") <= block.start() < where_section.end("body")):
+        issues.append('the :::cards block must be inside the "Where Minti Studio helps" section')
+
+    block_text = block.group(0)
+    for required_url in ("/autopilot", "/tools/youtube-to-shorts"):
+        if required_url not in block_text:
+            issues.append(f"Semrush :::cards block is missing required link: {required_url}")
+
+    card_body = block.group("body")
+    headings = list(re.finditer(r"(?m)^###\s+.+$", card_body))
+    if len(headings) != 2:
+        issues.append(f"Semrush :::cards block must contain exactly 2 cards; found {len(headings)}")
+        return issues
+
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(card_body)
+        body_lines = [line.strip() for line in card_body[heading.end() : end].splitlines() if line.strip()]
+        if len(body_lines) != 1:
+            issues.append(f"Semrush card {index + 1} must contain exactly one non-empty body line")
+            continue
+        body_word_count = _word_count(body_lines[0])
+        if body_word_count > 15:
+            issues.append(f"Semrush card {index + 1} body has {body_word_count} words; maximum is 15")
+    return issues
+
+
 def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[str]:
     if str((topic or {}).get("source_type") or "").lower() != "semrush":
         return []
     issues: list[str] = []
+    issues.extend(_semrush_cards_issues(content))
     if not _has_markdown_table(content):
         issues.append("Semrush topic content must include at least one markdown table")
     for url in _brief_source_urls(topic):
@@ -2646,7 +2686,8 @@ Use the primary keyword naturally, with correct hyphenation such as "done-for-yo
 Always use correct brand capitalization in prose, headings, metadata, and FAQ: write "YouTube" and "YouTube Shorts", never lowercase "youtube" or "youtube shorts". Keyword matching is case-insensitive, so proper capitalization still satisfies exact-keyword validation.
 When topic.primary_keyword is present, its exact phrase must appear naturally and case-insensitively in topic.title (the H1), meta_title, and meta_description. Return faq as 3-5 objects with question and answer keys, and include the exact primary keyword naturally in at least one FAQ question.
 When topic.primary_keyword is present, use only numbers, dates, statistics, thresholds, and platform limits that appear in topic.brief or in sources explicitly listed by that brief. Never invent a statistic or numeric claim.
-For a Semrush topic (topic.source_type is "semrush"), include one compact "at a glance" Markdown table near the top, covering rules, facts, or options and using only facts from topic.brief or its listed sources. Link every official source URL listed in topic.brief at the point where its fact is used. Minti Studio may appear only in one dedicated "Where Minti Studio helps" section plus the final CTA; keep all other sections neutral and educational.
+For a Semrush topic (topic.source_type is "semrush"), include one compact "at a glance" Markdown table near the top, covering rules, facts, or options and using only facts from topic.brief or its listed sources. Link every official source URL listed in topic.brief at the point where its fact is used. Use exactly one "Where Minti Studio helps" section and the final CTA; keep every other section neutral and educational and do not add any other Minti promo block.
+For that Semrush "Where Minti Studio helps" section, write exactly one introductory sentence followed by exactly one :::cards block containing exactly two cards. Card one must use {{featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}} and explain what Minti's editors do for the reader on this article's specific topic. Card two must use {{badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /tools/youtube-to-shorts}} and explain how the reader handles this article's specific task themselves in Minti. The two exact fixed meta lines are required UI labels and are the only exception to the general no-price language rule; do not add any other offer or price claim. Write a topic-specific title of about six words maximum and exactly one topic-specific body line of about 12 words maximum for each card. Never reuse the example titles "Our editors choose the cut" or "Choose the cut yourself". Never reuse the example bodies "Each Short starts and ends on one clear point. Every week." or "Mark the start and end in the transcript. Minti makes the Short." Do not put a separate :::action block after the cards. The final reader-facing section must contain only one closing sentence followed by the existing CTA Markdown link to {CTA_URL}.
 Keep the required exact-match placements readable and natural. Outside title/H1, meta_title, meta_description, and the required FAQ question, do not repeat the keyword merely for SEO.
 In body prose, spell out small quantities as words: one, two, three. Never write constructions like "a 1 clear idea" or "a 1 private story"; write "one clear idea" or "one private story." Digits are allowed only for real data/statistics such as "10 million views", "15 videos/month", percentages, years, or component/infographic specs, not ordinary prose.
 When Minti Studio features are mentioned, tie each one to the reader's task in the same sentence; never use a comma-separated feature list.
@@ -2669,7 +2710,7 @@ Doctors-cluster safety rule: This post is about growing and operating a channel,
 
 Return JSON with total, scores, blocking_issues, fixes.
 Any deterministic check issue must be copied into blocking_issues.
-Blocking issues regardless of total score: any price mention, including a Minti Studio price; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles or the CTA URL; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block.
+Blocking issues regardless of total score: any price mention, including a Minti Studio price, except the required fixed Semrush card meta "Autopilot · first month free"; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles or the CTA URL; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block.
 {image_rule}
 Facts rule: flow/compare text may only describe Minti Studio features that appear in minti_facts.md. Third-party brand features, limits, or workflow claims are allowed only when they match competitor_facts.md. Any price mention is a blocking issue. Do not allow invented metrics, features, platform logos, or unverified third-party brand claims. For Autopilot, use the editor-led workflow and review-before-live description from minti_facts.md.
 Non-blocking fix: a Minti Studio section that reads as a feature list without tying features to the reader's problem.
@@ -2984,7 +3025,7 @@ def _designer_prompt() -> str:
 Do not add, invent, or write markdown image syntax under any circumstances. Never create ![alt](path) image links. Never change image paths. Never add new IMAGE markers. Only keep existing <!-- IMAGE_n --> markers exactly where they already are.
 Never add internal production labels as headings, including "Final CTA", "CTA", "Intro", "Introduction", "Conclusion section", or "Call to action". Keep descriptive reader-facing headings unchanged.
 
-Allowed wrappers include :::steps, :::checklist, :::cards, :::key, :::action, :::tip, :::info, and :::warning. Use :::checklist for a non-sequential set of checks with existing ### item labels. Use :::cards for exactly two or three existing options. Each card body must be one short line of about 12 words maximum. Card headings may add presentation attributes in this format: {featured, badge: Done for you, icon: user-check, meta: Short fact, button: Start now -> /path}. Include an in-card button for each card. Never put a separate :::action CTA directly after a :::cards block. Use :::steps for any sequential workflow, at least one :::key, and :::tip or :::warning where useful. If the writer already included :::flow or :::compare, preserve it exactly. Keep the preservation guard passing by preserving approved prose exactly."""
+Allowed wrappers include :::steps, :::checklist, :::cards, :::key, :::action, :::tip, :::info, and :::warning. Use :::checklist for a non-sequential set of checks with existing ### item labels. Use :::cards for exactly two or three existing options. Each card body must be one short line of about 12 words maximum. Card headings may add presentation attributes in this format: {featured, badge: Done for you, icon: user-check, meta: Short fact, button: Start now -> /path}. Include an in-card button for each card. Never put a separate :::action CTA directly after a :::cards block. When topic.source_type is "semrush", preserve the writer's single "Where Minti Studio helps" :::cards block exactly: two topic-specific cards with the fixed badges, icons, meta lines, and button destinations supplied by the writer. Never create a second cards block or another Minti promo block. Keep the final section to its existing one closing line and CTA link. Use :::steps for any sequential workflow, at least one :::key, and :::tip or :::warning where useful. If the writer already included :::flow or :::compare, preserve it exactly. Keep the preservation guard passing by preserving approved prose exactly."""
 
 
 def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:
@@ -3183,6 +3224,11 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         before_design = str(article.get("content_md") or "")
         masked_design_content, design_blocks = _mask_protected_blocks(before_design)
         designer_payload = {
+            "topic": {
+                "title": topic.get("title"),
+                "primary_keyword": topic.get("primary_keyword"),
+                "source_type": topic.get("source_type"),
+            },
             "stable_context": {
                 "allowed_components": prefix["allowed_components"],
                 "style_guide": prefix["style_guide"],

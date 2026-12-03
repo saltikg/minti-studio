@@ -137,6 +137,17 @@ def test_semrush_topics_require_a_markdown_table_and_every_brief_source():
 
 Source: [YouTube Help](https://support.google.com/youtube/answer/15424877)
 Also see [YouTube Shorts help](https://support.google.com/youtube/answer/10059070).
+
+## Where Minti Studio helps
+
+Choose the workflow that fits this topic.
+
+:::cards
+### Editors apply the rule {featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}
+Editors find complete moments that follow the rule for you.
+### Apply the rule yourself {badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /tools/youtube-to-shorts}
+Choose the exact transcript sentences that follow the rule.
+:::
 """
 
     assert blog_pipeline._semrush_content_issues(complete_content, topic) == []
@@ -155,11 +166,73 @@ Also see [YouTube Shorts help](https://support.google.com/youtube/answer/1005907
 
 def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
     writer = blog_pipeline._writer_prompt()
+    designer = blog_pipeline._designer_prompt()
 
     assert 'topic.source_type is "semrush"' in writer
     assert 'one compact "at a glance" Markdown table near the top' in writer
     assert "Link every official source URL listed in topic.brief" in writer
-    assert "keep all other sections neutral and educational" in writer
+    assert 'exactly one "Where Minti Studio helps" section' in writer
+    assert "button: Start with Autopilot -> /autopilot" in writer
+    assert "button: Try the free tool -> /tools/youtube-to-shorts" in writer
+    assert "topic-specific title of about six words maximum" in writer
+    assert "Never reuse the example titles" in writer
+    assert "Each Short starts and ends on one clear point. Every week." in writer
+    assert "Mark the start and end in the transcript. Minti makes the Short." in writer
+    assert "the only exception to the general no-price language rule" in writer
+    assert "Never create a second cards block" in designer
+
+
+def test_semrush_cards_check_accepts_the_standard_topic_specific_block():
+    content = """## Where Minti Studio helps
+
+Choose the workflow that fits this topic.
+
+:::cards
+### Editors shape each lesson {featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}
+Editors turn each lesson into a focused Short for you.
+### Shape each lesson yourself {badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /tools/youtube-to-shorts}
+Mark the lesson sentences you want to turn into a Short.
+:::
+"""
+
+    assert blog_pipeline._semrush_cards_issues(content) == []
+
+
+def test_semrush_cards_check_rejects_missing_link_and_long_body():
+    content = """## Where Minti Studio helps
+
+Choose the workflow that fits this topic.
+
+:::cards
+### Editors shape each lesson {featured, button: Start with Autopilot -> /autopilot}
+This body line contains far too many words for a concise visual card and must be rejected by the deterministic check today.
+### Shape each lesson yourself {button: Try it -> /wrong-tool}
+Mark the lesson sentences yourself.
+:::
+"""
+
+    issues = blog_pipeline._semrush_cards_issues(content)
+
+    assert "Semrush :::cards block is missing required link: /tools/youtube-to-shorts" in issues
+    assert any("card 1 body" in issue and "maximum is 15" in issue for issue in issues)
+
+
+def test_semrush_cards_check_rejects_duplicate_blocks_and_wrong_card_count():
+    one_card = """## Where Minti Studio helps
+
+Choose one.
+
+:::cards
+### One card {button: Start -> /autopilot}
+Short body with /tools/youtube-to-shorts included for this check.
+:::
+"""
+    duplicate = one_card + "\n:::cards\n### Extra\nShort body.\n### Extra two\nShort body.\n:::\n"
+
+    assert "Semrush :::cards block must contain exactly 2 cards; found 1" in blog_pipeline._semrush_cards_issues(one_card)
+    assert blog_pipeline._semrush_cards_issues(duplicate) == [
+        "Semrush topic content must contain exactly one complete :::cards block"
+    ]
 
 
 def test_product_facts_use_current_autopilot_description_without_prices():
