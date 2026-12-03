@@ -738,9 +738,6 @@
 
   .ap-why-panel {
     overflow: hidden;
-    display: grid;
-    grid-template-columns: 1.05fr 0.95fr;
-    gap: clamp(2rem, 7vw, 6rem);
     padding: clamp(2rem, 5vw, 4.5rem);
     border: 1px solid var(--ap-line);
     border-radius: 32px;
@@ -760,8 +757,112 @@
     line-height: 1.7;
   }
 
+  .ap-4jobs-media {
+    max-width: 920px;
+    margin: clamp(2rem, 5vw, 3.5rem) auto clamp(1.8rem, 4vw, 2.8rem);
+  }
+
+  .ap-4jobs-player {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 22px;
+    background: #05080b;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  }
+
+  .ap-4jobs-facade,
+  .ap-4jobs-player iframe {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+
+  .ap-4jobs-facade {
+    display: block;
+    padding: 0;
+    overflow: hidden;
+    cursor: pointer;
+    background: #05080b;
+  }
+
+  .ap-4jobs-facade img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+    transition: transform 220ms ease, opacity 220ms ease;
+  }
+
+  .ap-4jobs-facade::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, transparent 62%, rgba(0, 0, 0, 0.22));
+    pointer-events: none;
+  }
+
+  .ap-4jobs-play {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 1;
+    width: clamp(64px, 9vw, 86px);
+    height: clamp(64px, 9vw, 86px);
+    display: grid;
+    place-items: center;
+    transform: translate(-50%, -50%);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    border-radius: 50%;
+    background: rgba(4, 13, 16, 0.82);
+    color: var(--ap-ink);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38);
+    backdrop-filter: blur(8px);
+    transition: transform 180ms ease, background 180ms ease;
+  }
+
+  .ap-4jobs-play::before {
+    content: "";
+    width: 0;
+    height: 0;
+    margin-left: 5px;
+    border-top: 11px solid transparent;
+    border-bottom: 11px solid transparent;
+    border-left: 17px solid currentColor;
+  }
+
+  .ap-4jobs-facade:hover img,
+  .ap-4jobs-facade:focus-visible img {
+    transform: scale(1.015);
+    opacity: 0.92;
+  }
+
+  .ap-4jobs-facade:hover .ap-4jobs-play,
+  .ap-4jobs-facade:focus-visible .ap-4jobs-play {
+    transform: translate(-50%, -50%) scale(1.06);
+    background: rgba(27, 174, 153, 0.92);
+  }
+
+  .ap-4jobs-facade:focus-visible {
+    outline: 3px solid var(--ap-mint);
+    outline-offset: -4px;
+  }
+
+  .ap-4jobs-caption {
+    margin: 0.75rem 0 0;
+    color: #91a3ad;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    text-align: center;
+  }
+
   .ap-why-list {
     display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.7rem;
   }
 
@@ -1105,6 +1206,10 @@
       grid-template-columns: 1fr;
     }
 
+    .ap-why-list {
+      grid-template-columns: 1fr;
+    }
+
     .ap-editor-visual {
       min-height: 500px;
     }
@@ -1359,10 +1464,25 @@
   <section class="ap-section ap-why-section" id="why" aria-labelledby="why-title">
     <div class="ap-container">
       <div class="ap-why-panel">
-        <div>
+        <div class="ap-why-copy">
           <p class="ap-kicker">Why creators use Minti Studio</p>
           <h2 id="why-title">Consistency should not become another job.</h2>
           <p class="ap-why-statement">Shorts matter. Showing up regularly matters. But turning every long video into a second editing project is not the best use of your week.</p>
+        </div>
+        <div class="ap-4jobs-media">
+          <div class="ap-4jobs-player" data-ap-4jobs-player>
+            <button class="ap-4jobs-facade" type="button" data-ap-4jobs-play aria-label="Play The 4 jobs behind every growing channel">
+              <img
+                src="https://i.ytimg.com/vi/Ge81p94MN94/maxresdefault.jpg"
+                alt="The 4 jobs behind every growing channel"
+                loading="lazy"
+                decoding="async"
+                onerror="this.onerror=null;this.src='https://i.ytimg.com/vi/Ge81p94MN94/hqdefault.jpg';"
+              >
+              <span class="ap-4jobs-play" aria-hidden="true"></span>
+            </button>
+          </div>
+          <p class="ap-4jobs-caption">The 4 jobs behind every growing channel · 2:50</p>
         </div>
         <div class="ap-why-list">
           <article class="ap-why-item">
@@ -1529,6 +1649,24 @@
 {% block scripts %}
 {{ super() }}
 <script>
+  const fourJobsPlayer = document.querySelector("[data-ap-4jobs-player]");
+  const fourJobsPlay = document.querySelector("[data-ap-4jobs-play]");
+
+  if (fourJobsPlayer && fourJobsPlay) {
+    fourJobsPlay.addEventListener("click", function () {
+      if (typeof trackMintiEvent === "function") {
+        trackMintiEvent("autopilot_4jobs_play", { page: "autopilot" });
+      }
+
+      const iframe = document.createElement("iframe");
+      iframe.src = "https://www.youtube-nocookie.com/embed/Ge81p94MN94?autoplay=1&rel=0&modestbranding=1&cc_load_policy=1";
+      iframe.title = "The 4 jobs behind every growing channel";
+      iframe.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+      iframe.allowFullscreen = true;
+      fourJobsPlayer.replaceChildren(iframe);
+    }, { once: true });
+  }
+
   const autopilotVideoCard = document.querySelector("[data-autopilot-demo-card]");
   const autopilotVideo = document.querySelector("[data-autopilot-demo-video]");
   const autopilotVideoSound = document.querySelector("[data-autopilot-demo-sound]");
