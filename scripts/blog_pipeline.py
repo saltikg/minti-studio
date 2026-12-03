@@ -210,6 +210,25 @@ def _remove_duplicate_image_placeholders(content: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", content).strip()
 
 
+def _strip_leading_title_line(content: str, title: str) -> str:
+    lines = (content or "").splitlines()
+    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    if first is None:
+        return content or ""
+    candidate = re.sub(r"^#{1,6}\s+", "", lines[first].strip())
+    candidate = re.sub(r"^(?:\*\*|__)(.*)(?:\*\*|__)$", r"\1", candidate).strip()
+
+    def normalized(value: Any) -> str:
+        return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+    if not title or normalized(candidate) != normalized(title):
+        return content or ""
+    del lines[first]
+    while first < len(lines) and not lines[first].strip():
+        del lines[first]
+    return "\n".join(lines).strip()
+
+
 def _is_h2(line: str) -> bool:
     return bool(re.match(r"^##\s+\S", line or ""))
 
@@ -487,6 +506,62 @@ def _component_heading(block: str, component_type: str) -> str:
 
 def _visual_label_tokens(visual: dict[str, Any]) -> set[str]:
     return _token_set(" ".join(str(visual.get(key) or "") for key in ("caption", "alt", "title", "prompt")))
+
+
+def _move_inline_illustrations_to_matching_sections(
+    content: str,
+    visuals: list[dict[str, Any]],
+) -> tuple[str, list[str]]:
+    updated = content or ""
+    notes: list[str] = []
+    for visual in visuals:
+        if visual.get("type") != "generate":
+            continue
+        marker = _normalize_marker(visual.get("marker") or visual.get("id"))
+        marker_comment = _image_comment(marker)
+        if marker not in IMAGE_MARKERS:
+            continue
+        label = str(visual.get("caption") or visual.get("alt") or "")
+        label_tokens = _token_set(label)
+        if not label_tokens:
+            continue
+        lines = updated.splitlines()
+        marker_index = next((index for index, line in enumerate(lines) if marker_comment in line), None)
+        threshold = min(2, len(label_tokens))
+        target_index: int | None = None
+        for index, line in enumerate(lines):
+            if not _is_h2(line):
+                continue
+            heading = re.sub(r"^##\s+", "", line).strip()
+            if len(label_tokens & _token_set(heading)) >= threshold:
+                target_index = index
+                break
+        if target_index is None:
+            continue
+        if marker_index is None:
+            lines[target_index + 1 : target_index + 1] = ["", marker_comment, ""]
+            updated = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+            notes.append(f"{marker}: placed inline illustration in matching section")
+            continue
+        current_heading_index = next(
+            (index for index in range(marker_index - 1, -1, -1) if _is_h2(lines[index])),
+            None,
+        )
+        if current_heading_index == target_index:
+            continue
+        del lines[marker_index]
+        while marker_index < len(lines) and not lines[marker_index].strip():
+            del lines[marker_index]
+        target_index = next(
+            index
+            for index, line in enumerate(lines)
+            if _is_h2(line)
+            and len(label_tokens & _token_set(re.sub(r"^##\s+", "", line).strip())) >= threshold
+        )
+        lines[target_index + 1 : target_index + 1] = ["", marker_comment, ""]
+        updated = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+        notes.append(f"{marker}: moved inline illustration to matching section")
+    return updated, notes
 
 
 def _block_label_tokens(block: str, component_type: str) -> set[str]:
@@ -874,9 +949,10 @@ def _normalize_image_placeholders_and_visuals(article: dict[str, Any]) -> dict[s
     content, flow_notes = _sync_component_blocks_to_visual_plan(content, normalized_visuals, "flow")
     content, compare_notes = _sync_component_blocks_to_visual_plan(content, normalized_visuals, "compare")
     content, placement_notes = _move_visual_blocks_after_intro_lists(content)
-    if flow_notes or compare_notes or placement_notes:
+    content, semantic_placement_notes = _move_inline_illustrations_to_matching_sections(content, normalized_visuals)
+    if flow_notes or compare_notes or placement_notes or semantic_placement_notes:
         existing_repairs = list(article.get("visual_repairs") or [])
-        for note in flow_notes + compare_notes + placement_notes:
+        for note in flow_notes + compare_notes + placement_notes + semantic_placement_notes:
             if note not in existing_repairs:
                 existing_repairs.append(note)
         article["visual_repairs"] = existing_repairs
@@ -899,6 +975,7 @@ def _normalize_article_payload(article: dict[str, Any], topic: dict[str, Any] | 
         article["summary"] = article.get("excerpt")
     article["slug"] = _slugify(article.get("slug") or article.get("title") or "article")
     content = str(article.get("content_md") or "")
+    content = _strip_leading_title_line(content, str(article.get("title") or ""))
     visuals: list[dict[str, Any]] = []
     for visual in article.get("visuals") or []:
         normalized = dict(visual)
@@ -986,6 +1063,44 @@ def _h2_headings(markdown_text: str) -> list[str]:
         if heading:
             headings.append(heading)
     return headings
+
+
+INTERNAL_HEADING_LABELS = {
+    "call to action",
+    "conclusion section",
+    "cta",
+    "final call to action",
+    "final cta",
+    "intro",
+    "introduction",
+}
+
+
+def _internal_heading_labels(markdown_text: str) -> list[str]:
+    labels: list[str] = []
+    for match in re.finditer(r"(?m)^#{1,6}\s+(.+?)\s*$", markdown_text or ""):
+        heading = re.sub(r"[^a-z0-9 ]+", " ", match.group(1).casefold())
+        heading = re.sub(r"\s+", " ", heading).strip()
+        if heading in INTERNAL_HEADING_LABELS:
+            labels.append(match.group(1).strip())
+    return labels
+
+
+def _lowercase_youtube_fields(article: dict[str, Any]) -> list[str]:
+    content = str(article.get("content_md") or "")
+    content = re.sub(r"\]\((?:https?://|/)[^)]+\)", "]()", content)
+    fields = {
+        "content_md": content,
+        "meta_title": article.get("meta_title"),
+        "meta_description": article.get("meta_description"),
+        "faq": "\n".join(
+            str(item.get(key) or "")
+            for item in (article.get("faq") or [])
+            if isinstance(item, dict)
+            for key in ("question", "answer")
+        ),
+    }
+    return [name for name, value in fields.items() if re.search(r"\byoutube\b", str(value or ""))]
 
 
 def _revision_rejection_reason(previous: dict[str, Any], candidate: dict[str, Any]) -> str | None:
@@ -1693,6 +1808,15 @@ def _code_checks(
         article["slug"] = slug
     content = str(article.get("content_md") or "")
     blocking_issues.extend(_semrush_content_issues(content, topic))
+    internal_headings = _internal_heading_labels(content)
+    if internal_headings:
+        blocking_issues.append("internal section labels are not allowed as headings: " + ", ".join(internal_headings))
+    lowercase_youtube_fields = _lowercase_youtube_fields(article)
+    if lowercase_youtube_fields:
+        blocking_issues.append(
+            '"youtube" must use proper capitalization as "YouTube" in: '
+            + ", ".join(lowercase_youtube_fields)
+        )
     required_title = str((topic or {}).get("title") or "").strip()
     if required_title and article.get("title") != required_title:
         blocking_issues.append("article title must exactly match the topic title")
@@ -2464,8 +2588,9 @@ def _writer_prompt() -> str:
     return f"""You are the Minti Studio blog Writer. Return strict JSON only. Write original, practical long-form blog content for the supplied topic. Use the stable context as binding instructions.
 
 Required JSON keys: title, slug, summary, content_md, meta_title, meta_description, reading_time, faq, cover, visuals.
-The article title and H1 must equal topic.title exactly. Never rewrite, lengthen, subtitle, or improve it. Topic titles already follow the scout's plain search-style rules, contain the cluster search phrase, avoid poetic wording, and stay near 70 characters.
+The article title must equal topic.title exactly. Never rewrite, lengthen, subtitle, or improve it. The page template renders the single H1, so never put an H1 or a title line in content_md and never repeat the summary/excerpt as the opening body line. Topic titles already follow the scout's plain search-style rules, contain the cluster search phrase, avoid poetic wording, and stay near 70 characters.
 Do not add an FAQ heading or FAQ questions to content_md. The renderer appends the structured faq array after the article body.
+Never use internal production labels as Markdown headings, including "Final CTA", "CTA", "Intro", "Introduction", "Conclusion section", or "Call to action". Give every reader-facing section a descriptive heading instead.
 Never state a price, dollar amount, monthly amount, package amount, or price-derived claim anywhere in an auto-generated post. Link to /autopilot or /video_shorts/#pricing for current plan details instead.
 Use at most one product pitch section, titled "Where Minti Studio helps", plus the final CTA. Do not add separate DIY, Autopilot, pricing, product-example, or repeated product-pitch sections.
 Generate meta_title at no more than 60 characters and meta_description at no more than 155 characters. Both must be deliberately written to fit; meta_description must end as a complete sentence. Never truncate either field.
@@ -2493,6 +2618,7 @@ Compare at most 3 competitor tools in one article. Pick the 3 most relevant to t
 Minti Studio must appear as a clear, concrete option in the comparison and conclusion, stated plainly and tied to the reader's bottleneck. Do not hedge Minti with words like "usually", "maybe", "for the right buyer", or "might be". Do not claim Minti is best at everything; recommend it for the specific need it fits, such as done-for-you Autopilot for readers short on time or self-serve clipping for readers who want control. Do not trash competitors; they are capable tools, and the article helps the reader find the best fit.
 Never write sentences that disclaim, hedge, or caution about Minti Studio itself. If a Minti detail is not in minti_facts.md, omit it. Make an honest, clear case for Autopilot where it genuinely fits and tie Minti features to the reader's problem.
 Use the primary keyword naturally, with correct hyphenation such as "done-for-you"; never place it as a standalone bolded SEO phrase.
+Always use correct brand capitalization in prose, headings, metadata, and FAQ: write "YouTube" and "YouTube Shorts", never lowercase "youtube" or "youtube shorts". Keyword matching is case-insensitive, so proper capitalization still satisfies exact-keyword validation.
 When topic.primary_keyword is present, its exact phrase must appear naturally and case-insensitively in topic.title (the H1), meta_title, and meta_description. Return faq as 3-5 objects with question and answer keys, and include the exact primary keyword naturally in at least one FAQ question.
 When topic.primary_keyword is present, use only numbers, dates, statistics, thresholds, and platform limits that appear in topic.brief or in sources explicitly listed by that brief. Never invent a statistic or numeric claim.
 For a Semrush topic (topic.source_type is "semrush"), include one compact "at a glance" Markdown table near the top, covering rules, facts, or options and using only facts from topic.brief or its listed sources. Link every official source URL listed in topic.brief at the point where its fact is used. Minti Studio may appear only in one dedicated "Where Minti Studio helps" section plus the final CTA; keep all other sections neutral and educational.
@@ -2520,7 +2646,7 @@ Return JSON with total, scores, blocking_issues, fixes.
 Any deterministic check issue must be copied into blocking_issues.
 Blocking issues regardless of total score: any price mention, including a Minti Studio price; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles or the CTA URL; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block.
 {image_rule}
-Facts rule: flow/compare text may only describe Minti Studio features that appear in minti_facts.md. Third-party brand features, limits, or workflow claims are allowed only when they match competitor_facts.md. Any price mention is a blocking issue. Do not allow invented metrics, features, platform logos, or unverified third-party brand claims. Autopilot has no required approval step: customers may change or remove a Short before it goes live.
+Facts rule: flow/compare text may only describe Minti Studio features that appear in minti_facts.md. Third-party brand features, limits, or workflow claims are allowed only when they match competitor_facts.md. Any price mention is a blocking issue. Do not allow invented metrics, features, platform logos, or unverified third-party brand claims. For Autopilot, use the editor-led workflow and review-before-live description from minti_facts.md.
 Non-blocking fix: a Minti Studio section that reads as a feature list without tying features to the reader's problem.
 {doctor_rule}"""
 
@@ -2532,7 +2658,7 @@ If a reviewer flags compare metrics because numbers in a :::compare block are no
 
 
 def _keyword_faq_revision_prompt() -> str:
-    return """You are the Minti Studio blog SEO metadata reviser. Return strict JSON with exactly these keys: meta_title, meta_description, faq. Do not return title, summary, content_md, cover, visuals, or any other field. Fix only the supplied primary-keyword and FAQ validation issues. meta_description must be one complete, grammatical sentence or two and no more than 155 characters total. Place the primary keyword naturally in meta_title and meta_description; a question form is fine, such as \"How long can YouTube Shorts be? ...\" Keyword matching is case-insensitive, so use proper capitalization such as \"YouTube\". Return faq as 3-5 concise question/answer objects, with the exact primary keyword naturally present in at least one question. Use only numbers, dates, statistics, thresholds, and platform limits found in topic.brief or sources explicitly listed by that brief. Never invent a statistic or numeric claim."""
+    return """You are the Minti Studio blog SEO metadata reviser. Return strict JSON with exactly these keys: meta_title, meta_description, faq. Do not return title, summary, content_md, cover, visuals, or any other field. Fix only the supplied primary-keyword and FAQ validation issues. meta_description must be one complete, grammatical sentence or two and no more than 155 characters total. Place the primary keyword naturally in meta_title and meta_description; a question form is fine, such as \"How long can YouTube Shorts be? ...\" Keyword matching is case-insensitive, so proper capitalization still matches. Always write \"YouTube\" and \"YouTube Shorts\" with correct capitalization; never return lowercase \"youtube\" in meta_title, meta_description, FAQ questions, or FAQ answers. Return faq as 3-5 concise question/answer objects, with the exact primary keyword naturally present in at least one question. Use only numbers, dates, statistics, thresholds, and platform limits found in topic.brief or sources explicitly listed by that brief. Never invent a statistic or numeric claim."""
 
 
 META_DESCRIPTION_CHECK_ISSUE = "meta description must be a complete sentence of at most 155 characters"
@@ -2831,6 +2957,7 @@ def _designer_prompt() -> str:
     return """You are the Minti Studio blog Designer. Return strict JSON only with content_md. You are given final, approved prose. Do not change any wording. Only wrap existing passages in ::: component blocks. Return the same text with components added. Never reword, rewrite, re-summarize, regenerate, add, or delete sentences. Never change links, metadata, or [[BLOCK_N]] protected tokens. Keep every [[BLOCK_N]] token exactly once and in the same relative position.
 
 Do not add, invent, or write markdown image syntax under any circumstances. Never create ![alt](path) image links. Never change image paths. Never add new IMAGE markers. Only keep existing <!-- IMAGE_n --> markers exactly where they already are.
+Never add internal production labels as headings, including "Final CTA", "CTA", "Intro", "Introduction", "Conclusion section", or "Call to action". Keep descriptive reader-facing headings unchanged.
 
 Use :::steps for any sequential workflow, at least one :::key, and :::tip or :::warning where useful. If the writer already included :::flow or :::compare, preserve it exactly. Keep the preservation guard passing by preserving approved prose exactly."""
 

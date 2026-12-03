@@ -21,7 +21,7 @@ Pricing:
 - Link readers to `/autopilot` or `/video_shorts/#pricing` for current plan details.
 
 ## Autopilot — how it works
-- Minti prepares, captions and schedules Shorts from your long videos; you can change or remove any Short before it goes live — no approval step required.
+- With Autopilot, Minti's editors take your new long videos, use Minti's AI to find the moments, check every clip and fix the cuts, then add captions, framing and your branding. You review every Short before it goes live.
 - The customer connects their own YouTube account, so the Shorts are published on their own channel.
 - Everything is visible in the customer's My Videos page under "prepared by Minti": they can watch, edit, or delete any Short there at any time.
 - Positioning: for busy solo experts who have recordings but no time to run a clipping workflow — "not a tool you learn and run yourself."

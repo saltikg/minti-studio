@@ -605,6 +605,60 @@ def test_writer_schema_rejects_visual_caption_headings():
     assert "visual labels must be captions, never Screenshot: or Example Short: headings" in violations
 
 
+def test_inline_illustration_moves_to_first_matching_h2():
+    content = """## Max length versus ideal length
+
+The ideal cut keeps one point.
+
+## When a longer Short makes sense
+
+A longer story may need more room.
+
+<!-- IMAGE_1 -->
+"""
+    moved, notes = blog_pipeline._move_inline_illustrations_to_matching_sections(
+        content,
+        [
+            {
+                "marker": "IMAGE_1",
+                "type": "generate",
+                "alt": "Max length versus ideal length illustration",
+                "caption": "Max length versus ideal length",
+            }
+        ],
+    )
+
+    assert moved.count("<!-- IMAGE_1 -->") == 1
+    assert moved.index("## Max length versus ideal length") < moved.index("<!-- IMAGE_1 -->")
+    assert moved.index("<!-- IMAGE_1 -->") < moved.index("## When a longer Short makes sense")
+    assert notes == ["IMAGE_1: moved inline illustration to matching section"]
+
+
+def test_missing_inline_illustration_marker_is_placed_in_matching_h2():
+    content = """## Max length versus ideal length
+
+The ideal cut keeps one point.
+
+## Other section
+
+Other copy.
+"""
+    moved, notes = blog_pipeline._move_inline_illustrations_to_matching_sections(
+        content,
+        [
+            {
+                "marker": "IMAGE_1",
+                "type": "generate",
+                "caption": "Max length versus ideal length",
+            }
+        ],
+    )
+
+    assert moved.index("## Max length versus ideal length") < moved.index("<!-- IMAGE_1 -->")
+    assert moved.index("<!-- IMAGE_1 -->") < moved.index("## Other section")
+    assert notes == ["IMAGE_1: placed inline illustration in matching section"]
+
+
 def test_manifest_visual_labels_render_as_captions_not_headings():
     article = {
         "slug": "caption-test",
