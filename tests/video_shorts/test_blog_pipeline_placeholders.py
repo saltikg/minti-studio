@@ -1,9 +1,11 @@
 import scripts.blog_pipeline as blog_pipeline
 from scripts.blog_pipeline import (
     CTA_URL,
+    _apply_keyword_faq_revision,
     _coerce_reading_time_minutes,
     _designer_guard_path,
     _keyword_faq_revision_prompt,
+    _keyword_faq_payload,
     _meta_description_retry_issue,
     _move_visual_blocks_after_intro_lists,
     _normalize_article_payload,
@@ -34,9 +36,37 @@ def test_keyword_faq_meta_retry_reports_failing_length_and_prompt_limit():
 
     assert "158 characters" in retry_issue
     assert "no more than 155 characters" in retry_issue
-    assert "change only meta_description" in retry_issue
+    assert "Return only meta_title, meta_description, and faq" in retry_issue
     assert "no more than 155 characters total" in _keyword_faq_revision_prompt()
     assert _meta_description_retry_issue({"meta_description": "Short sentence."}, {"ok": True, "issues": []}) is None
+
+
+def test_keyword_faq_revision_never_receives_or_changes_content_md():
+    article = {
+        "content_md": "## Approved heading\n\nApproved body.",
+        "meta_title": "Old title",
+        "meta_description": "Old description.",
+        "faq": [],
+    }
+    topic = {
+        "title": "How Long Can YouTube Shorts Be?",
+        "primary_keyword": "how long can youtube shorts be",
+        "brief": "Use only the supplied platform limit.",
+    }
+    payload = _keyword_faq_payload(topic, article, ["keyword missing"])
+    output = {
+        "meta_title": "How Long Can YouTube Shorts Be?",
+        "meta_description": "How long can YouTube Shorts be? Learn the current limit.",
+        "faq": [{"question": "How long can YouTube Shorts be?", "answer": "Use the current platform limit."}],
+        "content_md": "## Rewritten heading\n\nRewritten body.",
+    }
+
+    revised = _apply_keyword_faq_revision(article, output)
+
+    assert "content_md" not in payload
+    assert "content_md" not in payload["current_metadata"]
+    assert revised["content_md"] == article["content_md"]
+    assert revised["meta_description"] == output["meta_description"]
 
 
 def test_designer_guard_retries_once_then_falls_back_to_approved_prose():
