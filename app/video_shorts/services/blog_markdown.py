@@ -21,7 +21,25 @@ _COMPONENT_TOKEN_RE = re.compile(r"(?:<p>)?BLOG_COMPONENT_(\d+)(?:</p>)?")
 _CALLOUT_TYPES = {"warning", "tip", "info"}
 _DIAGRAM_TYPES = {"flow", "compare"}
 _DIAGRAM_ICONS = {"video", "clips", "scissors", "calendar", "clock", "eye", "users", "chart", "mic", "upload", "check", "sparkles"}
-_CARD_ICONS = _DIAGRAM_ICONS | {"bulb", "editor", "info"}
+_CARD_ICONS = _DIAGRAM_ICONS | {"bulb", "editor", "info", "user-check"}
+_CARD_MATERIAL_ICONS = {
+    "bulb": "lightbulb",
+    "calendar": "calendar_month",
+    "chart": "monitoring",
+    "check": "check",
+    "clips": "video_library",
+    "clock": "schedule",
+    "editor": "edit",
+    "eye": "visibility",
+    "info": "info",
+    "mic": "mic",
+    "scissors": "content_cut",
+    "sparkles": "auto_awesome",
+    "upload": "upload",
+    "user-check": "how_to_reg",
+    "users": "group",
+    "video": "movie",
+}
 _CHECK_CELL_RE = re.compile(r"(<td[^>]*>)(.*?)(</td>)", re.I | re.S)
 _IMAGE_WITH_EM_CAPTION_RE = re.compile(r"<p>\s*(<img\b[^>]*>)\s*</p>\s*<p>\s*<em>(.*?)</em>\s*</p>", re.I | re.S)
 _IMAGE_RE = re.compile(r"<p>\s*(<img\b[^>]*>)\s*</p>", re.I)
@@ -438,54 +456,95 @@ def _checklist_html(body: str) -> str:
     return f'<div class="steps checklist" data-blog-component="checklist">{"".join(rendered)}</div>'
 
 
-def _card_title_and_attributes(raw_title: str) -> tuple[str, str, bool]:
+def _safe_card_href(value: str) -> str:
+    href = (value or "").strip()
+    if href.startswith("/") and not href.startswith("//"):
+        return href
+    parsed = urlparse(href)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return href
+    return ""
+
+
+def _card_title_and_attributes(raw_title: str) -> dict[str, str | bool]:
     title = (raw_title or "").strip()
-    icon = "sparkles"
-    featured = False
+    attributes: dict[str, str | bool] = {
+        "title": title,
+        "icon": "sparkles",
+        "featured": False,
+        "badge": "",
+        "meta": "",
+        "button_label": "",
+        "button_href": "",
+    }
     match = re.match(r"^(.*?)\s*\{([^{}]+)\}\s*$", title)
     if match:
-        title = match.group(1).strip()
+        attributes["title"] = match.group(1).strip()
         for attribute in match.group(2).split(","):
             key, separator, value = attribute.strip().partition(":")
-            if key.strip().lower() == "featured" and not separator:
-                featured = True
-            elif key.strip().lower() == "icon" and separator:
+            normalized_key = key.strip().lower()
+            if normalized_key == "featured" and not separator:
+                attributes["featured"] = True
+            elif normalized_key == "icon" and separator:
                 candidate = value.strip().lower()
                 if candidate in _CARD_ICONS:
-                    icon = candidate
-    return title, icon, featured
+                    attributes["icon"] = candidate
+            elif normalized_key in {"badge", "meta"} and separator:
+                attributes[normalized_key] = value.strip()
+            elif normalized_key == "button" and separator:
+                label, arrow, href = value.partition("->")
+                safe_href = _safe_card_href(href) if arrow else ""
+                if label.strip() and safe_href:
+                    attributes["button_label"] = label.strip()
+                    attributes["button_href"] = safe_href
+    return attributes
 
 
 def _cards_html(body: str) -> str:
-    cards: list[tuple[str, str, str, bool]] = []
-    current_title = ""
-    current_icon = "sparkles"
-    current_featured = False
+    cards: list[tuple[dict[str, str | bool], str]] = []
+    current_attributes: dict[str, str | bool] | None = None
     current_body: list[str] = []
     for line in (body or "").splitlines():
         heading = re.match(r"^###\s+(.+?)\s*$", line)
         if heading:
-            if current_title:
-                cards.append((current_title, "\n".join(current_body).strip(), current_icon, current_featured))
-            current_title, current_icon, current_featured = _card_title_and_attributes(heading.group(1))
+            if current_attributes:
+                cards.append((current_attributes, "\n".join(current_body).strip()))
+            current_attributes = _card_title_and_attributes(heading.group(1))
             current_body = []
         else:
             current_body.append(line)
-    if current_title:
-        cards.append((current_title, "\n".join(current_body).strip(), current_icon, current_featured))
+    if current_attributes:
+        cards.append((current_attributes, "\n".join(current_body).strip()))
     if len(cards) not in {2, 3}:
         return ""
     rendered = []
     featured_used = False
-    for title, card_body, icon, featured in cards:
-        is_featured = featured and not featured_used
+    for attributes, card_body in cards:
+        is_featured = bool(attributes["featured"]) and not featured_used
         featured_used = featured_used or is_featured
         featured_class = " blog-card--featured" if is_featured else ""
         body_html = _render_markdown(card_body, expand_components=False)
+        icon = str(attributes["icon"])
+        material_icon = _CARD_MATERIAL_ICONS.get(icon, "auto_awesome")
+        badge = str(attributes["badge"])
+        badge_html = f'<span class="blog-card-badge">{escape(badge)}</span>' if badge else ""
+        meta = str(attributes["meta"])
+        meta_html = f'<p class="blog-card-meta">{escape(meta)}</p>' if meta else ""
+        button_label = str(attributes["button_label"])
+        button_href = str(attributes["button_href"])
+        button_html = ""
+        if button_label and button_href:
+            button_html = (
+                f'<a class="blog-card-button" href="{escape(button_href, quote=True)}">'
+                f'{escape(button_label)}<span class="material-symbols-outlined" '
+                'aria-hidden="true">arrow_forward</span></a>'
+            )
         rendered.append(
             f'<article class="blog-card{featured_class}">'
-            f'<div class="blog-card-icon">{_svg_icon(icon)}</div>'
-            f"<h3>{escape(title)}</h3>{body_html}</article>"
+            f'{badge_html}<div class="blog-card-icon"><span class="material-symbols-outlined" '
+            f'aria-hidden="true">{material_icon}</span></div>'
+            f'<h3>{escape(str(attributes["title"]))}</h3>'
+            f'<div class="blog-card-body">{body_html}</div>{meta_html}{button_html}</article>'
         )
     return (
         f'<div class="blog-cards blog-cards--{len(cards)}" data-blog-component="cards">'

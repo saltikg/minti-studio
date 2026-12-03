@@ -21,13 +21,13 @@ The first seconds tell viewers what it's about.
     assert "<p>The first seconds tell viewers what it's about.</p>" in rendered
 
 
-def test_cards_render_two_columns_icons_featured_state_and_links():
+def test_cards_v2_render_optional_fields_material_icons_and_buttons():
     rendered = render_markdown(
         """:::cards
-### Let our editors do it (Autopilot) {featured, icon: editor}
-Editors prepare every Short. [Start with Autopilot](/autopilot).
-### Or do it yourself {icon: scissors}
-Pick the exact sentences from the transcript.
+### Our editors choose the cut {featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}
+Each Short starts and ends on one clear point. Every week.
+### Choose the cut yourself {badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /tools/youtube-to-shorts}
+Mark the start and end in the transcript. Minti makes the Short.
 :::"""
     )
 
@@ -36,8 +36,31 @@ Pick the exact sentences from the transcript.
     assert rendered.count("<article class=") == 2
     assert rendered.count('class="blog-card blog-card--featured"') == 1
     assert rendered.count('class="blog-card-icon"') == 2
+    assert rendered.count('class="blog-card-badge"') == 2
+    assert rendered.count('class="blog-card-meta"') == 2
+    assert rendered.count('class="blog-card-button"') == 2
+    assert ">how_to_reg</span>" in rendered
+    assert ">content_cut</span>" in rendered
     assert "{featured" not in rendered
-    assert '<a href="/autopilot">Start with Autopilot</a>' in rendered
+    assert 'href="/autopilot">Start with Autopilot' in rendered
+    assert 'href="/tools/youtube-to-shorts">Try the free tool' in rendered
+
+
+def test_cards_remain_compatible_without_badge_meta_or_button():
+    rendered = render_markdown(
+        """:::cards
+### Editors {featured, icon: editor}
+Editors prepare every Short.
+### Self-serve {icon: scissors}
+Choose the sentences yourself.
+:::"""
+    )
+
+    assert rendered.count('<article class="blog-card') == 2
+    assert rendered.count('class="blog-card-icon"') == 2
+    assert 'class="blog-card-badge"' not in rendered
+    assert 'class="blog-card-meta"' not in rendered
+    assert 'class="blog-card-button"' not in rendered
 
 
 def test_cards_have_desktop_columns_and_mobile_stacking_rules():
@@ -47,6 +70,9 @@ def test_cards_have_desktop_columns_and_mobile_stacking_rules():
     assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in styles
     assert ".blog-cards--3" in styles
     assert "grid-template-columns: repeat(3, minmax(0, 1fr));" in styles
+    assert "width: 72px;" in styles
+    assert "font-size: 36px;" in styles
+    assert "border: 2px solid" in styles
     mobile = styles[styles.index("@media (max-width: 620px)") :]
     assert ".blog-cards--2" in mobile
     assert ".blog-cards--3" in mobile

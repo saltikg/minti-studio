@@ -933,10 +933,10 @@ The Short makes a single point.
 :::
 
 :::cards
-### Let editors do it {featured, icon: editor}
+### Let editors do it {featured, badge: Done for you, icon: user-check, meta: Weekly service, button: Start now -> /autopilot}
 Editors prepare every Short.
 
-### Do it yourself {icon: scissors}
+### Do it yourself {badge: Self-serve, icon: scissors, meta: Free to start, button: Try it -> /tools/youtube-to-shorts}
 Pick the sentences yourself.
 :::
 """
