@@ -113,8 +113,11 @@ def create_brand_niche(*, brand_id: str, name: str) -> dict[str, Any]:
     finally:
         conn.close()
     ensure_niche_policy(niche_id, force=True)
-    ensure_brand_niche_own_channel(niche_id)
-    created["build"] = enqueue_niche_build(niche_id)
+    own_channel = ensure_brand_niche_own_channel(niche_id)
+    created["build"] = (
+        enqueue_niche_build(niche_id)
+        if own_channel else {"kind": "awaiting_anchor", "job": None}
+    )
     return created
 
 
@@ -261,6 +264,10 @@ def ensure_brand_niche_own_channel(niche_id: Any) -> dict[str, Any] | None:
                    WHERE niche_id=? AND youtube_channel_id=? AND snapshot_date=?""",
                 [niche_id, channel_id, snapshot],
             )
+            conn.execute(
+                "UPDATE niches SET anchor_channel_id=COALESCE(anchor_channel_id,?) WHERE id=?",
+                [channel_id, niche_id],
+            )
             conn.commit()
             return {"channel_id": channel_id, "title": str(existing[0] or ""), "existing": True}
     finally:
@@ -277,6 +284,10 @@ def ensure_brand_niche_own_channel(niche_id: Any) -> dict[str, Any] | None:
             conn, niche_id=niche_id, snapshot=snapshot, channel=channel,
             added_by="system",
         )
+        conn.execute(
+            "UPDATE niches SET anchor_channel_id=COALESCE(anchor_channel_id,?) WHERE id=?",
+            [channel_id, niche_id],
+        )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -284,6 +295,49 @@ def ensure_brand_niche_own_channel(niche_id: Any) -> dict[str, Any] | None:
     finally:
         conn.close()
     return {**channel, "existing": False}
+
+
+def set_brand_niche_anchor(*, niche_id: Any, channel_input: Any, user_id: str = "") -> dict[str, Any]:
+    channel = resolve_channel(channel_input)
+    conn = get_db()
+    try:
+        niche = conn.execute(
+            "SELECT owner_type FROM niches WHERE id=?", [niche_id]
+        ).fetchone()
+        if not niche or str(niche[0]) != "brand":
+            raise BrandNicheError("This niche cannot have a custom anchor.")
+        latest = conn.execute(
+            "SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?", [niche_id]
+        ).fetchone()
+        snapshot = str(latest[0]) if latest and latest[0] else _pacific_today().isoformat()
+        conn.execute(
+            """UPDATE niche_channels SET origin='seed',added_by='admin',updated_at=CURRENT_TIMESTAMP
+               WHERE niche_id=? AND snapshot_date=? AND origin='customer_channel'
+                 AND youtube_channel_id<>?""",
+            [niche_id, snapshot, channel["channel_id"]],
+        )
+        _upsert_channel(
+            conn, niche_id=niche_id, snapshot=snapshot, channel=channel,
+            added_by="system", user_id=user_id,
+        )
+        conn.execute(
+            """UPDATE niche_channels SET origin='customer_channel',role='peer',added_by='system',
+                      admin_exclude=FALSE,admin_include=TRUE,updated_at=CURRENT_TIMESTAMP
+               WHERE niche_id=? AND snapshot_date=? AND youtube_channel_id=?""",
+            [niche_id, snapshot, channel["channel_id"]],
+        )
+        conn.execute(
+            """UPDATE niches SET anchor_channel_id=?,identity_regenerate_requested=TRUE
+               WHERE id=?""",
+            [channel["channel_id"], niche_id],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return channel
 
 
 def enqueue_niche_build(niche_id: Any, *, mark_change: bool = True) -> dict[str, Any]:
@@ -330,7 +384,10 @@ def enqueue_niche_build(niche_id: Any, *, mark_change: bool = True) -> dict[str,
     )
 
 
-def add_brand_niche_channel(*, niche_id: Any, channel_input: Any, added_by: str, user_id: str = "") -> dict[str, Any]:
+def add_brand_niche_channel(
+    *, niche_id: Any, channel_input: Any, added_by: str, user_id: str = "",
+    enqueue_build: bool = True,
+) -> dict[str, Any]:
     channel = resolve_channel(channel_input)
     conn = get_db()
     try:
@@ -352,7 +409,7 @@ def add_brand_niche_channel(*, niche_id: Any, channel_input: Any, added_by: str,
         raise
     finally:
         conn.close()
-    build = enqueue_niche_build(niche_id)
+    build = enqueue_niche_build(niche_id) if enqueue_build else {"kind": "deferred"}
     return {**channel, "build": build}
 
 
@@ -516,7 +573,10 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     conn = get_db()
     try:
         conn.execute("UPDATE niche_build_state SET status='running',started_at=CURRENT_TIMESTAMP,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche_id])
-        niche = conn.execute("SELECT slug FROM niches WHERE id=? AND owner_type='brand'", [niche_id]).fetchone()
+        niche = conn.execute(
+            "SELECT slug,COALESCE(growth_enabled,FALSE) FROM niches WHERE id=? AND owner_type='brand'",
+            [niche_id],
+        ).fetchone()
         channel_count = int((conn.execute(
             "SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels WHERE niche_id=? AND COALESCE(admin_exclude,FALSE)=FALSE",
             [niche_id],
@@ -526,6 +586,19 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         conn.close()
     if not niche:
         raise BrandNicheError("Brand-owned niche not found.")
+    identity = None
+    if bool(niche[1]):
+        update_niche_build_progress(
+            niche_id, stage="identity", current=0, total=1,
+            message="Building the niche identity from anchor and seed channels.",
+        )
+        from app.video_shorts.services.niche_identity import ensure_niche_identity
+
+        identity = ensure_niche_identity(niche_id)
+        update_niche_build_progress(
+            niche_id, stage="identity", current=1, total=1,
+            message="Niche identity is ready.",
+        )
     update_niche_build_progress(
         niche_id, stage="metrics", current=0, total=channel_count,
         message="Refreshing channel metrics.",
@@ -592,6 +665,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         conn.close()
     return {"niche_id": str(niche_id), "revision": revision,
             "channels": channel_refresh, "own_channel": own_channel,
+            "identity": identity,
             "rows": len(result.get("rows") or []),
             "ideas": ideas, "optional_errors": optional_errors}
 

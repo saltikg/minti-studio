@@ -43,9 +43,18 @@ from app.video_shorts.services.brand_owned_niches import (
     BrandNicheError,
     add_brand_niche_channel,
     create_brand_niche,
+    enqueue_niche_build,
     list_customer_brands,
     remove_brand_niche_channel,
     niche_build_status,
+    set_brand_niche_anchor,
+)
+from app.video_shorts.services.niche_identity import (
+    NicheIdentityError,
+    edit_niche_identity,
+    import_niche_labels,
+    label_counts,
+    latest_niche_identity,
 )
 from app.video_shorts.services.customer_niche import compact_number
 from app.video_shorts.services.niche_policy import (
@@ -386,6 +395,14 @@ def admin_niche_detail(slug: str):
         ]
     snapshot_dates = load_snapshot_dates(conn, selected["id"]) if selected else []
     outreach_progress = load_niche_outreach_progress(conn, selected_slug)
+    identity = (
+        latest_niche_identity(conn, selected["id"])
+        if table_columns(conn, "niche_identity") else None
+    )
+    test_label_counts = (
+        label_counts(conn, selected["id"])
+        if table_columns(conn, "niche_labels") else {"IN": 0, "OUT": 0}
+    )
     snapshot_value = selected.get("snapshot_date") if selected else None
     if hasattr(snapshot_value, "strftime"):
         snapshot_label = snapshot_value.strftime("%b %-d")
@@ -434,6 +451,8 @@ def admin_niche_detail(slug: str):
         weekly_ideas=weekly_ideas,
         customer_brands=customer_brands,
         outreach_progress=outreach_progress,
+        identity=identity,
+        test_label_counts=test_label_counts,
     )
 
 
@@ -511,9 +530,13 @@ def admin_niche_settings():
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
     growth_language = " ".join(str(request.form.get("growth_language") or "").split())[:40]
     growth_enabled = str(request.form.get("growth_enabled") or "").lower() in {"1", "true", "yes", "on"}
+    anchor_input = str(request.form.get("anchor_channel") or "").strip()
     conn = get_db()
     try:
-        niche_row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
+        niche_row = conn.execute(
+            """SELECT id,COALESCE(anchor_channel_id,''),COALESCE(growth_enabled,FALSE)
+               FROM niches WHERE slug=?""", [niche_slug]
+        ).fetchone()
         if not niche_row:
             abort(404)
         niche_id = niche_row[0]
@@ -529,8 +552,120 @@ def admin_niche_settings():
         conn.commit()
     finally:
         conn.close()
+    anchor_changed = bool(anchor_input and anchor_input != str(niche_row[1] or ""))
+    if anchor_changed:
+        try:
+            set_brand_niche_anchor(
+                niche_id=niche_id, channel_input=anchor_input,
+                user_id=str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
+            )
+        except Exception as exc:
+            flash(f"Settings saved, but anchor was not updated: {exc}", "warning")
+            anchor_changed = False
+    should_build = False
+    if growth_enabled and (anchor_changed or not bool(niche_row[2])):
+        conn = get_db_readonly()
+        try:
+            build_inputs = conn.execute(
+                """SELECT COALESCE(anchor_channel_id,''),COUNT(*) FILTER (
+                         WHERE COALESCE(nc.origin,'seed')='seed' AND COALESCE(nc.admin_exclude,FALSE)=FALSE
+                       )
+                   FROM niches n LEFT JOIN niche_channels nc ON nc.niche_id=n.id
+                    AND nc.snapshot_date=(SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=n.id)
+                   WHERE n.id=? GROUP BY n.anchor_channel_id""",
+                [niche_id],
+            ).fetchone()
+            should_build = bool(build_inputs and str(build_inputs[0] or "") and int(build_inputs[1] or 0) > 0)
+        finally:
+            conn.close()
+    if should_build:
+        enqueue_niche_build(niche_id)
     ensure_niche_policy(niche_id, force=True)
     flash("Niche settings updated.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/identity/regenerate", methods=["POST"])
+@require_admin
+def admin_niche_identity_regenerate():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT id FROM niches WHERE slug=? AND COALESCE(growth_enabled,FALSE)=TRUE",
+            [niche_slug],
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            flash("Enable growth before regenerating identity.", "warning")
+            return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+        conn.execute(
+            "UPDATE niches SET identity_regenerate_requested=TRUE WHERE id=?", [row[0]]
+        )
+        conn.commit()
+        niche_id = row[0]
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    from app.video_shorts.services.brand_owned_niches import enqueue_niche_build
+
+    enqueue_niche_build(niche_id)
+    flash("Identity regeneration queued.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/identity/edit", methods=["POST"])
+@require_admin
+def admin_niche_identity_edit():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    conn = get_db_readonly()
+    try:
+        row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        abort(404)
+    try:
+        edit_niche_identity(
+            row[0],
+            core_terms=[line.strip() for line in str(request.form.get("core_terms") or "").splitlines() if line.strip()],
+            exclusions=[line.strip() for line in str(request.form.get("exclusions") or "").splitlines() if line.strip()],
+            user_id=str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
+        )
+        flash("Niche identity saved as a new version.", "success")
+    except NicheIdentityError as exc:
+        flash(str(exc), "warning")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/labels/import", methods=["POST"])
+@require_admin
+def admin_niche_labels_import():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    source = " ".join(str(request.form.get("source") or "manual_admin").split())[:120]
+    lines = [line.strip() for line in str(request.form.get("labels") or "").splitlines() if line.strip()]
+    conn = get_db_readonly()
+    try:
+        row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        abort(404)
+    try:
+        result = import_niche_labels(
+            row[0], lines=lines, source=source,
+            user_id=str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
+        )
+        flash(
+            f"Imported {result['saved']} labels ({result['in']} IN, {result['out']} OUT).",
+            "success",
+        )
+        if result["unmatched"]:
+            flash("Unmatched: " + " | ".join(result["unmatched"][:20]), "warning")
+    except NicheIdentityError as exc:
+        flash(str(exc), "warning")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
 
 
@@ -835,9 +970,14 @@ def admin_niche_add_channels():
         admin_user_id = str((getattr(g, "vs_current_user", None) or {}).get("id") or "")
         for line in lines:
             try:
-                added.append(add_brand_niche_channel(niche_id=niche[0], channel_input=line, added_by="admin", user_id=admin_user_id))
+                added.append(add_brand_niche_channel(
+                    niche_id=niche[0], channel_input=line, added_by="admin",
+                    user_id=admin_user_id, enqueue_build=False,
+                ))
             except (BrandNicheError, Exception) as exc:
                 unresolved.append(f"{line}: {exc}")
+        if added:
+            enqueue_niche_build(niche[0])
         flash(f"Added {len(added)} channel(s); classification skipped for this customer niche.", "success")
         if unresolved:
             flash("Unresolved: " + ", ".join(unresolved), "warning")

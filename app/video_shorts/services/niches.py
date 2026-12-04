@@ -75,6 +75,7 @@ def list_niches(conn) -> list[dict[str, Any]]:
         "sensitive_domain", "sensitive_domain_override",
         "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
         "growth_subscriber_max", "growth_language",
+        "anchor_channel_id", "identity_regenerate_requested",
     ) if name in columns]
     rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
@@ -104,6 +105,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "pattern_banned_labels_source_hash",
             "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
             "growth_subscriber_max", "growth_language",
+            "anchor_channel_id", "identity_regenerate_requested",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -141,6 +143,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "growth_subscriber_min": niche.get("growth_subscriber_min"),
         "growth_subscriber_max": niche.get("growth_subscriber_max"),
         "growth_language": _clean(niche.get("growth_language")),
+        "anchor_channel_id": _clean(niche.get("anchor_channel_id")),
+        "identity_regenerate_requested": bool(niche.get("identity_regenerate_requested")),
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)

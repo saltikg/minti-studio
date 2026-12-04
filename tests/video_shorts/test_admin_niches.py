@@ -56,6 +56,9 @@ def test_admin_niche_routes_are_separate_list_detail_and_suggestions():
     assert rules["/video_shorts/admin/niches/<slug>"] == "video_shorts_bp.admin_niche_detail"
     assert rules["/video_shorts/admin/niches/suggestions"] == "video_shorts_bp.admin_niche_suggestions"
     assert rules["/video_shorts/admin/niches/outreach/manual-email"] == "video_shorts_bp.admin_niche_manual_email"
+    assert rules["/video_shorts/admin/niches/identity/regenerate"] == "video_shorts_bp.admin_niche_identity_regenerate"
+    assert rules["/video_shorts/admin/niches/identity/edit"] == "video_shorts_bp.admin_niche_identity_edit"
+    assert rules["/video_shorts/admin/niches/labels/import"] == "video_shorts_bp.admin_niche_labels_import"
 
 
 def test_channels_tab_uses_compact_controls_and_action_menu():
@@ -78,6 +81,15 @@ def test_outreach_tab_has_manual_public_email_form_without_rendering_addresses()
     assert 'name="note"' in template
     assert "admin_niche_manual_email" in template
     assert "row.email" not in template
+
+
+def test_settings_has_anchor_identity_and_label_import_controls():
+    template = Path("app/video_shorts/templates/shorts_admin_niches.html").read_text()
+    assert 'name="anchor_channel"' in template
+    assert "Regenerate identity" in template
+    assert "Niche identity" in template
+    assert "Import test labels" in template
+    assert 'placeholder="https://youtube.com/channel/UC...,IN,Strong match"' in template
 
 
 def test_manual_email_route_saves_commits_and_returns_to_outreach(monkeypatch):
