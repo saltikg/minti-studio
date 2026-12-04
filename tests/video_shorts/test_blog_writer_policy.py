@@ -218,6 +218,66 @@ Choose the exact transcript sentences that follow the rule.
     )
 
 
+def test_internal_brief_term_is_rejected_in_content_and_faq_as_a_whole_word():
+    article = {
+        "content_md": "Use the brief to plan this article, but debrief is a different word.",
+        "faq": [{"question": "What is the Brief?", "answer": "An internal term."}],
+    }
+
+    assert blog_pipeline._internal_term_fields(article) == ["content_md", "faq"]
+    assert blog_pipeline._internal_term_fields(
+        {"content_md": "A short debrief helps.", "faq": []}
+    ) == []
+
+
+def test_duplicate_markdown_image_url_is_rejected():
+    content = """![First](/img/revenue.png \"Revenue\")
+
+![Second](/img/revenue.png \"Reach\")
+
+![Unique](/img/thresholds.png)
+"""
+
+    assert blog_pipeline._duplicate_markdown_image_urls(content) == ["/img/revenue.png"]
+    assert blog_pipeline._duplicate_markdown_image_urls("![Only](/img/revenue.png)") == []
+
+
+def test_semrush_rejects_promotional_links_before_cards_block():
+    topic = {"source_type": "semrush", "brief": ""}
+    content = """## At a glance
+
+| Rule | Detail |
+|---|---|
+| One | Two |
+
+[Register](https://mintistudio.com/video_shorts/register/)
+[Autopilot](/autopilot)
+
+## Where Minti Studio helps
+
+Choose a workflow.
+
+:::cards
+### Editors help {featured, button: Start with Autopilot -> /autopilot}
+Editors prepare the topic for you.
+### Do it yourself {button: Try the free tool -> /tools/youtube-to-shorts}
+Choose the topic yourself in Minti.
+:::
+
+[Final CTA](https://mintistudio.com/video_shorts/register)
+"""
+
+    issues = blog_pipeline._semrush_content_issues(content, topic)
+
+    assert "Semrush topic contains promotional link before :::cards block: /autopilot" in issues
+    assert "Semrush topic contains promotional link before :::cards block: /video_shorts/register" in issues
+    clean = content.replace(
+        "[Register](https://mintistudio.com/video_shorts/register/)\n[Autopilot](/autopilot)\n\n",
+        "",
+    )
+    assert blog_pipeline._semrush_content_issues(clean, topic) == []
+
+
 def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
     writer = blog_pipeline._writer_prompt()
     designer = blog_pipeline._designer_prompt()

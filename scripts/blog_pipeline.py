@@ -1786,6 +1786,49 @@ def _brief_source_urls(topic: dict[str, Any] | None) -> list[str]:
     return list(dict.fromkeys(url.rstrip(".,;:") for url in urls))
 
 
+def _internal_term_fields(article: dict[str, Any]) -> list[str]:
+    fields = {
+        "content_md": str(article.get("content_md") or ""),
+        "faq": "\n".join(
+            f"{item.get('question', '')}\n{item.get('answer', '')}"
+            for item in (article.get("faq") or [])
+            if isinstance(item, dict)
+        ),
+    }
+    return [field for field, value in fields.items() if re.search(r"\bbrief\b", value, flags=re.I)]
+
+
+def _duplicate_markdown_image_urls(content: str) -> list[str]:
+    urls: list[str] = []
+    for image in MARKDOWN_IMAGE_RE.findall(content or ""):
+        match = re.search(r"\]\(([^\s)]+)", image)
+        if match:
+            urls.append(match.group(1))
+    counts: dict[str, int] = {}
+    for url in urls:
+        counts[url] = counts.get(url, 0) + 1
+    return [url for url, count in counts.items() if count > 1]
+
+
+def _promotional_link_paths(markdown_text: str) -> set[str]:
+    targets = re.findall(r"\[[^\]\n]+\]\(([^)\s]+)", markdown_text or "")
+    paths: set[str] = set()
+    for target in targets:
+        parsed = urlparse(target)
+        if parsed.scheme:
+            if parsed.scheme.lower() not in {"http", "https"}:
+                continue
+            if (parsed.hostname or "").lower() not in {"mintistudio.com", "www.mintistudio.com"}:
+                continue
+            path = parsed.path
+        elif target.startswith("/") and not target.startswith("//"):
+            path = urlparse(target).path
+        else:
+            continue
+        paths.add("/" + path.strip("/"))
+    return paths
+
+
 def _has_markdown_table(content: str) -> bool:
     lines = [line.strip() for line in (content or "").splitlines()]
     for index in range(len(lines) - 1):
@@ -1910,6 +1953,14 @@ def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[
         return []
     issues: list[str] = []
     issues.extend(_semrush_cards_issues(content))
+    cards_match = CARDS_BLOCK_RE.search(content or "")
+    if cards_match:
+        early_promotional_paths = _promotional_link_paths((content or "")[: cards_match.start()]) & {
+            "/autopilot",
+            "/video_shorts/register",
+        }
+        for path in sorted(early_promotional_paths):
+            issues.append(f"Semrush topic contains promotional link before :::cards block: {path}")
     if not _has_markdown_table(content):
         issues.append("Semrush topic content must include at least one markdown table")
     for url in _brief_source_urls(topic):
@@ -1936,6 +1987,16 @@ def _code_checks(
         article["slug"] = slug
     content = str(article.get("content_md") or "")
     blocking_issues.extend(_semrush_content_issues(content, topic))
+    internal_term_fields = _internal_term_fields(article)
+    if internal_term_fields:
+        blocking_issues.append(
+            'internal term "brief" is not allowed in: ' + ", ".join(internal_term_fields)
+        )
+    duplicate_image_urls = _duplicate_markdown_image_urls(content)
+    if duplicate_image_urls:
+        blocking_issues.append(
+            "the same image URL is used more than once: " + ", ".join(duplicate_image_urls)
+        )
     internal_headings = _internal_heading_labels(content)
     if internal_headings:
         blocking_issues.append("internal section labels are not allowed as headings: " + ", ".join(internal_headings))
