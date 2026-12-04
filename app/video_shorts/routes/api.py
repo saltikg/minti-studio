@@ -1155,9 +1155,26 @@ def _apply_discovery_category_topic_gate(
     try:
         conn = get_db_readonly()
         try:
+            channel_id = str(row.get("channel_id") or row.get("youtube_channel_id") or "").strip()
+            override_row = conn.execute(
+                """
+                SELECT category_topic_admin_override
+                FROM discovery_leads
+                WHERE youtube_channel_id=? LIMIT 1
+                """,
+                [channel_id],
+            ).fetchone() if channel_id else None
             definition = load_niche_definition(conn, slug=MENOPAUSE_NICHE_SLUG)
         finally:
             conn.close()
+        if row.get("category_topic_admin_override") is True or (override_row and override_row[0] is True):
+            row.update({
+                "category_topic_status": "kept",
+                "category_topic_reason": "Admin override: keep in menopause category.",
+                "category_topic_tag": "",
+                "category": MENOPAUSE_DISCOVERY_CATEGORY,
+            })
+            return row
         if not definition:
             raise RuntimeError("Menopause niche definition is unavailable.")
         result, response = classify_niche_focus(

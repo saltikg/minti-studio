@@ -720,7 +720,7 @@
       </form>
       {% if email_lookup %}
         <div class="email-lookup-counters">
-          <div class="email-lookup-counter"><span class="discovery-muted">Emailed so far</span><strong>{{ email_lookup.counters.emailed }}</strong></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">Emailed so far</span><strong>{{ email_lookup.counters.emailed }}{% if email_lookup.counters.emailed_target %} / {{ email_lookup.counters.emailed_target }}{% endif %}</strong></div>
           <div class="email-lookup-counter"><span class="discovery-muted">READY</span><strong>{{ email_lookup.counters.ready }}</strong></div>
           <div class="email-lookup-counter"><span class="discovery-muted">Waiting lookup</span><strong>{{ email_lookup.counters.waiting }}</strong></div>
           <div class="email-lookup-counter"><span class="discovery-muted">Not found</span><strong>{{ email_lookup.counters.not_found }}</strong></div>

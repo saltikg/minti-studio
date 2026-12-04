@@ -4,6 +4,14 @@ from app.video_shorts.routes import api
 
 
 class _Conn:
+    class _Result:
+        @staticmethod
+        def fetchone():
+            return None
+
+    def execute(self, _sql, _params=None):
+        return self._Result()
+
     def close(self):
         pass
 
@@ -41,3 +49,27 @@ def test_menopause_topic_gate_moves_non_target_focus_out(monkeypatch):
 def test_non_gated_category_is_unchanged():
     row = {"category": "Sleep Medicine"}
     assert api._apply_discovery_category_topic_gate("Sleep Medicine", row) == row
+
+
+def test_admin_override_wins_without_reclassifying(monkeypatch):
+    class OverrideConn(_Conn):
+        class _Result:
+            @staticmethod
+            def fetchone():
+                return (True,)
+
+    monkeypatch.setattr(api, "get_db_readonly", lambda: OverrideConn())
+    monkeypatch.setattr(api, "load_niche_definition", lambda _conn, slug: {"slug": slug})
+    monkeypatch.setattr(
+        api,
+        "classify_niche_focus",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("classifier should not run")),
+    )
+    row = {"channel_id": "UC1", "category": ""}
+    result = api._apply_discovery_category_topic_gate(
+        api.MENOPAUSE_DISCOVERY_CATEGORY,
+        row,
+    )
+    assert result["category_topic_status"] == "kept"
+    assert result["category_topic_tag"] == ""
+    assert result["category"] == api.MENOPAUSE_DISCOVERY_CATEGORY

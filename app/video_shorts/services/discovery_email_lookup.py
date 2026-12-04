@@ -19,6 +19,11 @@ LOOKUP_AT_COLUMN = "manual_email_lookup_at"
 VALID_EMAIL_STATES = {"valid", "verified", "deliverable", "safe", "accept_all", "mx_valid"}
 MENOPAUSE_DISCOVERY_CATEGORY = "Women's Hormones & Midlife Health"
 MENOPAUSE_PRIMARY_FOCUS = "hormones_midlife_health"
+MENOPAUSE_RELATED_DISCOVERY_CATEGORIES = (
+    MENOPAUSE_DISCOVERY_CATEGORY,
+    "Menopause & perimenopause",
+)
+MENOPAUSE_EMAIL_TARGET = 200
 
 
 class DiscoveryEmailLookupError(ValueError):
@@ -87,8 +92,9 @@ def _category_base_sql(conn, category_key: str) -> tuple[str, list[Any], dict[st
         topic_gate_sql = ""
         if category_name.casefold() == MENOPAUSE_DISCOVERY_CATEGORY.casefold():
             topic_gate_sql = (
-                " AND COALESCE(d.category_topic_status, '')='kept'"
-                " AND COALESCE(d.primary_focus, '')=?"
+                " AND (COALESCE(d.category_topic_admin_override, FALSE) IS TRUE OR ("
+                "COALESCE(d.category_topic_status, '')='kept'"
+                " AND COALESCE(d.primary_focus, '')=?))"
             )
         return (
             f"""
@@ -233,12 +239,58 @@ def _verified(email: Any, validation: Any) -> bool:
     return bool(_clean(email)) and _clean(validation).lower() in VALID_EMAIL_STATES
 
 
+def _related_menopause_emailed_channel_ids(conn) -> set[str]:
+    required_tables = {
+        "autopilot_leads", "short_share_links", "outreach_scheduled_emails",
+        COHORT_TABLE, "discovery_leads", "keyword_queue", "discovery_categories",
+    }
+    if any(not table_columns(conn, table) for table in required_tables):
+        return set()
+    placeholders = ",".join("?" for _ in MENOPAUSE_RELATED_DISCOVERY_CATEGORIES)
+    rows = conn.execute(
+        f"""
+        WITH related_channels AS (
+            SELECT DISTINCT youtube_channel_id
+            FROM {COHORT_TABLE}
+            WHERE niche_slug='menopause_hormones'
+            UNION
+            SELECT DISTINCT d.youtube_channel_id
+            FROM discovery_leads d
+            WHERE lower(COALESCE(d.category,'')) IN ({placeholders})
+               OR EXISTS (
+                    SELECT 1
+                    FROM keyword_queue q
+                    JOIN discovery_categories dc ON dc.id=q.category_id
+                    WHERE lower(q.keyword)=lower(COALESCE(d.matched_keyword,''))
+                      AND lower(dc.name) IN ({placeholders})
+               )
+        )
+        SELECT DISTINCT rc.youtube_channel_id
+        FROM related_channels rc
+        JOIN autopilot_leads al ON al.youtube_channel_id=rc.youtube_channel_id
+        JOIN short_share_links sl
+          ON CAST(sl.autopilot_lead_id AS VARCHAR)=CAST(al.id AS VARCHAR)
+        LEFT JOIN outreach_scheduled_emails ose ON ose.share_link_id=sl.id
+        WHERE sl.emailed_at IS NOT NULL
+           OR COALESCE(sl.first_email_provider_message_id,'')<>''
+           OR sl.followup_sent_at IS NOT NULL
+           OR COALESCE(sl.followup_provider_message_id,'')<>''
+           OR lower(COALESCE(ose.status,''))='sent'
+           OR ose.sent_at IS NOT NULL
+           OR COALESCE(ose.provider_message_id,'')<>''
+        """,
+        [category.casefold() for category in MENOPAUSE_RELATED_DISCOVERY_CATEGORIES] * 2,
+    ).fetchall()
+    return {_clean(row[0]) for row in rows if _clean(row[0])}
+
+
 def load_email_lookup(conn, category_key: str) -> dict[str, Any]:
     require_email_lookup_schema(conn)
     base_sql, params, category = _category_base_sql(conn, category_key)
     rows = conn.execute(base_sql, params).fetchall()
     waiting: list[dict[str, Any]] = []
     counters = {"emailed": 0, "ready": 0, "waiting": 0, "not_found": 0}
+    emailed_channel_ids: set[str] = set()
     for row in rows:
         lead_id = _clean(row[0])
         channel_id = _clean(row[1])
@@ -251,7 +303,7 @@ def load_email_lookup(conn, category_key: str) -> dict[str, Any]:
             discovery_name=channel_name,
         )
         if any(reason == "already_emailed" for reason in exclusions):
-            counters["emailed"] += 1
+            emailed_channel_ids.add(channel_id)
         is_verified = _verified(row[5], row[6])
         in_scope = not exclusions and not bool(row[9]) and _clean(row[8]).lower() not in {
             "dismissed", "already_lead", "converted", "archived",
@@ -272,6 +324,10 @@ def load_email_lookup(conn, category_key: str) -> dict[str, Any]:
                     "rank": int(row[4]) if row[4] is not None else None,
                 }
             )
+    if category["label"].casefold() == MENOPAUSE_DISCOVERY_CATEGORY.casefold():
+        emailed_channel_ids.update(_related_menopause_emailed_channel_ids(conn))
+        counters["emailed_target"] = MENOPAUSE_EMAIL_TARGET
+    counters["emailed"] = len(emailed_channel_ids)
     waiting.sort(
         key=lambda item: (
             item["rank"] is None,

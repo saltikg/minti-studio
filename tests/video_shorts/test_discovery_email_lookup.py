@@ -33,6 +33,7 @@ def test_lookup_routes_and_tab_are_registered():
     assert "/about" in template
     assert "Manual lookup only" in template
     assert "Not found" in template
+    assert "email_lookup.counters.emailed_target" in template
 
 
 def test_verified_email_requires_address_and_accepted_state():
@@ -150,7 +151,8 @@ def test_menopause_discovery_category_requires_kept_primary_focus():
             longform_last_60d INTEGER, shorts_last_15d INTEGER,
             sweetspot_score INTEGER, best_source_video_minutes DOUBLE,
             raw_json JSON, category VARCHAR, matched_keyword VARCHAR,
-            category_topic_status VARCHAR, primary_focus VARCHAR
+            category_topic_status VARCHAR, primary_focus VARCHAR,
+            category_topic_admin_override BOOLEAN
         );
         INSERT INTO discovery_categories VALUES
           (7, 'Women''s Hormones & Midlife Health', 'active');
@@ -158,13 +160,51 @@ def test_menopause_discovery_category_requires_kept_primary_focus():
         INSERT INTO discovery_leads VALUES
           (1, 'UC1', 'Hormone Educator', 25000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
            NULL, NULL, NULL, '', 2, 1, 8, 20, '{}', 'Women''s Hormones & Midlife Health',
-           'menopause sleep', 'kept', 'hormones_midlife_health'),
+           'menopause sleep', 'kept', 'hormones_midlife_health', FALSE),
           (2, 'UC2', 'Workout Channel', 12000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
            NULL, NULL, NULL, '', 2, 1, 8, 20, '{}', '',
-           'menopause sleep', 'off_topic', 'fitness_training');
+           'menopause sleep', 'off_topic', 'fitness_training', FALSE);
         """
     )
     result = lookup.load_email_lookup(conn, "discovery:7")
     assert [row["channel_name"] for row in result["rows"]] == ["Hormone Educator"]
     assert result["counters"]["waiting"] == 1
+    assert result["counters"]["emailed_target"] == 200
+    conn.close()
+
+
+def test_menopause_emailed_counter_uses_deduped_related_sources(monkeypatch):
+    monkeypatch.setattr(
+        lookup,
+        "_related_menopause_emailed_channel_ids",
+        lambda _conn: {"UC1", "UC2", "UC3"},
+    )
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE discovery_categories (id BIGINT, name VARCHAR, status VARCHAR);
+        CREATE TABLE keyword_queue (id BIGINT, keyword VARCHAR, category_id BIGINT);
+        CREATE TABLE autopilot_leads (
+            id VARCHAR, youtube_channel_id VARCHAR, converted_at TIMESTAMP,
+            user_id VARCHAR, creator_email VARCHAR, creator_name VARCHAR
+        );
+        CREATE TABLE discovery_leads (
+            id BIGINT, youtube_channel_id VARCHAR, channel_title VARCHAR,
+            subscriber_count BIGINT, creator_email VARCHAR, email_validation VARCHAR,
+            icp_fit BOOLEAN, status VARCHAR, is_blocklisted BOOLEAN,
+            manual_email_lookup_status VARCHAR, manual_email_lookup_note VARCHAR,
+            manual_email_lookup_at TIMESTAMP, channel_description VARCHAR,
+            longform_last_60d INTEGER, shorts_last_15d INTEGER,
+            sweetspot_score INTEGER, best_source_video_minutes DOUBLE,
+            raw_json JSON, category VARCHAR, matched_keyword VARCHAR,
+            category_topic_status VARCHAR, primary_focus VARCHAR,
+            category_topic_admin_override BOOLEAN
+        );
+        INSERT INTO discovery_categories VALUES
+          (7, 'Women''s Hormones & Midlife Health', 'active');
+        """
+    )
+    result = lookup.load_email_lookup(conn, "discovery:7")
+    assert result["counters"]["emailed"] == 3
+    assert result["counters"]["emailed_target"] == 200
     conn.close()

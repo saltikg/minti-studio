@@ -78,7 +78,8 @@ def _load_inputs() -> tuple[dict[str, Any], list[dict[str, str]], list[tuple[Any
                 WHERE lower(name)=lower(?) LIMIT 1
             )
             SELECT d.id, d.youtube_channel_id, d.channel_title,
-                   d.channel_description, d.raw_json, d.matched_keyword
+                   d.channel_description, d.raw_json, d.matched_keyword,
+                   COALESCE(d.category_topic_admin_override,FALSE)
             FROM discovery_leads d
             CROSS JOIN category c
             WHERE lower(COALESCE(d.category,d.raw_json->>'category',d.raw_json->>'niche',''))=lower(c.name)
@@ -105,10 +106,30 @@ def main() -> int:
     moved: list[str] = []
     errors: list[dict[str, str]] = []
     for index, row in enumerate(rows, start=1):
-        lead_id, channel_id, channel_title, description, raw_json, keyword = row
+        lead_id, channel_id, channel_title, description, raw_json, keyword, admin_override = row
         name = str(channel_title or channel_id or lead_id)
         title_inputs = _titles(raw_json)
         try:
+            if admin_override:
+                if not args.dry_run:
+                    conn = get_db()
+                    try:
+                        conn.execute(
+                            """
+                            UPDATE discovery_leads
+                            SET category_topic_status='kept', category_topic_tag='', category=?,
+                                category_topic_reason='Admin override: keep in menopause category.',
+                                category_topic_checked_at=CURRENT_TIMESTAMP
+                            WHERE id=?
+                            """,
+                            [CATEGORY, lead_id],
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                kept.append(name)
+                print(f"[{index}/{len(rows)}] {name} (admin override)", flush=True)
+                continue
             result, _response = classify_niche_focus(
                 definition=definition,
                 channel_title=name,
