@@ -167,6 +167,12 @@ def test_finished_build_atomically_queues_latest_requested_revision(monkeypatch)
 
     assert result["kind"] == "queued"
     assert result["revision"] == 13
+    advisory = next(
+        (sql, params) for sql, params in connection.statements
+        if "pg_advisory_xact_lock" in sql
+    )
+    assert advisory[1] == [brand_owned_niches.NICHE_BUILD_ADVISORY_LOCK_ID]
+    assert advisory[1] != [746192442]  # Reserved by the scheduler worker.
     insert = next(
         (sql, params) for sql, params in connection.statements
         if "INSERT INTO shorts_render_jobs" in sql

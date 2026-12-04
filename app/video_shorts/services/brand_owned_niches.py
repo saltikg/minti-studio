@@ -27,6 +27,7 @@ from app.video_shorts.services.niche_policy import ensure_niche_policy
 
 FEATURE = "brand_owned_niche_research_project"
 MAX_CHANNELS = 50
+NICHE_BUILD_ADVISORY_LOCK_ID = 746192443
 PACIFIC = ZoneInfo("America/Los_Angeles")
 _DURATION_RE = re.compile(r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$")
 
@@ -439,7 +440,7 @@ def enqueue_pending_niche_build_after_completion(niche_id: Any) -> dict[str, Any
     conn = get_db()
     try:
         if getattr(conn, "backend_name", "") == "postgres":
-            conn.execute("SELECT pg_advisory_xact_lock(?)", [746192442])
+            conn.execute("SELECT pg_advisory_xact_lock(?)", [NICHE_BUILD_ADVISORY_LOCK_ID])
             state_sql = (
                 "SELECT requested_revision,completed_revision,status FROM niche_build_state "
                 "WHERE niche_id=? FOR UPDATE"
