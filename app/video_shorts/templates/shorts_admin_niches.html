@@ -93,6 +93,8 @@
   .niche-add-panel[hidden] { display: none; }
   .niche-add-panel form { align-items: end; display: grid; gap: 10px; grid-template-columns: 1fr auto; }
   .niche-add-panel textarea { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; color: #111827; min-height: 76px; padding: 9px 10px; width: 100%; }
+  .niche-outreach-form { display: grid; gap: 12px; grid-template-columns: 1.4fr 1.2fr 1.4fr auto; padding: 16px; align-items: end; }
+  .niche-outreach-form input { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; color: #111827; min-height: 38px; padding: 8px 10px; width: 100%; }
   .niche-channel-controls { align-items: center; border-top: 1px solid rgba(255,255,255,.08); display: flex; gap: 14px; justify-content: space-between; padding: 10px 16px; }
   .niche-channel-controls .niche-tabs { margin: 0; }
   .niche-channel-tools { align-items: center; display: flex; gap: 8px; }
@@ -120,7 +122,7 @@
   .niche-action-dialog h3 { margin: 0 0 6px; }
   .niche-action-dialog textarea { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; color: #111827; margin: 14px 0; min-height: 82px; padding: 9px; width: 100%; }
   .niche-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
-  @media (max-width: 900px) { .niche-toolbar, .niche-filters, .niche-kpis { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 900px) { .niche-toolbar, .niche-filters, .niche-kpis, .niche-outreach-form { grid-template-columns: 1fr 1fr; } }
 </style>
 {% endblock %}
 
@@ -134,6 +136,7 @@
     <a class="niche-tab {% if section == 'channels' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='channels') }}">Channels</a>
     <a class="niche-tab {% if section == 'working' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='working') }}">What's working</a>
     <a class="niche-tab {% if section == 'ideas' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='ideas') }}">Ideas</a>
+    {% if outreach_progress %}<a class="niche-tab {% if section == 'outreach' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='outreach') }}">Outreach</a>{% endif %}
     <a class="niche-tab {% if section == 'settings' %}is-active{% endif %}" href="{{ url_for('video_shorts_bp.admin_niche_detail', slug=selected.slug, tab='settings') }}">Settings</a>
   </div>
   {% if tab == 'top_shorts' %}
@@ -177,6 +180,26 @@
     <td class="is-left">{% for window in (idea.audit.archive.candidates or []) %}<div class="niche-subtext">#{{ window.candidate_index }} · {{ window.title }} · {{ '%0.2f'|format(window.similarity) }} · {{ window.start_seconds }}s</div>{% else %}—{% endfor %}{% if idea.audit.archive.verdict %}<details><summary>LLM verdicts</summary><pre style="white-space:pre-wrap">{{ idea.audit.archive.verdict | tojson(indent=2) }}</pre></details>{% endif %}</td>
   </tr>{% endfor %}
   </tbody></table></div>{% else %}<div class="niche-empty">No weekly ideas have been computed for this niche yet.</div>{% endif %}
+  </section>
+  {% elif tab == 'outreach' and outreach_progress %}
+  <div class="niche-kpis">
+    {% for label, value in [('Pool', outreach_progress.total), ('Quality passed', outreach_progress.quality_passed), ('Verified email', outreach_progress.verified), ('READY', outreach_progress.ready), ('100K+ excluded', outreach_progress.out_of_scope_size), ('Without verified email', outreach_progress.without_verified_email)] %}<div class="niche-card"><div class="niche-card-label">{{ label }}</div><div class="niche-card-value">{{ value }}</div></div>{% endfor %}
+  </div>
+  <section class="niche-panel" style="margin-bottom:16px">
+    <div class="niche-panel-head"><div><h2>Add a public email manually</h2><div class="niche-muted">Paste a channel URL or name. The address is syntax/MX verified; existing exclusions still apply.</div></div></div>
+    <form class="niche-outreach-form" method="post" action="{{ url_for('video_shorts_bp.admin_niche_manual_email') }}">
+      <input type="hidden" name="niche" value="{{ selected.slug }}">
+      <div class="niche-field"><label for="manual-channel">Channel URL or name</label><input id="manual-channel" name="channel" required placeholder="YouTube channel URL or exact name"></div>
+      <div class="niche-field"><label for="manual-email">Public email</label><input id="manual-email" type="email" name="email" required autocomplete="off" placeholder="Publicly listed address"></div>
+      <div class="niche-field"><label for="manual-note">Note</label><input id="manual-note" name="note" maxlength="1000" placeholder="Where you found it"></div>
+      <button class="niche-button include" type="submit">Verify &amp; save</button>
+    </form>
+  </section>
+  <section class="niche-panel" style="margin-bottom:16px"><div class="niche-panel-head"><div><h2>READY</h2><div class="niche-muted">Never emailed, under 100K, verified public email, passed quality, no exclusion.</div></div></div>
+    <div class="niche-table-wrap"><table class="niche-table is-shorts"><thead><tr><th class="is-left">Channel</th><th>Subscribers</th><th>Rank</th><th class="is-left">Source</th></tr></thead><tbody>{% for row in outreach_progress.ready_rows %}<tr><td class="is-left">{{ row.channel_name }}</td><td>{{ '{:,}'.format(row.subscriber_count) }}</td><td>#{{ row.niche_rank }}</td><td class="is-left">{{ row.source_type or 'public page' }}</td></tr>{% else %}<tr><td class="is-left" colspan="4">No READY leads.</td></tr>{% endfor %}</tbody></table></div>
+  </section>
+  <section class="niche-panel"><div class="niche-panel-head"><div><h2>Manual lookup queue</h2><div class="niche-muted">Under 100K, quality-passed, otherwise eligible, and still missing a verified public email.</div></div></div>
+    <div class="niche-table-wrap"><table class="niche-table is-shorts"><thead><tr><th class="is-left">Channel</th><th>Subscribers</th><th>Rank</th><th class="is-left">YouTube</th></tr></thead><tbody>{% for row in outreach_progress.lookup_rows %}<tr><td class="is-left">{{ row.channel_name }}</td><td>{{ '{:,}'.format(row.subscriber_count) }}</td><td>#{{ row.niche_rank }}</td><td class="is-left"><a class="niche-channel" href="https://www.youtube.com/channel/{{ row.youtube_channel_id }}" target="_blank" rel="noopener">Open</a></td></tr>{% else %}<tr><td class="is-left" colspan="4">No channels need manual lookup.</td></tr>{% endfor %}</tbody></table></div>
   </section>
   {% elif tab == 'settings' %}
   <div class="niche-settings-grid">

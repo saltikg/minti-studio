@@ -48,6 +48,7 @@ def main() -> int:
                 created_new_lead BOOLEAN NOT NULL DEFAULT FALSE,
                 email_source_type VARCHAR,
                 email_source_url TEXT,
+                email_note TEXT,
                 email_verification VARCHAR,
                 email_validation_scope VARCHAR,
                 email_role VARCHAR,
@@ -72,6 +73,7 @@ def main() -> int:
             )
             """
         )
+        conn.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS email_note TEXT")
         conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{TABLE}_lead ON {TABLE}(autopilot_lead_id)")
         conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{TABLE}_ready_rank ON {TABLE}(niche_slug, ready, niche_rank)")
         conn.commit()

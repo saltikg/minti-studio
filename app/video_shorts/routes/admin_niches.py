@@ -52,6 +52,11 @@ from app.video_shorts.services.niche_policy import (
     ensure_niche_policy,
     set_sensitive_domain_override,
 )
+from app.video_shorts.services.niche_outreach_phase_a import (
+    ManualNicheEmailError,
+    load_niche_outreach_progress,
+    save_manual_niche_email,
+)
 
 
 @video_shorts_bp.app_context_processor
@@ -227,13 +232,14 @@ def admin_niche_detail(slug: str):
         abort(404)
 
     section = str(request.args.get("tab") or "channels").strip().lower()
-    if section not in {"channels", "working", "ideas", "settings"}:
+    if section not in {"channels", "working", "ideas", "outreach", "settings"}:
         section = "channels"
     tab = {
-        "working": "top_shorts", "ideas": "weekly_ideas", "settings": "settings",
+        "working": "top_shorts", "ideas": "weekly_ideas", "outreach": "outreach",
+        "settings": "settings",
     }.get(section, str(request.args.get("channel_view") or "pool").strip().lower())
     channel_type_enabled = bool(selected and selected.get("channel_type_options") is not None)
-    if tab not in {"pool", "top_shorts", "weekly_ideas", "settings", "excluded", "near_misses", "faceless_story"}:
+    if tab not in {"pool", "top_shorts", "weekly_ideas", "outreach", "settings", "excluded", "near_misses", "faceless_story"}:
         tab = "pool"
     if tab == "faceless_story" and not channel_type_enabled:
         tab = "pool"
@@ -344,7 +350,7 @@ def admin_niche_detail(slug: str):
         ).fetchall()
     ]
     customer_brands = list_customer_brands(conn)
-    if tab in {"top_shorts", "weekly_ideas", "settings"}:
+    if tab in {"top_shorts", "weekly_ideas", "outreach", "settings"}:
         tab_rows = []
     elif tab == "faceless_story":
         tab_rows = [row for row in rows if row.get("channel_type") == "faceless_story"]
@@ -379,6 +385,7 @@ def admin_niche_detail(slug: str):
             if str(row.get("channel_type") or "other") == channel_type_filter
         ]
     snapshot_dates = load_snapshot_dates(conn, selected["id"]) if selected else []
+    outreach_progress = load_niche_outreach_progress(conn, selected_slug)
     snapshot_value = selected.get("snapshot_date") if selected else None
     if hasattr(snapshot_value, "strftime"):
         snapshot_label = snapshot_value.strftime("%b %-d")
@@ -426,7 +433,36 @@ def admin_niche_detail(slug: str):
         ideas_as_of=ideas_as_of,
         weekly_ideas=weekly_ideas,
         customer_brands=customer_brands,
+        outreach_progress=outreach_progress,
     )
+
+
+@video_shorts_bp.route("/admin/niches/outreach/manual-email", methods=["POST"])
+@require_admin
+def admin_niche_manual_email():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    conn = get_db()
+    try:
+        result = save_manual_niche_email(
+            conn,
+            niche_slug=niche_slug,
+            channel_query=str(request.form.get("channel") or ""),
+            email=str(request.form.get("email") or ""),
+            note=str(request.form.get("note") or ""),
+        )
+        conn.commit()
+        state = "READY" if result["ready"] else "saved but excluded from READY"
+        flash(f"Manual public email verified for {result['channel_name']}: {state}.", "success")
+    except ManualNicheEmailError as exc:
+        conn.rollback()
+        flash(str(exc), "danger")
+    except Exception:
+        conn.rollback()
+        current_app.logger.exception("Could not save manual niche email niche=%s", niche_slug)
+        flash("Could not save the manual email.", "danger")
+    finally:
+        conn.close()
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="outreach"))
 
 
 @video_shorts_bp.route("/admin/niches/customer", methods=["POST"])

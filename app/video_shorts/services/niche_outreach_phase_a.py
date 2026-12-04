@@ -71,7 +71,7 @@ def require_cohort_schema(conn) -> None:
         "niche_slug", "youtube_channel_id", "autopilot_lead_id", "source",
         "snapshot_date", "niche_rank", "subscriber_count", "channel_name",
         "created_new_lead", "email_source_type", "email_source_url",
-        "email_verification", "email_role", "is_generic_email", "mx_valid",
+        "email_note", "email_verification", "email_role", "is_generic_email", "mx_valid",
         "enrichment_status", "quality_fit", "quality_score", "quality_reason",
         "quality_gate_source", "longform_last_60d", "last_upload_at",
         "exclusion_reasons", "ready", "created_at", "updated_at",
@@ -151,6 +151,26 @@ def _public_evidence_url(
     return url
 
 
+def _is_public_evidence_page(source_url: Any) -> bool:
+    url = _public_evidence_url(source_url, "public_page", "")
+    if not url:
+        return False
+    hostname = (urlparse(url).hostname or "").lower()
+    return not (
+        hostname == "apify.com"
+        or hostname.endswith(".apify.com")
+        or hostname == "trakk.io"
+        or hostname.endswith(".trakk.io")
+    )
+
+
+def _is_out_of_scope_size(subscriber_count: Any) -> bool:
+    try:
+        return int(subscriber_count or 0) >= 100_000
+    except (TypeError, ValueError):
+        return False
+
+
 def _email_role(email: str, provider_role: Any = "") -> tuple[str, bool]:
     role = _clean(provider_role).lower()
     local = email.split("@", 1)[0].lower()
@@ -193,6 +213,100 @@ def verify_public_email(email: Any, provider_validation: Any = "", provider_role
         "mx_valid": mx_valid,
         "role": role,
         "generic": generic,
+    }
+
+
+class ManualNicheEmailError(ValueError):
+    pass
+
+
+def save_manual_niche_email(
+    conn,
+    *,
+    niche_slug: str,
+    channel_query: str,
+    email: str,
+    note: str = "",
+) -> dict[str, Any]:
+    """Save an admin-found public email and immediately recompute READY."""
+    require_cohort_schema(conn)
+    verification = verify_public_email(email)
+    if not verification["accepted"]:
+        raise ManualNicheEmailError(
+            f"Email verification failed: {verification['status'].replace('_', ' ')}."
+        )
+    query = _clean(channel_query)
+    if not query:
+        raise ManualNicheEmailError("Channel URL or name is required.")
+    _niche, pool = ranked_niche_pool(conn, niche_slug)
+    normalized = query.casefold().rstrip("/")
+    channel_match = re.search(r"/channel/([^/?#]+)", query, re.I)
+    direct_id = channel_match.group(1) if channel_match else (query if query.startswith("UC") else "")
+    exact = [
+        row for row in pool
+        if (direct_id and _clean(row.get("youtube_channel_id")) == direct_id)
+        or _clean(row.get("title")).casefold() == normalized
+        or _clean(row.get("channel_url")).casefold().rstrip("/") == normalized
+    ]
+    if not exact:
+        exact = [row for row in pool if normalized in _clean(row.get("title")).casefold()]
+    if not exact:
+        raise ManualNicheEmailError("No channel in this niche matched that URL or name.")
+    if len(exact) > 1:
+        raise ManualNicheEmailError("More than one channel matched; paste the full channel URL.")
+    channel = exact[0]
+    channel_id = _clean(channel.get("youtube_channel_id"))
+    cohort = conn.execute(
+        f"""
+        SELECT autopilot_lead_id, channel_name
+        FROM {COHORT_TABLE}
+        WHERE niche_slug=? AND youtube_channel_id=?
+        LIMIT 1
+        """,
+        [niche_slug, channel_id],
+    ).fetchone()
+    if not cohort:
+        raise ManualNicheEmailError("That channel has not been imported into the outreach cohort.")
+    lead_id = _clean(cohort[0])
+    evidence_url = _clean(channel.get("channel_url")) or f"https://www.youtube.com/channel/{channel_id}"
+    if not _is_public_evidence_page(evidence_url):
+        evidence_url = f"https://www.youtube.com/channel/{channel_id}"
+    normalized_email = _clean(email).lower()
+    conn.execute(
+        """
+        UPDATE autopilot_leads
+        SET creator_email=?, email_source='manual_admin',
+            email_enrichment_error=NULL, email_enrichment_attempted_at=CURRENT_TIMESTAMP
+        WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)
+        """,
+        [normalized_email, lead_id],
+    )
+    conn.execute(
+        f"""
+        UPDATE {COHORT_TABLE}
+        SET email_source_type='manual_admin', email_source_url=?, email_note=?,
+            email_verification=?, email_validation_scope='mx', email_role=?,
+            is_generic_email=?, mx_valid=?, enrichment_status='verified',
+            enrichment_attempted_at=CURRENT_TIMESTAMP,
+            email_found_at=COALESCE(email_found_at,CURRENT_TIMESTAMP),
+            updated_at=CURRENT_TIMESTAMP
+        WHERE niche_slug=? AND youtube_channel_id=?
+        """,
+        [
+            evidence_url, _clean(note)[:1000], verification["status"], verification["role"],
+            bool(verification["generic"]), verification["mx_valid"], niche_slug, channel_id,
+        ],
+    )
+    counts = refresh_exclusions_and_ready(conn, niche_slug)
+    ready_row = conn.execute(
+        f"SELECT ready, exclusion_reasons FROM {COHORT_TABLE} WHERE niche_slug=? AND youtube_channel_id=?",
+        [niche_slug, channel_id],
+    ).fetchone()
+    return {
+        "channel_name": _clean(cohort[1]) or _clean(channel.get("title")),
+        "ready": bool(ready_row and ready_row[0]),
+        "exclusion_reasons": _json_list(ready_row[1]) if ready_row else [],
+        "counts": counts,
     }
 
 
@@ -409,7 +523,10 @@ def enrich_missing_public_emails(
           AND NOT EXISTS (
               SELECT 1
               FROM jsonb_array_elements_text(COALESCE(c.exclusion_reasons, '[]'::jsonb)) exclusion(reason)
-              WHERE exclusion.reason IN ('paying_customer','signed_up','internal_test','declined_dnc','unsubscribed','active_followup')
+              WHERE exclusion.reason IN (
+                  'paying_customer','signed_up','internal_test','declined_dnc','unsubscribed',
+                  'active_followup','already_emailed','out_of_scope_size','needs_review'
+              )
           )
         ORDER BY c.niche_rank ASC, c.subscriber_count DESC NULLS LAST
         """,
@@ -500,13 +617,50 @@ def enrich_missing_public_emails(
     return dict(counts)
 
 
+def _lead_ever_emailed(conn, lead_id: str) -> bool:
+    return bool(conn.execute(
+        """
+        SELECT 1
+        FROM short_share_links sl
+        LEFT JOIN outreach_scheduled_emails ose ON ose.share_link_id=sl.id
+        WHERE CAST(sl.autopilot_lead_id AS VARCHAR)=CAST(? AS VARCHAR)
+          AND (
+              sl.emailed_at IS NOT NULL
+              OR COALESCE(sl.first_email_provider_message_id,'')<>''
+              OR sl.followup_sent_at IS NOT NULL
+              OR COALESCE(sl.followup_provider_message_id,'')<>''
+              OR lower(COALESCE(ose.status,''))='sent'
+              OR ose.sent_at IS NOT NULL
+              OR COALESCE(ose.provider_message_id,'')<>''
+          )
+        LIMIT 1
+        """,
+        [lead_id],
+    ).fetchone())
+
+
+def _lead_has_active_followup(conn, lead_id: str) -> bool:
+    return bool(conn.execute(
+        """
+        SELECT 1
+        FROM short_share_links sl
+        JOIN outreach_scheduled_emails ose ON ose.share_link_id=sl.id
+        WHERE CAST(sl.autopilot_lead_id AS VARCHAR)=CAST(? AS VARCHAR)
+          AND lower(COALESCE(ose.status,'')) IN ('scheduled','processing')
+          AND COALESCE(ose.sequence_number, CASE WHEN lower(ose.stage)='first' THEN 1 ELSE 2 END) >= 2
+        LIMIT 1
+        """,
+        [lead_id],
+    ).fetchone())
+
+
 def refresh_exclusions_and_ready(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> dict[str, int]:
     require_cohort_schema(conn)
     rows = conn.execute(
         f"""
         SELECT c.youtube_channel_id, c.autopilot_lead_id, al.creator_email, al.creator_name,
                al.user_id, al.brand_id, al.converted_at, c.email_verification,
-               c.quality_fit
+               c.quality_fit, c.subscriber_count, c.email_source_type, c.email_source_url
         FROM {COHORT_TABLE} c
         JOIN autopilot_leads al ON CAST(al.id AS VARCHAR) = CAST(c.autopilot_lead_id AS VARCHAR)
         WHERE c.niche_slug = ?
@@ -517,6 +671,12 @@ def refresh_exclusions_and_ready(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> 
     for row in rows:
         channel_id, lead_id, email = _clean(row[0]), _clean(row[1]), _clean(row[2]).lower()
         reasons: list[str] = []
+        if _is_out_of_scope_size(row[9]):
+            reasons.append("out_of_scope_size")
+        if _lead_ever_emailed(conn, lead_id):
+            reasons.append("already_emailed")
+        if _clean(row[10]).lower() == "trakk" and not _is_public_evidence_page(row[11]):
+            reasons.append("needs_review")
         user = None
         if _clean(row[4]):
             user = conn.execute(
@@ -581,19 +741,7 @@ def refresh_exclusions_and_ready(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> 
             ).fetchone()
             if unsubscribed:
                 reasons.append("unsubscribed")
-        active_followup = conn.execute(
-            """
-            SELECT 1
-            FROM short_share_links sl
-            JOIN outreach_scheduled_emails ose ON ose.share_link_id=sl.id
-            WHERE CAST(sl.autopilot_lead_id AS VARCHAR)=CAST(? AS VARCHAR)
-              AND lower(COALESCE(ose.status,'')) IN ('scheduled','processing')
-              AND COALESCE(ose.sequence_number, CASE WHEN lower(ose.stage)='first' THEN 1 ELSE 2 END) >= 2
-            LIMIT 1
-            """,
-            [lead_id],
-        ).fetchone()
-        if active_followup:
+        if _lead_has_active_followup(conn, lead_id):
             reasons.append("active_followup")
         reasons = list(dict.fromkeys(reasons))
         ready = not reasons and _clean(row[7]) in VALID_PROVIDER_STATES.union({"mx_valid"}) and bool(row[8])
@@ -689,6 +837,69 @@ def apply_quality_evidence(
     return dict(counts)
 
 
+def load_niche_outreach_progress(conn, niche_slug: str) -> dict[str, Any] | None:
+    if not table_columns(conn, COHORT_TABLE):
+        return None
+    require_cohort_schema(conn)
+    summary = conn.execute(
+        f"""
+        SELECT COUNT(*),
+               COUNT(*) FILTER (WHERE quality_fit IS TRUE),
+               COUNT(*) FILTER (WHERE enrichment_status='verified'),
+               COUNT(*) FILTER (WHERE ready IS TRUE),
+               COUNT(*) FILTER (WHERE subscriber_count>=100000),
+               COUNT(*) FILTER (WHERE enrichment_status<>'verified' OR enrichment_status IS NULL)
+        FROM {COHORT_TABLE} WHERE niche_slug=?
+        """,
+        [niche_slug],
+    ).fetchone()
+    if not summary or not int(summary[0] or 0):
+        return None
+    ready_rows = conn.execute(
+        f"""
+        SELECT channel_name, subscriber_count, niche_rank, email_source_type
+        FROM {COHORT_TABLE}
+        WHERE niche_slug=? AND ready IS TRUE
+        ORDER BY niche_rank ASC
+        """,
+        [niche_slug],
+    ).fetchall()
+    lookup_rows = conn.execute(
+        f"""
+        SELECT channel_name, subscriber_count, niche_rank, youtube_channel_id
+        FROM {COHORT_TABLE}
+        WHERE niche_slug=? AND quality_fit IS TRUE
+          AND COALESCE(subscriber_count,0)<100000
+          AND COALESCE(enrichment_status,'')<>'verified'
+          AND jsonb_array_length(COALESCE(exclusion_reasons,'[]'::jsonb))=0
+        ORDER BY niche_rank ASC
+        """,
+        [niche_slug],
+    ).fetchall()
+    return {
+        "total": int(summary[0] or 0),
+        "quality_passed": int(summary[1] or 0),
+        "verified": int(summary[2] or 0),
+        "ready": int(summary[3] or 0),
+        "out_of_scope_size": int(summary[4] or 0),
+        "without_verified_email": int(summary[5] or 0),
+        "ready_rows": [
+            {
+                "channel_name": _clean(row[0]), "subscriber_count": int(row[1] or 0),
+                "niche_rank": int(row[2] or 0), "source_type": _clean(row[3]),
+            }
+            for row in ready_rows
+        ],
+        "lookup_rows": [
+            {
+                "channel_name": _clean(row[0]), "subscriber_count": int(row[1] or 0),
+                "niche_rank": int(row[2] or 0), "youtube_channel_id": _clean(row[3]),
+            }
+            for row in lookup_rows
+        ],
+    }
+
+
 def build_phase_a_report(conn, *, niche_slug: str, daily_new_cap: int) -> str:
     require_cohort_schema(conn)
     summary = conn.execute(
@@ -728,8 +939,11 @@ def build_phase_a_report(conn, *, niche_slug: str, daily_new_cap: int) -> str:
         f"""
         SELECT channel_name, subscriber_count, niche_rank
         FROM {COHORT_TABLE}
-        WHERE niche_slug=? AND enrichment_status='no_email_found'
-        ORDER BY subscriber_count DESC NULLS LAST, niche_rank ASC LIMIT 10
+        WHERE niche_slug=? AND quality_fit IS TRUE
+          AND COALESCE(subscriber_count,0)<100000
+          AND COALESCE(enrichment_status,'')<>'verified'
+          AND jsonb_array_length(COALESCE(exclusion_reasons,'[]'::jsonb))=0
+        ORDER BY niche_rank ASC
         """,
         [niche_slug],
     ).fetchall()
@@ -777,9 +991,9 @@ def build_phase_a_report(conn, *, niche_slug: str, daily_new_cap: int) -> str:
         lines.append("| None | — | — | — | — |")
     lines.extend([
         "",
-        "## No findable public email",
+        "## In-scope manual lookup queue",
         "",
-        f"Count: **{no_email}**. Top 10 by subscribers:",
+        f"Count: **{len(no_email_rows)}**. These channels are under 100K, passed quality, have no exclusion tag, and still lack a verified public email:",
         "",
         "| Channel | Subscribers | Niche rank |",
         "|---|---:|---:|",

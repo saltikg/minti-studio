@@ -55,6 +55,7 @@ def test_admin_niche_routes_are_separate_list_detail_and_suggestions():
     assert rules["/video_shorts/admin/niches"] == "video_shorts_bp.admin_niches"
     assert rules["/video_shorts/admin/niches/<slug>"] == "video_shorts_bp.admin_niche_detail"
     assert rules["/video_shorts/admin/niches/suggestions"] == "video_shorts_bp.admin_niche_suggestions"
+    assert rules["/video_shorts/admin/niches/outreach/manual-email"] == "video_shorts_bp.admin_niche_manual_email"
 
 
 def test_channels_tab_uses_compact_controls_and_action_menu():
@@ -67,3 +68,55 @@ def test_channels_tab_uses_compact_controls_and_action_menu():
     assert "Exclude…" in template and "Include…" in template
     assert "Apply filters" not in template
     assert 'class="niche-reason"' not in template
+
+
+def test_outreach_tab_has_manual_public_email_form_without_rendering_addresses():
+    template = Path("app/video_shorts/templates/shorts_admin_niches.html").read_text()
+    assert "Add a public email manually" in template
+    assert 'name="channel"' in template
+    assert 'type="email" name="email"' in template
+    assert 'name="note"' in template
+    assert "admin_niche_manual_email" in template
+    assert "row.email" not in template
+
+
+def test_manual_email_route_saves_commits_and_returns_to_outreach(monkeypatch):
+    class WriteConnection:
+        committed = False
+        rolled_back = False
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+        def close(self):
+            return None
+
+    conn = WriteConnection()
+    captured = {}
+    monkeypatch.setattr(admin_niches, "get_db", lambda: conn)
+
+    def save(_conn, **kwargs):
+        captured.update(kwargs)
+        return {"channel_name": "Example Creator", "ready": True}
+
+    monkeypatch.setattr(admin_niches, "save_manual_niche_email", save)
+    response = _app().test_client().post(
+        "/video_shorts/admin/niches/outreach/manual-email",
+        data={
+            "niche": "menopause-hormones",
+            "channel": "Example Creator",
+            "email": "public@example.org",
+            "note": "Creator website",
+        },
+    )
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith(
+        "/video_shorts/admin/niches/menopause-hormones?tab=outreach"
+    )
+    assert captured["channel_query"] == "Example Creator"
+    assert captured["note"] == "Creator website"
+    assert conn.committed is True
+    assert conn.rolled_back is False

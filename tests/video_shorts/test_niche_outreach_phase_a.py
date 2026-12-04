@@ -28,6 +28,19 @@ def test_public_evidence_requires_public_non_login_url():
     assert phase_a._public_evidence_url("", "video_desc", "", "video-1") == "https://www.youtube.com/watch?v=video-1"
 
 
+def test_trakk_provider_page_is_not_public_evidence_but_creator_page_is():
+    assert phase_a._is_public_evidence_page("https://trakk.io/results/creator") is False
+    assert phase_a._is_public_evidence_page("https://console.apify.com/actors/trakk") is False
+    assert phase_a._is_public_evidence_page("https://creator.example/contact") is True
+
+
+def test_out_of_scope_size_starts_at_100k():
+    assert phase_a._is_out_of_scope_size(99_999) is False
+    assert phase_a._is_out_of_scope_size(100_000) is True
+    assert phase_a._is_out_of_scope_size("250000") is True
+    assert phase_a._is_out_of_scope_size(None) is False
+
+
 def test_quality_score_rewards_fit_activity_and_longform():
     assert phase_a._quality_score(icp_fit=True, longform_60d=3, last_upload_at="2026-12-01", generic_email=False) == 100
     assert phase_a._quality_score(icp_fit=False, longform_60d=0, last_upload_at=None, generic_email=True) == 30
@@ -83,3 +96,21 @@ def test_enrichment_selection_avoids_postgres_question_mark_operator(monkeypatch
     monkeypatch.setattr(phase_a, "require_cohort_schema", lambda _conn: None)
     result = phase_a.enrich_missing_public_emails(FakeConnection())
     assert result == {"selected": 0, "cost_estimate_mills": 0}
+
+
+def test_ever_emailed_checks_intro_followup_and_scheduled_delivery_evidence():
+    class OneResult:
+        @staticmethod
+        def fetchone():
+            return [1]
+
+    class FakeConnection:
+        def execute(self, sql, params):
+            assert params == ["lead-1"]
+            assert "first_email_provider_message_id" in sql
+            assert "followup_provider_message_id" in sql
+            assert "ose.sent_at IS NOT NULL" in sql
+            assert "ose.provider_message_id" in sql
+            return OneResult()
+
+    assert phase_a._lead_ever_emailed(FakeConnection(), "lead-1") is True
