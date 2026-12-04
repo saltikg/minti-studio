@@ -112,4 +112,64 @@ def test_connected_channel_is_inserted_as_system_without_using_peer_slot(monkeyp
 
     assert result["channel_id"] == "UC-OWN"
     insert = next(item for item in write_connection.statements if "INSERT INTO niche_channels" in item[0])
-    assert insert[1][-2] == "system"
+    assert insert[1][-4] == "system"
+    assert insert[1][-2:] == ["customer_channel", "peer"]
+
+
+def test_finished_build_atomically_queues_latest_requested_revision(monkeypatch):
+    """Metin regression: revision 13 must follow revision 5 after job completion."""
+
+    class Result:
+        def __init__(self, row=None, rows=None):
+            self.row = row
+            self.rows = rows or []
+
+        def fetchone(self):
+            return self.row
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        backend_name = "postgres"
+
+        def __init__(self):
+            self.statements = []
+            self.committed = False
+
+        def execute(self, sql, params=None):
+            self.statements.append((sql, params or []))
+            if "SELECT requested_revision,completed_revision,status" in sql:
+                return Result((13, 5, "queued"))
+            if "SELECT CAST(n.owner_brand_id" in sql:
+                return Result(("brand-metin", "admin-1"))
+            if "SELECT id,payload_json,status FROM shorts_render_jobs" in sql:
+                return Result(rows=[])
+            return Result()
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            raise AssertionError("The regression path must not roll back")
+
+        def close(self):
+            pass
+
+    connection = Connection()
+    monkeypatch.setattr(brand_owned_niches, "get_db", lambda: connection)
+    monkeypatch.setattr(
+        brand_owned_niches, "table_columns", lambda _conn, table: {"progress_json"}
+        if table == "niche_build_state" else set(),
+    )
+
+    result = brand_owned_niches.enqueue_pending_niche_build_after_completion(42)
+
+    assert result["kind"] == "queued"
+    assert result["revision"] == 13
+    insert = next(
+        (sql, params) for sql, params in connection.statements
+        if "INSERT INTO shorts_render_jobs" in sql
+    )
+    assert '"revision": 13' in insert[1][3]
+    assert connection.committed is True

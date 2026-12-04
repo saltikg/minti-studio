@@ -6,6 +6,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import requests
@@ -175,6 +176,14 @@ def _upsert_channel(
         "customer": "customer_direct",
         "system": "connected_channel",
     }.get(added_by, "admin_seed")
+    origin = "customer_channel" if added_by == "system" else "seed"
+    role = _default_channel_role(
+        conn,
+        niche_id=niche_id,
+        snapshot=snapshot,
+        subscribers=int(channel.get("subscribers") or 0),
+        origin=origin,
+    )
     conn.execute(
         """INSERT INTO niche_channels
            (niche_id,youtube_channel_id,snapshot_date,title,channel_url,credential,in_niche,
@@ -183,18 +192,37 @@ def _upsert_channel(
             on_topic_share,on_topic_count,entity,reclass_reason,views_90d,admin_exclude,
             admin_include,exclude_reason,country,audience_language,primary_focus,
             classification_status,classification_title_count,channel_type,added_by,
-            added_by_user_id,added_at)
+            added_by_user_id,added_at,origin,role)
            VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,0,0,?,FALSE,'',CURRENT_TIMESTAMP,
                    'customer',1,0,'individual','Brand-owned niche: classification skipped',0,FALSE,
-                   TRUE,'',?,'','customer','classified',0,NULL,?,?,CURRENT_TIMESTAMP)
+                   TRUE,'',?,'','customer','classified',0,NULL,?,?,CURRENT_TIMESTAMP,?,?)
            ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
              title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,admin_exclude=FALSE,
              admin_include=TRUE,added_by=EXCLUDED.added_by,added_by_user_id=EXCLUDED.added_by_user_id,
-             added_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP""",
+             added_at=CURRENT_TIMESTAMP,origin=COALESCE(niche_channels.origin,EXCLUDED.origin),
+             role=COALESCE(niche_channels.role,EXCLUDED.role),updated_at=CURRENT_TIMESTAMP""",
         [niche_id, channel["channel_id"], snapshot, channel["title"],
          f"https://youtube.com/channel/{channel['channel_id']}", channel["subscribers"],
-         source, channel["country"], added_by, user_id or None],
+         source, channel["country"], added_by, user_id or None, origin, role],
     )
+
+
+def _default_channel_role(
+    conn: Any, *, niche_id: Any, snapshot: str, subscribers: int, origin: str
+) -> str:
+    if origin == "customer_channel":
+        return "peer"
+    row = conn.execute(
+        """SELECT MAX(COALESCE(subscriber_count,0)) FROM niche_channels
+           WHERE niche_id=? AND snapshot_date=? AND COALESCE(origin,'')='customer_channel'""",
+        [niche_id, snapshot],
+    ).fetchone()
+    customer_subscribers = int((row or [0])[0] or 0)
+    if int(subscribers or 0) > 1_000_000:
+        return "inspiration"
+    if customer_subscribers > 0 and int(subscribers or 0) > 10 * customer_subscribers:
+        return "inspiration"
+    return "peer"
 
 
 def ensure_brand_niche_own_channel(niche_id: Any) -> dict[str, Any] | None:
@@ -227,7 +255,8 @@ def ensure_brand_niche_own_channel(niche_id: Any) -> dict[str, Any] | None:
         if existing:
             conn.execute(
                 """UPDATE niche_channels SET added_by='system',added_by_user_id=NULL,
-                          admin_exclude=FALSE,admin_include=TRUE,updated_at=CURRENT_TIMESTAMP
+                          admin_exclude=FALSE,admin_include=TRUE,origin='customer_channel',
+                          role=COALESCE(role,'peer'),updated_at=CURRENT_TIMESTAMP
                    WHERE niche_id=? AND youtube_channel_id=? AND snapshot_date=?""",
                 [niche_id, channel_id, snapshot],
             )
@@ -358,12 +387,127 @@ def remove_brand_niche_channel(*, niche_id: Any, channel_id: str) -> None:
 def niche_build_status(conn: Any, niche_id: Any) -> dict[str, Any]:
     if not table_columns(conn, "niche_build_state"):
         return {"building": False, "status": "idle"}
-    row = conn.execute("SELECT requested_revision,completed_revision,status,last_error,completed_at,updated_at FROM niche_build_state WHERE niche_id=?", [niche_id]).fetchone()
+    has_progress = "progress_json" in table_columns(conn, "niche_build_state")
+    row = conn.execute(
+        "SELECT requested_revision,completed_revision,status,last_error,completed_at,updated_at"
+        + (",progress_json" if has_progress else "")
+        + " FROM niche_build_state WHERE niche_id=?",
+        [niche_id],
+    ).fetchone()
     if not row:
         return {"building": False, "status": "idle"}
+    progress = row[6] if has_progress and len(row) > 6 else {}
+    if isinstance(progress, str):
+        try:
+            progress = json.loads(progress)
+        except ValueError:
+            progress = {}
     return {"building": str(row[2]) in {"queued", "running"} or int(row[1]) < int(row[0]),
             "status": str(row[2]), "last_error": str(row[3] or ""),
-            "completed_at": row[4], "updated_at": row[5]}
+            "completed_at": row[4], "updated_at": row[5],
+            "progress": progress if isinstance(progress, dict) else {}}
+
+
+def _progress_sql(conn: Any) -> str:
+    return "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
+
+
+def update_niche_build_progress(
+    niche_id: Any, *, stage: str, current: int, total: int, message: str
+) -> None:
+    conn = get_db()
+    try:
+        if "progress_json" not in table_columns(conn, "niche_build_state"):
+            return
+        progress = json.dumps({
+            "stage": str(stage or ""),
+            "current": max(0, int(current or 0)),
+            "total": max(0, int(total or 0)),
+            "message": " ".join(str(message or "").split())[:240],
+        })
+        conn.execute(
+            f"UPDATE niche_build_state SET progress_json={_progress_sql(conn)},updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
+            [progress, niche_id],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def enqueue_pending_niche_build_after_completion(niche_id: Any) -> dict[str, Any]:
+    """Atomically create the next job after the current niche job is already done."""
+    conn = get_db()
+    try:
+        if getattr(conn, "backend_name", "") == "postgres":
+            conn.execute("SELECT pg_advisory_xact_lock(?)", [746192442])
+            state_sql = (
+                "SELECT requested_revision,completed_revision,status FROM niche_build_state "
+                "WHERE niche_id=? FOR UPDATE"
+            )
+        else:
+            state_sql = (
+                "SELECT requested_revision,completed_revision,status FROM niche_build_state "
+                "WHERE niche_id=?"
+            )
+        state = conn.execute(state_sql, [niche_id]).fetchone()
+        if not state or int(state[1] or 0) >= int(state[0] or 0):
+            conn.commit()
+            return {"kind": "up_to_date"}
+        owner = conn.execute(
+            """SELECT CAST(n.owner_brand_id AS VARCHAR),CAST(b.owner_user_id AS VARCHAR)
+               FROM niches n JOIN shorts_brands b
+                 ON CAST(b.id AS VARCHAR)=CAST(n.owner_brand_id AS VARCHAR)
+               WHERE n.id=? AND n.owner_type='brand' LIMIT 1""",
+            [niche_id],
+        ).fetchone()
+        if not owner:
+            conn.commit()
+            return {"kind": "missing_owner"}
+        active = conn.execute(
+            "SELECT id,payload_json,status FROM shorts_render_jobs WHERE type=? AND status IN ('queued','processing')",
+            [JOB_TYPE_NICHE_BUILD],
+        ).fetchall()
+        for active_id, payload, active_status in active:
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    payload = {}
+            if str((payload or {}).get("niche_id") or "") == str(niche_id):
+                conn.commit()
+                return {"kind": "existing", "job": {"id": str(active_id), "status": str(active_status)}}
+        revision = int(state[0] or 0)
+        job_id = str(uuid4())
+        payload = json.dumps({
+            "niche_id": str(niche_id),
+            "brand_id": str(owner[0]),
+            "revision": revision,
+            "job_origin": "niche_build",
+        })
+        input_hash = hashlib.sha256(f"niche-build:{niche_id}:{revision}".encode()).hexdigest()
+        payload_value = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
+        conn.execute(
+            f"""INSERT INTO shorts_render_jobs
+                (id,user_id,type,status,priority,payload_json,input_hash,attempts,max_attempts,created_at,updated_at)
+                VALUES (?,?,?,'queued',5,{payload_value},?,0,3,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
+            [job_id, str(owner[1]), JOB_TYPE_NICHE_BUILD, payload, input_hash],
+        )
+        queued_progress = json.dumps({
+            "stage": "queued", "current": 0, "total": 0,
+            "message": "Waiting to continue the niche build.",
+        })
+        if "progress_json" in table_columns(conn, "niche_build_state"):
+            conn.execute(
+                f"UPDATE niche_build_state SET status='queued',progress_json={_progress_sql(conn)},updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
+                [queued_progress, niche_id],
+            )
+        conn.commit()
+        return {"kind": "queued", "job": {"id": job_id, "status": "queued"}, "revision": revision}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
@@ -372,17 +516,29 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     try:
         conn.execute("UPDATE niche_build_state SET status='running',started_at=CURRENT_TIMESTAMP,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche_id])
         niche = conn.execute("SELECT slug FROM niches WHERE id=? AND owner_type='brand'", [niche_id]).fetchone()
+        channel_count = int((conn.execute(
+            "SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels WHERE niche_id=? AND COALESCE(admin_exclude,FALSE)=FALSE",
+            [niche_id],
+        ).fetchone() or [0])[0] or 0)
         conn.commit()
     finally:
         conn.close()
     if not niche:
         raise BrandNicheError("Brand-owned niche not found.")
+    update_niche_build_progress(
+        niche_id, stage="metrics", current=0, total=channel_count,
+        message="Refreshing channel metrics.",
+    )
     from app.video_shorts.services.niche_admin_seeds import SeedRunner
     runner = SeedRunner(str(niche[0]))
     try:
         channel_refresh = runner.fill_missing_data()
     finally:
         runner.close()
+    update_niche_build_progress(
+        niche_id, stage="outliers", current=0, total=channel_count,
+        message="Computing standout Shorts and patterns.",
+    )
     from app.video_shorts.services.niche_outliers import (
         NicheOutlierError, classify_cohort_metadata, classify_niche_outlier_topics,
         generate_niche_outlier_pattern,
@@ -402,6 +558,10 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
             persist_niche_outlier_pattern(pattern)
     except NicheOutlierError as exc:
         optional_errors.append(f"pattern: {exc}")
+    update_niche_build_progress(
+        niche_id, stage="ideas", current=0, total=2,
+        message="Creating ideas from the strongest niche signals.",
+    )
     from app.video_shorts.services.niche_short_ideas import (
         NicheShortIdeasError, compute_niche_short_ideas,
     )
@@ -411,13 +571,24 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         ideas = {"skipped": True, "reason": str(exc)}
     conn = get_db()
     try:
-        conn.execute("UPDATE niche_build_state SET completed_revision=?,status=CASE WHEN requested_revision>? THEN 'queued' ELSE 'ready' END,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [revision, revision, niche_id])
+        final_progress = json.dumps({
+            "stage": "ready", "current": channel_count, "total": channel_count,
+            "message": "Niche insights are ready.",
+        })
+        if "progress_json" in table_columns(conn, "niche_build_state"):
+            conn.execute(
+                f"""UPDATE niche_build_state SET completed_revision=?,
+                    status=CASE WHEN requested_revision>? THEN 'queued' ELSE 'ready' END,
+                    progress_json=CASE WHEN requested_revision>? THEN progress_json ELSE {_progress_sql(conn)} END,
+                    completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?""",
+                [revision, revision, revision, final_progress, niche_id],
+            )
+        else:
+            conn.execute("UPDATE niche_build_state SET completed_revision=?,status=CASE WHEN requested_revision>? THEN 'queued' ELSE 'ready' END,completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [revision, revision, niche_id])
         pending = conn.execute("SELECT requested_revision,status FROM niche_build_state WHERE niche_id=?", [niche_id]).fetchone()
         conn.commit()
     finally:
         conn.close()
-    if pending and str(pending[1]) == "queued":
-        enqueue_niche_build(niche_id, mark_change=False)
     return {"niche_id": str(niche_id), "revision": revision,
             "channels": channel_refresh, "own_channel": own_channel,
             "rows": len(result.get("rows") or []),
@@ -427,10 +598,18 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
 def mark_niche_build_failed(niche_id: Any, error: Any) -> None:
     conn = get_db()
     try:
-        conn.execute(
-            "UPDATE niche_build_state SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
-            [str(error or "Build failed")[:1000], niche_id],
-        )
+        message = str(error or "Build failed")[:1000]
+        if "progress_json" in table_columns(conn, "niche_build_state"):
+            progress = json.dumps({"stage": "failed", "current": 0, "total": 0, "message": message})
+            conn.execute(
+                f"UPDATE niche_build_state SET status='failed',last_error=?,progress_json={_progress_sql(conn)},updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
+                [message, progress, niche_id],
+            )
+        else:
+            conn.execute(
+                "UPDATE niche_build_state SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
+                [message, niche_id],
+            )
         conn.commit()
     finally:
         conn.close()

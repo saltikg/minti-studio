@@ -2436,6 +2436,14 @@ def _process_next_job(
         try:
             timing_json = render_timing.terminal_payload() if job.get("type") == JOB_TYPE_RENDER_SHORT else None
             mark_job_done(job["id"], result, timing_json=timing_json)
+            if job.get("type") == JOB_TYPE_NICHE_BUILD:
+                from app.video_shorts.services.brand_owned_niches import (
+                    enqueue_pending_niche_build_after_completion,
+                )
+
+                niche_id = str((job.get("payload") or {}).get("niche_id") or "").strip()
+                if niche_id:
+                    enqueue_pending_niche_build_after_completion(niche_id)
             if job.get("type") == JOB_TYPE_RENDER_SHORT:
                 render_timing.clear()
         except Exception:

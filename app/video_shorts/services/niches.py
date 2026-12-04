@@ -73,6 +73,8 @@ def list_niches(conn) -> list[dict[str, Any]]:
         "language", "target_focus", "focus_options", "status",
         "channel_type_options", "allowed_channel_types", "owner_type", "owner_brand_id",
         "sensitive_domain", "sensitive_domain_override",
+        "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
+        "growth_subscriber_max", "growth_language",
     ) if name in columns]
     rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
@@ -100,6 +102,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "owner_type", "owner_brand_id",
             "sensitive_domain", "sensitive_domain_override", "pattern_banned_labels",
             "pattern_banned_labels_source_hash",
+            "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
+            "growth_subscriber_max", "growth_language",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -131,6 +135,12 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "sensitive_domain": _clean(niche.get("sensitive_domain")) or "none",
         "sensitive_domain_override": bool(niche.get("sensitive_domain_override")),
         "pattern_banned_labels": niche.get("pattern_banned_labels") or [],
+        "growth_enabled": bool(niche.get("growth_enabled")),
+        "target_size": int(niche.get("target_size") or 100),
+        "fit_threshold": int(niche.get("fit_threshold") or 60),
+        "growth_subscriber_min": niche.get("growth_subscriber_min"),
+        "growth_subscriber_max": niche.get("growth_subscriber_max"),
+        "growth_language": _clean(niche.get("growth_language")),
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)
@@ -158,7 +168,10 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
 
     channel_columns = table_columns(conn, "niche_channels")
     extra_channel_columns = "".join(
-        f", {name}" for name in ("channel_type", "added_by", "added_by_user_id", "added_at")
+        f", {name}" for name in (
+            "channel_type", "added_by", "added_by_user_id", "added_at", "origin", "role",
+            "fit_score", "fit_reason", "fit_model_version",
+        )
         if name in channel_columns
     )
     result = conn.execute(

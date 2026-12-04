@@ -487,21 +487,78 @@ def admin_niche_settings():
     name = " ".join(str(request.form.get("name") or "").split())[:120]
     if not niche_slug or not name:
         abort(400)
+    try:
+        target_size = int(request.form.get("target_size") or 100)
+        fit_threshold = int(request.form.get("fit_threshold") or 60)
+        subscriber_min = (
+            int(request.form.get("growth_subscriber_min"))
+            if str(request.form.get("growth_subscriber_min") or "").strip() else None
+        )
+        subscriber_max = (
+            int(request.form.get("growth_subscriber_max"))
+            if str(request.form.get("growth_subscriber_max") or "").strip() else None
+        )
+    except ValueError:
+        flash("Growth settings must be whole numbers.", "warning")
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+    if (
+        target_size < 1 or not 0 <= fit_threshold <= 100
+        or (subscriber_min is not None and subscriber_min < 0)
+        or (subscriber_max is not None and subscriber_max < 0)
+        or (subscriber_min is not None and subscriber_max is not None and subscriber_min > subscriber_max)
+    ):
+        flash("Check the target, fit threshold, and subscriber range.", "warning")
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+    growth_language = " ".join(str(request.form.get("growth_language") or "").split())[:40]
+    growth_enabled = str(request.form.get("growth_enabled") or "").lower() in {"1", "true", "yes", "on"}
     conn = get_db()
     try:
         niche_row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
         if not niche_row:
             abort(404)
         niche_id = niche_row[0]
-        result = conn.execute("UPDATE niches SET name=? WHERE id=?", [name, niche_id])
+        result = conn.execute(
+            """UPDATE niches SET name=?,growth_enabled=?,target_size=?,fit_threshold=?,
+                      growth_subscriber_min=?,growth_subscriber_max=?,growth_language=?
+               WHERE id=?""",
+            [name, growth_enabled, target_size, fit_threshold, subscriber_min,
+             subscriber_max, growth_language or None, niche_id],
+        )
         if result.rowcount != 1:
             abort(404)
         conn.commit()
     finally:
         conn.close()
     ensure_niche_policy(niche_id, force=True)
-    flash("Niche name updated.", "success")
+    flash("Niche settings updated.", "success")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/channel-role", methods=["POST"])
+@require_admin
+def admin_niche_channel_role_update():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    channel_id = str(request.form.get("youtube_channel_id") or "").strip()
+    snapshot_date = str(request.form.get("snapshot_date") or "").strip()
+    role = str(request.form.get("role") or "").strip()
+    if not niche_slug or not channel_id or not snapshot_date or role not in {"peer", "inspiration"}:
+        abort(400)
+    conn = get_db()
+    try:
+        result = conn.execute(
+            """UPDATE niche_channels nc SET role=?,updated_at=CURRENT_TIMESTAMP
+               FROM niches n WHERE nc.niche_id=n.id AND n.slug=?
+                 AND nc.youtube_channel_id=? AND nc.snapshot_date=?""",
+            [role, niche_slug, channel_id, snapshot_date],
+        )
+        if result.rowcount != 1:
+            conn.rollback()
+            abort(404)
+        conn.commit()
+    finally:
+        conn.close()
+    flash("Channel role updated.", "success")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels"))
 
 
 @video_shorts_bp.route("/admin/niches/sensitive-domain", methods=["POST"])

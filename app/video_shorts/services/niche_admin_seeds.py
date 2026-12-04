@@ -461,8 +461,8 @@ class SeedRunner:
                     avg_views_short_90d,source,replied,admin_note,updated_at,primary_niche,
                     on_topic_share,on_topic_count,entity,reclass_reason,views_90d,admin_exclude,
                     admin_include,exclude_reason,country,audience_language,primary_focus,
-                    classification_status,classification_title_count,channel_type
-                ) VALUES (?,?,?,?,?,'none',?,?,?,?,?,?,?,?,?,FALSE,'',CURRENT_TIMESTAMP,?,?,?,?,?,?,FALSE,?,?,?, ?,?,?,?,?)
+                    classification_status,classification_title_count,channel_type,origin,role
+                ) VALUES (?,?,?,?,?,'none',?,?,?,?,?,?,?,?,?,FALSE,'',CURRENT_TIMESTAMP,?,?,?,?,?,?,FALSE,?,?,?, ?,?,?,?,?,?,?)
                 ON CONFLICT (niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
                     title=EXCLUDED.title,channel_url=EXCLUDED.channel_url,presenter=EXCLUDED.presenter,
                     language=EXCLUDED.language,subscriber_count=EXCLUDED.subscriber_count,
@@ -476,6 +476,8 @@ class SeedRunner:
                     primary_focus=EXCLUDED.primary_focus,classification_status=EXCLUDED.classification_status,
                     classification_title_count=EXCLUDED.classification_title_count,
                     channel_type=EXCLUDED.channel_type,
+                    origin=COALESCE(niche_channels.origin,EXCLUDED.origin),
+                    role=COALESCE(niche_channels.role,EXCLUDED.role),
                     admin_exclude=CASE WHEN EXCLUDED.admin_include THEN FALSE ELSE niche_channels.admin_exclude END,
                     admin_include=CASE WHEN EXCLUDED.admin_include THEN TRUE ELSE niche_channels.admin_include END,
                     exclude_reason=CASE WHEN EXCLUDED.admin_include THEN EXCLUDED.exclude_reason ELSE niche_channels.exclude_reason END,
@@ -493,6 +495,8 @@ class SeedRunner:
                     admin_reason if admin_include else None, channel["country"].upper(),
                     result["language"], result["primary_focus"], result["classification_status"],
                     result["title_count"], result["channel_type"],
+                    "seed",
+                    "inspiration" if int(channel.get("subscriber_count") or 0) > 1_000_000 else "peer",
                 ],
             )
             conn.commit()
