@@ -1869,6 +1869,42 @@ def _card_button_paths(block_text: str) -> set[str]:
     return paths
 
 
+def _repair_semrush_card_button_links(content: str) -> tuple[str, list[str]]:
+    blocks = list(CARDS_BLOCK_RE.finditer(content or ""))
+    if len(blocks) != 1:
+        return content, []
+    block = blocks[0]
+    block_text = block.group(0)
+    lines = block_text.splitlines()
+    heading_indexes = [index for index, line in enumerate(lines) if re.match(r"^###\s+", line)]
+    if len(heading_indexes) != 2:
+        return content, []
+
+    specs = (
+        ("/autopilot", "button: Start with Autopilot -> /autopilot"),
+        ("/tools/youtube-to-shorts", "button: Try the free tool -> /tools/youtube-to-shorts"),
+    )
+    repairs: list[str] = []
+    for card_index, (required_path, spec) in enumerate(specs):
+        line_index = heading_indexes[card_index]
+        line = lines[line_index]
+        if required_path in _card_button_paths(line):
+            continue
+        match = re.match(r"^(###\s+.*?)\s*\{(.*)\}\s*$", line)
+        if match:
+            attributes = re.sub(r"(?i),?\s*button\s*:.*$", "", match.group(2)).rstrip(" ,")
+            lines[line_index] = f"{match.group(1)} {{{attributes}, {spec}}}"
+        else:
+            lines[line_index] = f"{line.rstrip()} {{{spec}}}"
+        repairs.append(f"card {card_index + 1}: set `{spec}`")
+
+    if not repairs:
+        return content, []
+    repaired_block = "\n".join(lines)
+    repaired = content[: block.start()] + repaired_block + content[block.end() :]
+    return repaired, repairs
+
+
 def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[str]:
     if str((topic or {}).get("source_type") or "").lower() != "semrush":
         return []
@@ -3215,6 +3251,27 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                 checks = _code_checks(article, screenshots, published, topic)
                 state.seq += 1
                 _record_pipeline_stage(state, stage="checks", status="done" if checks["ok"] else "failed", output=checks, notes=_checks_notes(checks))
+
+        semrush_card_issues = _semrush_content_issues(str(article.get("content_md") or ""), topic)
+        missing_card_buttons = [
+            issue for issue in semrush_card_issues if "missing required button link" in issue
+        ]
+        if missing_card_buttons:
+            revised_content, button_repairs = _repair_semrush_card_button_links(
+                str(article.get("content_md") or "")
+            )
+            if button_repairs:
+                article["content_md"] = revised_content
+                state.seq += 1
+                _record_pipeline_stage(
+                    state,
+                    stage="semrush_cards_revision",
+                    status="done",
+                    model="deterministic",
+                    output={"content_md": revised_content, "repairs": button_repairs},
+                    notes=_join_notes(missing_card_buttons, button_repairs),
+                    set_current=True,
+                )
 
         keyword_faq_issues = _keyword_faq_issues(article, topic)
         keyword_revision_ran = False

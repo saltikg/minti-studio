@@ -30,6 +30,15 @@ Pick the moment from your transcript and shape a Short yourself in Minti.
 :::
 """
 
+RUN_48_CARDS_FIXTURE = """:::cards
+### Revenue-ready clips {featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}
+Editors find the moments, fix the cuts, and prepare Shorts for your channel.
+
+### Self-serve clipping {badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /video_shorts/#pricing}
+Paste a YouTube link and turn one recording into Shorts yourself.
+:::
+"""
+
 
 def test_writer_policy_keeps_topic_title_and_blocks_prices_and_bad_meta(monkeypatch):
     topic = {"title": TARGET_TITLE}
@@ -303,6 +312,35 @@ def test_cards_link_check_normalizes_absolute_urls_and_trailing_slashes():
     content = "## Where Minti Studio helps\n\nChoose a workflow.\n\n" + corrected
 
     assert blog_pipeline._semrush_cards_issues(content) == []
+
+
+def test_run_48_cards_revision_repairs_only_the_wrong_button_attribute():
+    content = "## Where Minti Studio helps\n\nChoose a workflow.\n\n" + RUN_48_CARDS_FIXTURE
+
+    repaired, notes = blog_pipeline._repair_semrush_card_button_links(content)
+
+    assert notes == [
+        "card 2: set `button: Try the free tool -> /tools/youtube-to-shorts`"
+    ]
+    assert "### Revenue-ready clips" in repaired
+    assert "Editors find the moments, fix the cuts, and prepare Shorts for your channel." in repaired
+    assert "### Self-serve clipping" in repaired
+    assert "Paste a YouTube link and turn one recording into Shorts yourself." in repaired
+    assert "/video_shorts/#pricing" not in repaired
+    assert blog_pipeline._semrush_cards_issues(repaired) == []
+
+
+def test_run_47_cards_revision_adds_the_missing_autopilot_button():
+    content = "## Where Minti Studio helps\n\nChoose a workflow.\n\n" + RUN_47_CARDS_FIXTURE
+
+    repaired, notes = blog_pipeline._repair_semrush_card_button_links(content)
+
+    assert notes == [
+        "card 1: set `button: Start with Autopilot -> /autopilot`"
+    ]
+    assert "button: Start with Autopilot -> /autopilot" in repaired
+    assert "button: Try it -> /tools/youtube-to-shorts" in repaired
+    assert blog_pipeline._semrush_cards_issues(repaired) == []
 
 
 def test_product_facts_use_current_autopilot_description_without_prices():
