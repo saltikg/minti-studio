@@ -16,6 +16,21 @@ from scripts.update_doctors_shorts_guide import (
 )
 
 
+RUN_47_URL_LINES_FIXTURE = """Sources: [YouTube Partner Program updates for 2027](https://blog.youtube/news-and-events/youtube-partner-program-updates-2027-new-opportunities-earn/) and [YouTube Help: eligibility basics](https://support.google.com/youtube/answer/72857)
+- [How Long Can YouTube Shorts Be? 2026 Limits and the Length That Works](https://mintistudio.com/video_shorts/blog/how-long-can-youtube-shorts-be-2026-limits-and-the-length-that-works/)
+- [How to Turn YouTube Videos into Shorts](https://mintistudio.com/video_shorts/blog/how-to-turn-youtube-videos-into-shorts/)
+"""
+
+RUN_47_CARDS_FIXTURE = """:::cards
+### Managed Shorts workflow {featured, badge: Done for you, icon: user-check, meta: Minti's editors find and prepare the clips, and you review each Short before it goes live, button: Start with Autopilot -> /tools/youtube-to-shorts}
+Minti’s editors turn your long videos into reviewed Shorts that match your channel.
+
+### Transcript to Short {badge: Self-serve, icon: scissors, meta: Choose your own workflow, button: Try it -> /tools/youtube-to-shorts}
+Pick the moment from your transcript and shape a Short yourself in Minti.
+:::
+"""
+
+
 def test_writer_policy_keeps_topic_title_and_blocks_prices_and_bad_meta(monkeypatch):
     topic = {"title": TARGET_TITLE}
     article = blog_pipeline._normalize_article_payload(
@@ -121,6 +136,36 @@ def test_lowercase_youtube_check_ignores_link_destinations_but_not_link_text():
     assert blog_pipeline._lowercase_youtube_fields(bad) == ["content_md"]
 
 
+def test_run_47_url_fixture_does_not_trigger_lowercase_youtube_check():
+    article = {
+        "content_md": RUN_47_URL_LINES_FIXTURE + RUN_47_CARDS_FIXTURE,
+        "meta_title": "YouTube Monetization Guide",
+        "meta_description": "Learn how YouTube monetization works.",
+        "faq": [],
+    }
+
+    assert blog_pipeline._lowercase_youtube_fields(article) == []
+
+    article["content_md"] += "\nUse youtube monetization rules in your plan."
+    assert blog_pipeline._lowercase_youtube_fields(article) == ["content_md"]
+
+
+def test_lowercase_youtube_check_ignores_bare_and_url_like_tokens():
+    clean = {
+        "content_md": (
+            "https://support.google.com/youtube/answer/72857 "
+            "blog.youtube/news-and-events/youtube-update "
+            "[blog.youtube/youtube-update](https://blog.youtube/youtube-update) "
+            "/tools/youtube-to-shorts"
+        ),
+        "meta_title": "YouTube guide",
+        "meta_description": "Use the YouTube guide.",
+        "faq": [],
+    }
+
+    assert blog_pipeline._lowercase_youtube_fields(clean) == []
+
+
 def test_semrush_topics_require_a_markdown_table_and_every_brief_source():
     topic = {
         "source_type": "semrush",
@@ -213,7 +258,7 @@ Mark the lesson sentences yourself.
 
     issues = blog_pipeline._semrush_cards_issues(content)
 
-    assert "Semrush :::cards block is missing required link: /tools/youtube-to-shorts" in issues
+    assert any("missing required button link: /tools/youtube-to-shorts" in issue for issue in issues)
     assert any("card 1 body" in issue and "maximum is 15" in issue for issue in issues)
 
 
@@ -233,6 +278,31 @@ Short body with /tools/youtube-to-shorts included for this check.
     assert blog_pipeline._semrush_cards_issues(duplicate) == [
         "Semrush topic content must contain exactly one complete :::cards block"
     ]
+
+
+def test_run_47_cards_fixture_keeps_missing_autopilot_failure_actionable():
+    content = "## Where Minti Studio helps\n\nChoose a workflow.\n\n" + RUN_47_CARDS_FIXTURE
+
+    issues = blog_pipeline._semrush_cards_issues(content)
+
+    assert len(issues) == 1
+    assert "missing required button link: /autopilot" in issues[0]
+    assert "button: Start with Autopilot -> /autopilot" in issues[0]
+
+
+def test_cards_link_check_normalizes_absolute_urls_and_trailing_slashes():
+    corrected = RUN_47_CARDS_FIXTURE.replace(
+        "button: Start with Autopilot -> /tools/youtube-to-shorts",
+        "button: Start with Autopilot -> https://mintistudio.com/autopilot/",
+        1,
+    ).replace(
+        "button: Try it -> /tools/youtube-to-shorts",
+        "button: Try it -> https://www.mintistudio.com/tools/youtube-to-shorts/",
+        1,
+    )
+    content = "## Where Minti Studio helps\n\nChoose a workflow.\n\n" + corrected
+
+    assert blog_pipeline._semrush_cards_issues(content) == []
 
 
 def test_product_facts_use_current_autopilot_description_without_prices():

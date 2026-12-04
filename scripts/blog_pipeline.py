@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from urllib import request
 from urllib.error import HTTPError
 
@@ -1092,10 +1092,8 @@ def _internal_heading_labels(markdown_text: str) -> list[str]:
 
 
 def _lowercase_youtube_fields(article: dict[str, Any]) -> list[str]:
-    content = str(article.get("content_md") or "")
-    content = re.sub(r"\]\((?:https?://|/)[^)]+\)", "]()", content)
     fields = {
-        "content_md": content,
+        "content_md": article.get("content_md"),
         "meta_title": article.get("meta_title"),
         "meta_description": article.get("meta_description"),
         "faq": "\n".join(
@@ -1105,7 +1103,24 @@ def _lowercase_youtube_fields(article: dict[str, Any]) -> list[str]:
             for key in ("question", "answer")
         ),
     }
-    return [name for name, value in fields.items() if re.search(r"\byoutube\b", str(value or ""))]
+    return [
+        name
+        for name, value in fields.items()
+        if re.search(r"\byoutube\b", _without_urls_for_case_check(str(value or "")))
+    ]
+
+
+def _without_urls_for_case_check(value: str) -> str:
+    text = str(value or "")
+    text = re.sub(r"\]\((?:https?://|/)[^)]+\)", "]()", text, flags=re.I)
+    text = re.sub(r"(?i)\b(?:https?://|www\.)[^\s<>()\[\]{}]+", " ", text)
+    text = re.sub(r"(?i)(?<![\w:/])/(?!/)[^\s<>()\[\]{}]+", " ", text)
+    text = re.sub(
+        r"(?i)\b(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?:/[^\s<>()\[\]{}]*)?",
+        " ",
+        text,
+    )
+    return text
 
 
 def _revision_rejection_reason(previous: dict[str, Any], candidate: dict[str, Any]) -> str | None:
@@ -1800,10 +1815,17 @@ def _semrush_cards_issues(content: str) -> list[str]:
     if not where_section or not (where_section.start("body") <= block.start() < where_section.end("body")):
         issues.append('the :::cards block must be inside the "Where Minti Studio helps" section')
 
-    block_text = block.group(0)
-    for required_url in ("/autopilot", "/tools/youtube-to-shorts"):
-        if required_url not in block_text:
-            issues.append(f"Semrush :::cards block is missing required link: {required_url}")
+    button_paths = _card_button_paths(block.group(0))
+    required_buttons = {
+        "/autopilot": "button: Start with Autopilot -> /autopilot",
+        "/tools/youtube-to-shorts": "button: Try the free tool -> /tools/youtube-to-shorts",
+    }
+    for required_path, button_spec in required_buttons.items():
+        if required_path not in button_paths:
+            issues.append(
+                f"Semrush :::cards block is missing required button link: {required_path}; "
+                f"add fixed attribute `{button_spec}`"
+            )
 
     card_body = block.group("body")
     headings = list(re.finditer(r"(?m)^###\s+.+$", card_body))
@@ -1821,6 +1843,30 @@ def _semrush_cards_issues(content: str) -> list[str]:
         if body_word_count > 15:
             issues.append(f"Semrush card {index + 1} body has {body_word_count} words; maximum is 15")
     return issues
+
+
+def _card_button_paths(block_text: str) -> set[str]:
+    hrefs = re.findall(
+        r"(?i)\bbutton\s*:\s*[^,{}\n]*?->\s*(https?://[^\s,}\n]+|/[^\s,}\n]+)",
+        block_text or "",
+    )
+    paths: set[str] = set()
+    for href in hrefs:
+        candidate = href.rstrip("/.,;:")
+        parsed = urlparse(candidate)
+        if parsed.scheme:
+            if parsed.scheme.lower() not in {"http", "https"}:
+                continue
+            if (parsed.hostname or "").lower() not in {"mintistudio.com", "www.mintistudio.com"}:
+                continue
+            path = parsed.path
+        elif candidate.startswith("/") and not candidate.startswith("//"):
+            path = urlparse(candidate).path
+        else:
+            continue
+        normalized = "/" + path.strip("/")
+        paths.add(normalized)
+    return paths
 
 
 def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[str]:
