@@ -41,6 +41,12 @@ def test_out_of_scope_size_starts_at_100k():
     assert phase_a._is_out_of_scope_size(None) is False
 
 
+def test_ready_rule_requires_verified_enrichment_status():
+    assert phase_a._is_ready([], "verified", "mx_valid", True) is True
+    assert phase_a._is_ready([], "missing_public_evidence", "mx_valid", True) is False
+    assert phase_a._is_ready(["already_emailed"], "verified", "mx_valid", True) is False
+
+
 def test_quality_score_rewards_fit_activity_and_longform():
     assert phase_a._quality_score(icp_fit=True, longform_60d=3, last_upload_at="2026-12-01", generic_email=False) == 100
     assert phase_a._quality_score(icp_fit=False, longform_60d=0, last_upload_at=None, generic_email=True) == 30

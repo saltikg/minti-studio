@@ -171,6 +171,17 @@ def _is_out_of_scope_size(subscriber_count: Any) -> bool:
         return False
 
 
+def _is_ready(
+    reasons: list[str], enrichment_status: Any, email_verification: Any, quality_fit: Any
+) -> bool:
+    return (
+        not reasons
+        and _clean(enrichment_status).lower() == "verified"
+        and _clean(email_verification) in VALID_PROVIDER_STATES.union({"mx_valid"})
+        and bool(quality_fit)
+    )
+
+
 def _email_role(email: str, provider_role: Any = "") -> tuple[str, bool]:
     role = _clean(provider_role).lower()
     local = email.split("@", 1)[0].lower()
@@ -660,7 +671,8 @@ def refresh_exclusions_and_ready(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> 
         f"""
         SELECT c.youtube_channel_id, c.autopilot_lead_id, al.creator_email, al.creator_name,
                al.user_id, al.brand_id, al.converted_at, c.email_verification,
-               c.quality_fit, c.subscriber_count, c.email_source_type, c.email_source_url
+               c.quality_fit, c.subscriber_count, c.email_source_type, c.email_source_url,
+               c.enrichment_status
         FROM {COHORT_TABLE} c
         JOIN autopilot_leads al ON CAST(al.id AS VARCHAR) = CAST(c.autopilot_lead_id AS VARCHAR)
         WHERE c.niche_slug = ?
@@ -744,7 +756,7 @@ def refresh_exclusions_and_ready(conn, niche_slug: str = DEFAULT_NICHE_SLUG) -> 
         if _lead_has_active_followup(conn, lead_id):
             reasons.append("active_followup")
         reasons = list(dict.fromkeys(reasons))
-        ready = not reasons and _clean(row[7]) in VALID_PROVIDER_STATES.union({"mx_valid"}) and bool(row[8])
+        ready = _is_ready(reasons, row[12], row[7], row[8])
         conn.execute(
             f"""
             UPDATE {COHORT_TABLE}
