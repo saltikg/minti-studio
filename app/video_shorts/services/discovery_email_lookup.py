@@ -17,6 +17,8 @@ LOOKUP_STATUS_COLUMN = "manual_email_lookup_status"
 LOOKUP_NOTE_COLUMN = "manual_email_lookup_note"
 LOOKUP_AT_COLUMN = "manual_email_lookup_at"
 VALID_EMAIL_STATES = {"valid", "verified", "deliverable", "safe", "accept_all", "mx_valid"}
+MENOPAUSE_DISCOVERY_CATEGORY = "Women's Hormones & Midlife Health"
+MENOPAUSE_PRIMARY_FOCUS = "hormones_midlife_health"
 
 
 class DiscoveryEmailLookupError(ValueError):
@@ -82,23 +84,32 @@ def _category_base_sql(conn, category_key: str) -> tuple[str, list[Any], dict[st
         if not row:
             raise DiscoveryEmailLookupError("Discovery category was not found.")
         category_name = _clean(row[0])
+        topic_gate_sql = ""
+        if category_name.casefold() == MENOPAUSE_DISCOVERY_CATEGORY.casefold():
+            topic_gate_sql = (
+                " AND COALESCE(d.category_topic_status, '')='kept'"
+                " AND COALESCE(d.primary_focus, '')=?"
+            )
         return (
-            """
+            f"""
             SELECT d.id, d.youtube_channel_id, d.channel_title, d.subscriber_count,
                    NULL::BIGINT AS niche_rank, d.creator_email, d.email_validation,
                    d.icp_fit, d.status, d.is_blocklisted, d.manual_email_lookup_status,
                    d.channel_description, d.longform_last_60d, d.shorts_last_15d,
                    d.sweetspot_score, d.best_source_video_minutes, d.raw_json
             FROM discovery_leads d
-            WHERE lower(COALESCE(d.category, d.raw_json->>'category', d.raw_json->>'niche', '')) = lower(?)
+            WHERE (
+                lower(COALESCE(d.category, d.raw_json->>'category', d.raw_json->>'niche', '')) = lower(?)
                OR EXISTS (
                     SELECT 1
                     FROM keyword_queue q
                     WHERE CAST(q.category_id AS VARCHAR)=CAST(? AS VARCHAR)
                       AND lower(q.keyword)=lower(COALESCE(d.matched_keyword,''))
                )
+            ){topic_gate_sql}
             """,
-            [category_name, raw_identifier],
+            [category_name, raw_identifier]
+            + ([MENOPAUSE_PRIMARY_FOCUS] if topic_gate_sql else []),
             {"key": category_key, "label": category_name, "group": "Discovery"},
         )
 

@@ -79,23 +79,30 @@ def refresh_discovery_lead_categories(conn) -> dict[str, int]:
     if not {"category", "is_blocklisted"}.issubset(lead_columns):
         return {"lead_categories_updated": 0, "leads_blocklisted": 0}
 
+    topic_gate_guard = (
+        "WHEN COALESCE(d.category_topic_tag, '') = 'off_topic_for_category' THEN ''"
+        if "category_topic_tag" in lead_columns else ""
+    )
     category_result = conn.execute(
-        """
+        f"""
         UPDATE discovery_leads AS d
-        SET category = COALESCE(
-            NULLIF((
-                SELECT dc.name
-                FROM keyword_queue kq
-                JOIN discovery_categories dc ON dc.id = kq.category_id
-                WHERE lower(kq.keyword) = lower(COALESCE(d.matched_keyword, ''))
-                ORDER BY kq.updated_at DESC NULLS LAST, kq.id DESC
-                LIMIT 1
-            ), ''),
-            NULLIF(d.category, ''),
-            NULLIF(d.raw_json->>'category', ''),
-            NULLIF(d.raw_json->>'niche', ''),
-            ''
-        )
+        SET category = CASE
+            {topic_gate_guard}
+            ELSE COALESCE(
+                NULLIF((
+                    SELECT dc.name
+                    FROM keyword_queue kq
+                    JOIN discovery_categories dc ON dc.id = kq.category_id
+                    WHERE lower(kq.keyword) = lower(COALESCE(d.matched_keyword, ''))
+                    ORDER BY kq.updated_at DESC NULLS LAST, kq.id DESC
+                    LIMIT 1
+                ), ''),
+                NULLIF(d.category, ''),
+                NULLIF(d.raw_json->>'category', ''),
+                NULLIF(d.raw_json->>'niche', ''),
+                ''
+            )
+        END
         """
     )
     blocked_predicate = discovery_blocklist_sql(["d.matched_keyword", "d.category"])

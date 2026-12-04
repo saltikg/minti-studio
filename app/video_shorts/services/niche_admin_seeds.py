@@ -42,6 +42,75 @@ class SeedError(RuntimeError):
     pass
 
 
+def classify_niche_focus(
+    *,
+    definition: dict[str, Any],
+    channel_title: str,
+    channel_description: str,
+    titles: list[dict[str, str]],
+    admin_decisions: list[dict[str, str]] | None = None,
+    client: Any = None,
+    model: str = MODEL,
+) -> tuple[dict[str, Any], Any]:
+    """Run the shared niche primary-focus classifier on recent channel titles."""
+    llm_client = client or _openai_client
+    if not llm_client:
+        raise SeedError("OpenAI is not configured.")
+    focus_keys = [item["key"] for item in definition.get("focus_options") or []]
+    type_options = definition.get("channel_type_options")
+    type_keys = [item["key"] for item in type_options or []]
+    source = {
+        "niche": definition,
+        "channel_title": channel_title,
+        "channel_description": channel_description[:5000],
+        "recent_titles": titles,
+        "admin_decisions": admin_decisions or [],
+    }
+    response = llm_client.chat.completions.create(
+        model=model, temperature=0, max_tokens=900,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": (
+                "Classify a YouTube channel using the supplied niche configuration. Return JSON only with "
+                "primary_focus, language, entity, presenter, channel_type, title_results, reason. "
+                f"primary_focus is one of {focus_keys}. language is a short ISO key, mixed, or other. "
+                "entity is individual or company_clinic; presenter is real_person, org, or faceless. "
+                f"channel_type is one of {type_keys} when options exist, otherwise null. title_results must "
+                "be either an array with one {core_topic: boolean} object per supplied title in order, "
+                "or an object mapping each exact supplied title to a boolean. Judge MAIN channel focus, description first. "
+                "A target channel must TEACH or EXPLAIN its niche. Channels mainly offering workouts, yoga, "
+                "exercise classes, recipes, meal plans, or general lifestyle/mindset use the appropriate "
+                "neighbour focus even if titles mention the niche. Follow the configured exclusions and "
+                "channel-type definitions. Treat recent admin decisions as precedent for similar channels."
+            )},
+            {"role": "user", "content": json.dumps(source, ensure_ascii=False)},
+        ],
+    )
+    raw = json.loads(response.choices[0].message.content or "{}")
+    focus = str(raw.get("primary_focus") or "")
+    if focus not in focus_keys:
+        focus = "other" if "other" in focus_keys else (focus_keys[-1] if focus_keys else "")
+    language = str(raw.get("language") or "other").casefold()
+    entity = "individual" if str(raw.get("entity") or "").casefold() == "individual" else "company_clinic"
+    presenter = str(raw.get("presenter") or "").casefold()
+    if presenter not in {"real_person", "org", "faceless"}:
+        presenter = "real_person" if entity == "individual" else "org"
+    channel_type = str(raw.get("channel_type") or "").casefold() or None
+    if type_keys and channel_type not in type_keys:
+        channel_type = "other" if "other" in type_keys else type_keys[-1]
+    if not type_keys:
+        channel_type = None
+    flags = parse_title_core_flags(raw.get("title_results"), titles)
+    return ({
+        "primary_focus": focus, "language": language, "entity": entity,
+        "presenter": presenter, "channel_type": channel_type,
+        "core_count": sum(flags), "title_count": len(titles),
+        "core_share": sum(flags) / len(flags) if flags else 0.0,
+        "reason": " ".join(str(raw.get("reason") or "").split())[:500],
+        "classification_status": "classified" if titles else "no_titles",
+    }, response)
+
+
 def _clean_name(value: Any) -> str:
     text = unicodedata.normalize("NFKD", str(value or "").casefold())
     return "".join(character for character in text if character.isalnum())
@@ -352,63 +421,17 @@ class SeedRunner:
         }
 
     def classify(self, enriched: dict[str, Any]) -> dict[str, Any]:
-        definition = self.definition
-        focus_keys = [item["key"] for item in definition.get("focus_options") or []]
-        type_options = definition.get("channel_type_options")
-        type_keys = [item["key"] for item in type_options or []]
-        source = {
-            "niche": definition,
-            "channel_title": enriched["channel"]["title"],
-            "channel_description": enriched["channel"]["description"][:5000],
-            "recent_titles": enriched["titles"],
-            "admin_decisions": self.admin_decisions,
-        }
-        response = _openai_client.chat.completions.create(
-            model=MODEL, temperature=0, max_tokens=900,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": (
-                    "Classify a YouTube channel using the supplied niche configuration. Return JSON only with "
-                    "primary_focus, language, entity, presenter, channel_type, title_results, reason. "
-                    f"primary_focus is one of {focus_keys}. language is a short ISO key, mixed, or other. "
-                    "entity is individual or company_clinic; presenter is real_person, org, or faceless. "
-                    f"channel_type is one of {type_keys} when options exist, otherwise null. title_results must "
-                    "be either an array with one {core_topic: boolean} object per supplied title in order, "
-                    "or an object mapping each exact supplied title to a boolean. Judge MAIN channel focus, description first. "
-                    "A target channel must TEACH or EXPLAIN its niche. Channels mainly offering workouts, yoga, "
-                    "exercise classes, recipes, meal plans, or general lifestyle/mindset use the appropriate "
-                    "neighbour focus even if titles mention the niche. Follow the configured exclusions and "
-                    "channel-type definitions. Treat recent admin decisions as precedent for similar channels."
-                )},
-                {"role": "user", "content": json.dumps(source, ensure_ascii=False)},
-            ],
+        result, response = classify_niche_focus(
+            definition=self.definition,
+            channel_title=enriched["channel"]["title"],
+            channel_description=enriched["channel"]["description"],
+            titles=enriched["titles"],
+            admin_decisions=self.admin_decisions,
         )
-        raw = json.loads(response.choices[0].message.content or "{}")
         usage = response.usage
         self.llm_input_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
         self.llm_output_tokens += int(getattr(usage, "completion_tokens", 0) or 0)
-        focus = str(raw.get("primary_focus") or "")
-        if focus not in focus_keys:
-            focus = "other" if "other" in focus_keys else (focus_keys[-1] if focus_keys else "")
-        language = str(raw.get("language") or "other").casefold()
-        entity = "individual" if str(raw.get("entity") or "").casefold() == "individual" else "company_clinic"
-        presenter = str(raw.get("presenter") or "").casefold()
-        if presenter not in {"real_person", "org", "faceless"}:
-            presenter = "real_person" if entity == "individual" else "org"
-        channel_type = str(raw.get("channel_type") or "").casefold() or None
-        if type_keys and channel_type not in type_keys:
-            channel_type = "other" if "other" in type_keys else type_keys[-1]
-        if not type_keys:
-            channel_type = None
-        flags = parse_title_core_flags(raw.get("title_results"), enriched["titles"])
-        return {
-            "primary_focus": focus, "language": language, "entity": entity,
-            "presenter": presenter, "channel_type": channel_type,
-            "core_count": sum(flags), "title_count": len(enriched["titles"]),
-            "core_share": sum(flags) / len(flags) if flags else 0.0,
-            "reason": " ".join(str(raw.get("reason") or "").split())[:500],
-            "classification_status": "classified" if enriched["titles"] else "no_titles",
-        }
+        return result
 
     def featured_ids(self, channel_id: str) -> list[str]:
         params = {"part": "snippet,contentDetails", "channelId": channel_id}

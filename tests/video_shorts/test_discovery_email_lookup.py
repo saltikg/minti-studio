@@ -129,3 +129,42 @@ def test_discovery_category_loads_only_in_scope_waiting_rows():
     assert result["counters"] == {"emailed": 0, "ready": 0, "waiting": 1, "not_found": 1}
     assert [row["channel_name"] for row in result["rows"]] == ["Small Creator"]
     conn.close()
+
+
+def test_menopause_discovery_category_requires_kept_primary_focus():
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE discovery_categories (id BIGINT, name VARCHAR, status VARCHAR);
+        CREATE TABLE keyword_queue (id BIGINT, keyword VARCHAR, category_id BIGINT);
+        CREATE TABLE autopilot_leads (
+            id VARCHAR, youtube_channel_id VARCHAR, converted_at TIMESTAMP,
+            user_id VARCHAR, creator_email VARCHAR, creator_name VARCHAR
+        );
+        CREATE TABLE discovery_leads (
+            id BIGINT, youtube_channel_id VARCHAR, channel_title VARCHAR,
+            subscriber_count BIGINT, creator_email VARCHAR, email_validation VARCHAR,
+            icp_fit BOOLEAN, status VARCHAR, is_blocklisted BOOLEAN,
+            manual_email_lookup_status VARCHAR, manual_email_lookup_note VARCHAR,
+            manual_email_lookup_at TIMESTAMP, channel_description VARCHAR,
+            longform_last_60d INTEGER, shorts_last_15d INTEGER,
+            sweetspot_score INTEGER, best_source_video_minutes DOUBLE,
+            raw_json JSON, category VARCHAR, matched_keyword VARCHAR,
+            category_topic_status VARCHAR, primary_focus VARCHAR
+        );
+        INSERT INTO discovery_categories VALUES
+          (7, 'Women''s Hormones & Midlife Health', 'active');
+        INSERT INTO keyword_queue VALUES (1, 'menopause sleep', 7);
+        INSERT INTO discovery_leads VALUES
+          (1, 'UC1', 'Hormone Educator', 25000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
+           NULL, NULL, NULL, '', 2, 1, 8, 20, '{}', 'Women''s Hormones & Midlife Health',
+           'menopause sleep', 'kept', 'hormones_midlife_health'),
+          (2, 'UC2', 'Workout Channel', 12000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
+           NULL, NULL, NULL, '', 2, 1, 8, 20, '{}', '',
+           'menopause sleep', 'off_topic', 'fitness_training');
+        """
+    )
+    result = lookup.load_email_lookup(conn, "discovery:7")
+    assert [row["channel_name"] for row in result["rows"]] == ["Hormone Educator"]
+    assert result["counters"]["waiting"] == 1
+    conn.close()

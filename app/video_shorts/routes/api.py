@@ -32,6 +32,8 @@ from app.video_shorts.services.discovery_promote_queue import (
     store_outreach_first_name_if_needed,
 )
 from app.video_shorts.services.discovery_face_check import check_face_on_camera
+from app.video_shorts.services.niche_admin_seeds import classify_niche_focus
+from app.video_shorts.services.niche_definitions import load_niche_definition
 from app.video_shorts.services.discovery_blocklist import (
     discovery_lead_blocked_sql,
     discovery_blocklist_prompt_text,
@@ -62,6 +64,10 @@ from app.video_shorts.routes.videos import _get_or_create_real_youtube_channel, 
 
 
 logger = logging.getLogger(__name__)
+
+MENOPAUSE_DISCOVERY_CATEGORY = "Women's Hormones & Midlife Health"
+MENOPAUSE_NICHE_SLUG = "menopause_hormones"
+MENOPAUSE_PRIMARY_FOCUS = "hormones_midlife_health"
 
 
 CLIENT_ERROR_RATE_LIMITS = [
@@ -1127,6 +1133,67 @@ def _classify_lead_discovery_icp(niche: str, row: Dict[str, Any], *, run_id: Opt
         "icp_fit": icp_fit,
         "icp_reason": reason,
     }
+
+
+def _apply_discovery_category_topic_gate(
+    category: str,
+    row: Dict[str, Any],
+    *,
+    run_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Fail closed for the menopause discovery category using its niche classifier."""
+    if str(category or "").strip().casefold() != MENOPAUSE_DISCOVERY_CATEGORY.casefold():
+        return row
+    titles = row.get("recent_video_titles") or []
+    if not isinstance(titles, list):
+        titles = []
+    title_inputs = [
+        {"title": " ".join(str(title or "").split()), "format": "long"}
+        for title in titles[:15]
+        if str(title or "").strip()
+    ]
+    try:
+        conn = get_db_readonly()
+        try:
+            definition = load_niche_definition(conn, slug=MENOPAUSE_NICHE_SLUG)
+        finally:
+            conn.close()
+        if not definition:
+            raise RuntimeError("Menopause niche definition is unavailable.")
+        result, response = classify_niche_focus(
+            definition=definition,
+            channel_title=str(row.get("channel_title") or ""),
+            channel_description=str(row.get("channel_description") or ""),
+            titles=title_inputs,
+        )
+        _store_discovery_icp_llm_usage(
+            run_id=run_id,
+            response=response,
+            purpose="category_topic_gate",
+            model="gpt-4.1-mini",
+        )
+        primary_focus = str(result.get("primary_focus") or "other")
+        kept = primary_focus == MENOPAUSE_PRIMARY_FOCUS
+        row.update({
+            "primary_focus": primary_focus,
+            "category_topic_status": "kept" if kept else "off_topic",
+            "category_topic_reason": str(result.get("reason") or "")[:500],
+            "category_topic_tag": "" if kept else "off_topic_for_category",
+            "category": MENOPAUSE_DISCOVERY_CATEGORY if kept else "",
+        })
+    except Exception as exc:
+        current_app.logger.exception(
+            "Discovery category topic gate failed channel_id=%s",
+            row.get("channel_id"),
+        )
+        row.update({
+            "primary_focus": "",
+            "category_topic_status": "error",
+            "category_topic_reason": str(exc or "topic gate failed")[:500],
+            "category_topic_tag": "",
+            "category": "",
+        })
+    return row
 
 
 def _normalize_discovery_category_name(value: object) -> str:
@@ -2282,6 +2349,7 @@ def _evaluate_discovery_candidate(
         _attach_lead_discovery_email(row)
         row["icp_fit"] = None
         row["icp_reason"] = ""
+    _apply_discovery_category_topic_gate(niche, row, run_id=run_id)
     return row
 
 
@@ -2403,8 +2471,22 @@ def _persist_discovery_lead(row: Dict[str, Any]) -> str:
             optional_params.append(row.get("last_upload_at"))
         if "category" in columns:
             category = str(row.get("category") or row.get("niche") or "").strip()
-            optional_updates.append("category = COALESCE(NULLIF(?, ''), category, '')")
+            if row.get("category_topic_status"):
+                optional_updates.append("category = ?")
+            else:
+                optional_updates.append("category = COALESCE(NULLIF(?, ''), category, '')")
             optional_params.append(category)
+        for column in (
+            "primary_focus",
+            "category_topic_status",
+            "category_topic_reason",
+            "category_topic_tag",
+        ):
+            if column in columns and row.get(column) is not None:
+                optional_updates.append(f"{column} = ?")
+                optional_params.append(row.get(column))
+        if "category_topic_checked_at" in columns and row.get("category_topic_status"):
+            optional_updates.append("category_topic_checked_at = CURRENT_TIMESTAMP")
         if "is_blocklisted" in columns:
             category = str(row.get("category") or row.get("niche") or "").strip()
             optional_updates.append("is_blocklisted = ?")
@@ -3727,14 +3809,15 @@ def generate_seed_keywords_into_queue(
 
 def _load_queue_keywords(conn, take_n: int) -> List[Dict[str, Any]]:
     columns = table_columns(conn, "keyword_queue")
-    category_sql = "category_id" if "category_id" in columns else "NULL AS category_id"
+    category_sql = "q.category_id" if "category_id" in columns else "NULL AS category_id"
     rows = conn.execute(
         f"""
-        SELECT id, keyword, {category_sql}
-        FROM keyword_queue
-        WHERE status = 'queued'
+        SELECT q.id, q.keyword, {category_sql}, c.name
+        FROM keyword_queue q
+        LEFT JOIN discovery_categories c ON c.id = q.category_id
+        WHERE q.status = 'queued'
           AND (next_run_at IS NULL OR next_run_at <= CURRENT_TIMESTAMP)
-        ORDER BY times_searched ASC, priority ASC, created_at ASC, id ASC
+        ORDER BY q.times_searched ASC, q.priority ASC, q.created_at ASC, q.id ASC
         """
     ).fetchall()
     selected: List[Any] = []
@@ -3752,7 +3835,12 @@ def _load_queue_keywords(conn, take_n: int) -> List[Dict[str, Any]]:
     if len(selected) < take_n:
         selected.extend(deferred[: take_n - len(selected)])
     return [
-        {"id": row[0], "keyword": str(row[1] or "").strip(), "category_id": row[2]}
+        {
+            "id": row[0],
+            "keyword": str(row[1] or "").strip(),
+            "category_id": row[2],
+            "category": str(row[3] or "").strip() if len(row) > 3 else "",
+        }
         for row in selected
         if str(row[1] or "").strip()
     ]
@@ -4052,6 +4140,11 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
         supplied_keywords = [item["keyword"] for item in queue_keyword_items]
         max_keywords = max(max_keywords, len(supplied_keywords))
 
+    queue_categories = {
+        str(item.get("keyword") or "").strip().casefold(): str(item.get("category") or "").strip()
+        for item in queue_keyword_items
+    }
+
     if not use_queue and not niche and not supplied_keywords:
         return {
             "success": False,
@@ -4271,10 +4364,14 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
                 resolve_email=False,
             )
             row["matched_keyword"] = candidate.get("matched_keyword")
+            row["category"] = queue_categories.get(
+                str(candidate.get("matched_keyword") or "").strip().casefold(),
+                niche,
+            )
             row["channel_url"] = f"https://www.youtube.com/channel/{channel_id}"
             _evaluate_discovery_candidate(
                 row,
-                niche=niche or candidate.get("matched_keyword") or "",
+                niche=row.get("category") or niche or candidate.get("matched_keyword") or "",
                 ai_icp=ai_icp,
                 run_id=discovery_run_id or None,
             )
