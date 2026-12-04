@@ -160,10 +160,18 @@ def resolve_channel(value: Any) -> dict[str, Any]:
     if not item:
         raise BrandNicheError("We couldn't find that YouTube channel.")
     snippet, stats = item.get("snippet") or {}, item.get("statistics") or {}
+    thumbnails = snippet.get("thumbnails") or {}
+    avatar = (
+        (thumbnails.get("high") or {}).get("url")
+        or (thumbnails.get("medium") or {}).get("url")
+        or (thumbnails.get("default") or {}).get("url")
+        or ""
+    )
     return {
         "channel_id": str(item.get("id") or ""), "title": str(snippet.get("title") or ""),
         "country": str(snippet.get("country") or ""),
         "subscribers": int(stats.get("subscriberCount") or 0),
+        "avatar_url": str(avatar),
     }
 
 

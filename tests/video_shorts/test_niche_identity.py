@@ -71,7 +71,10 @@ def test_label_import_accepts_channel_urls_without_lookup(monkeypatch):
         source="gokhan_dec3",
     )
 
-    assert result == {"saved": 2, "unmatched": [], "in": 1, "out": 1}
+    assert result == {
+        "saved": 2, "unmatched": [], "imported": 2, "updated": 0,
+        "in": 1, "out": 1,
+    }
     inserts = [params for sql, params in connection.statements if "INSERT INTO niche_labels" in sql]
     assert inserts[0][1:4] == ["UC123", "IN", "gokhan_dec3"]
     assert inserts[1][1:4] == ["UC456", "OUT", "gokhan_dec3"]

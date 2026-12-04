@@ -133,6 +133,22 @@ def latest_niche_identity(conn: Any, niche_id: Any) -> dict[str, Any] | None:
     }
 
 
+def list_niche_identity_versions(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """SELECT version,created_at,payload_json,model,cost_usd,source
+           FROM niche_identity WHERE niche_id=? ORDER BY version DESC""",
+        [niche_id],
+    ).fetchall()
+    return [
+        {
+            "version": int(row[0]), "created_at": row[1],
+            "payload": _json_value(row[2], {}), "model": str(row[3] or ""),
+            "cost_usd": float(row[4] or 0), "source": str(row[5] or ""),
+        }
+        for row in rows
+    ]
+
+
 def _identity_source(conn: Any, niche_id: Any) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     niche = conn.execute(
         """SELECT name,anchor_channel_id,growth_language,growth_subscriber_min,
@@ -298,6 +314,38 @@ def label_counts(conn: Any, niche_id: Any) -> dict[str, int]:
     return counts
 
 
+def list_niche_labels(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """SELECT l.youtube_channel_id,l.label,l.source,COALESCE(l.note,''),l.updated_at,
+                  COALESCE((SELECT nc.title FROM niche_channels nc
+                            WHERE nc.niche_id=l.niche_id
+                              AND nc.youtube_channel_id=l.youtube_channel_id
+                            ORDER BY nc.snapshot_date DESC LIMIT 1),
+                           (SELECT al.creator_name FROM autopilot_leads al
+                            WHERE al.youtube_channel_id=l.youtube_channel_id
+                              AND COALESCE(al.creator_name,'')<>'' LIMIT 1),
+                           l.youtube_channel_id)
+           FROM niche_labels l WHERE l.niche_id=?
+           ORDER BY lower(COALESCE((SELECT nc.title FROM niche_channels nc
+                                    WHERE nc.niche_id=l.niche_id
+                                      AND nc.youtube_channel_id=l.youtube_channel_id
+                                    ORDER BY nc.snapshot_date DESC LIMIT 1),
+                                   (SELECT al.creator_name FROM autopilot_leads al
+                                    WHERE al.youtube_channel_id=l.youtube_channel_id
+                                      AND COALESCE(al.creator_name,'')<>'' LIMIT 1),
+                                   l.youtube_channel_id))""",
+        [niche_id],
+    ).fetchall()
+    return [
+        {
+            "youtube_channel_id": str(row[0]), "label": str(row[1]),
+            "source": str(row[2] or ""), "note": str(row[3] or ""),
+            "updated_at": row[4], "channel_name": str(row[5] or row[0]),
+        }
+        for row in rows
+    ]
+
+
 def import_niche_labels(
     niche_id: Any, *, lines: list[str], source: str, user_id: str = "",
 ) -> dict[str, Any]:
@@ -325,6 +373,12 @@ def import_niche_labels(
         raise NicheIdentityError("No valid label rows were found.")
     conn = get_db()
     try:
+        existing_ids = {
+            str(row[0]) for row in conn.execute(
+                "SELECT youtube_channel_id FROM niche_labels WHERE niche_id=?",
+                [niche_id],
+            ).fetchall()
+        }
         for channel_id, label, note in parsed:
             conn.execute(
                 """INSERT INTO niche_labels
@@ -343,6 +397,8 @@ def import_niche_labels(
         conn.close()
     return {
         "saved": len(parsed), "unmatched": unmatched,
+        "imported": sum(channel_id not in existing_ids for channel_id, _, _ in parsed),
+        "updated": sum(channel_id in existing_ids for channel_id, _, _ in parsed),
         "in": sum(label == "IN" for _, label, _ in parsed),
         "out": sum(label == "OUT" for _, label, _ in parsed),
     }

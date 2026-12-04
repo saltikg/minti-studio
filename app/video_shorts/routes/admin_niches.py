@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timedelta
 
-from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
+from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes.auth import require_admin
@@ -55,6 +55,8 @@ from app.video_shorts.services.niche_identity import (
     import_niche_labels,
     label_counts,
     latest_niche_identity,
+    list_niche_identity_versions,
+    list_niche_labels,
 )
 from app.video_shorts.services.customer_niche import compact_number
 from app.video_shorts.services.niche_policy import (
@@ -358,7 +360,6 @@ def admin_niche_detail(slug: str):
             [selected["id"]],
         ).fetchall()
     ]
-    customer_brands = list_customer_brands(conn)
     if tab in {"top_shorts", "weekly_ideas", "outreach", "settings"}:
         tab_rows = []
     elif tab == "faceless_story":
@@ -399,10 +400,34 @@ def admin_niche_detail(slug: str):
         latest_niche_identity(conn, selected["id"])
         if table_columns(conn, "niche_identity") else None
     )
+    identity_versions = (
+        list_niche_identity_versions(conn, selected["id"])
+        if table_columns(conn, "niche_identity") else []
+    )
+    requested_identity_version = str(request.args.get("identity_version") or "").strip()
+    identity_is_latest = True
+    if requested_identity_version and requested_identity_version.isdigit():
+        older = next(
+            (item for item in identity_versions if item["version"] == int(requested_identity_version)),
+            None,
+        )
+        if older:
+            identity = older
+            identity_is_latest = bool(identity_versions and older["version"] == identity_versions[0]["version"])
     test_label_counts = (
         label_counts(conn, selected["id"])
         if table_columns(conn, "niche_labels") else {"IN": 0, "OUT": 0}
     )
+    test_labels = (
+        list_niche_labels(conn, selected["id"])
+        if table_columns(conn, "niche_labels") else []
+    )
+    anchor_row = all_by_channel.get(str(selected.get("anchor_channel_id") or ""), {})
+    anchor_channel = {
+        "id": str(selected.get("anchor_channel_id") or ""),
+        "name": str(anchor_row.get("title") or selected.get("anchor_channel_id") or ""),
+        "avatar_url": str(session.get(f"niche_anchor_avatar:{selected['id']}") or ""),
+    }
     snapshot_value = selected.get("snapshot_date") if selected else None
     if hasattr(snapshot_value, "strftime"):
         snapshot_label = snapshot_value.strftime("%b %-d")
@@ -449,10 +474,13 @@ def admin_niche_detail(slug: str):
         short_view=short_view,
         ideas_as_of=ideas_as_of,
         weekly_ideas=weekly_ideas,
-        customer_brands=customer_brands,
         outreach_progress=outreach_progress,
         identity=identity,
+        identity_versions=identity_versions,
+        identity_is_latest=identity_is_latest,
         test_label_counts=test_label_counts,
+        test_labels=test_labels,
+        anchor_channel=anchor_channel,
     )
 
 
@@ -555,10 +583,11 @@ def admin_niche_settings():
     anchor_changed = bool(anchor_input and anchor_input != str(niche_row[1] or ""))
     if anchor_changed:
         try:
-            set_brand_niche_anchor(
+            anchor_channel = set_brand_niche_anchor(
                 niche_id=niche_id, channel_input=anchor_input,
                 user_id=str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
             )
+            session[f"niche_anchor_avatar:{niche_id}"] = str(anchor_channel.get("avatar_url") or "")
         except Exception as exc:
             flash(f"Settings saved, but anchor was not updated: {exc}", "warning")
             anchor_changed = False
@@ -659,13 +688,38 @@ def admin_niche_labels_import():
             user_id=str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
         )
         flash(
-            f"Imported {result['saved']} labels ({result['in']} IN, {result['out']} OUT).",
+            f"Label import result: {result['imported']} imported · {result['updated']} updated · "
+            f"{len(result['unmatched'])} unmatched.",
             "success",
         )
         if result["unmatched"]:
-            flash("Unmatched: " + " | ".join(result["unmatched"][:20]), "warning")
+            flash("Unmatched lines: " + " | ".join(result["unmatched"]), "warning")
     except NicheIdentityError as exc:
         flash(str(exc), "warning")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/labels/delete", methods=["POST"])
+@require_admin
+def admin_niche_label_delete():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    channel_id = str(request.form.get("youtube_channel_id") or "").strip()
+    if not niche_slug or not channel_id:
+        abort(400)
+    conn = get_db()
+    try:
+        result = conn.execute(
+            """DELETE FROM niche_labels l USING niches n
+               WHERE l.niche_id=n.id AND n.slug=? AND l.youtube_channel_id=?""",
+            [niche_slug, channel_id],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    flash("Test label removed." if result.rowcount else "Test label was already removed.", "success")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
 
 
@@ -720,7 +774,11 @@ def admin_niche_sensitive_domain():
 @require_admin
 def admin_niche_assignments():
     niche_slug = str(request.form.get("niche") or "").strip()
+    action = str(request.form.get("action") or "replace").strip().lower()
     requested_ids = {str(value).strip() for value in request.form.getlist("brand_ids") if str(value).strip()}
+    single_brand_id = str(request.form.get("brand_id") or "").strip()
+    if action in {"add", "remove"} and single_brand_id:
+        requested_ids = {single_brand_id}
     conn = get_db()
     try:
         niche = conn.execute("SELECT id,COALESCE(owner_type,'minti') FROM niches WHERE slug=?", [niche_slug]).fetchone()
@@ -731,16 +789,33 @@ def admin_niche_assignments():
         }
         if not requested_ids.issubset(valid_ids):
             abort(400)
-        conn.execute("UPDATE shorts_brands SET niche_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche[0]])
-        for brand_id in requested_ids:
-            conn.execute(
-                "UPDATE shorts_brands SET niche_id=?,updated_at=CURRENT_TIMESTAMP WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)",
-                [niche[0], brand_id],
-            )
+        if action == "add":
+            for brand_id in requested_ids:
+                conn.execute(
+                    "UPDATE shorts_brands SET niche_id=?,updated_at=CURRENT_TIMESTAMP WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)",
+                    [niche[0], brand_id],
+                )
+        elif action == "remove":
+            for brand_id in requested_ids:
+                conn.execute(
+                    "UPDATE shorts_brands SET niche_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=? AND CAST(id AS VARCHAR)=CAST(? AS VARCHAR)",
+                    [niche[0], brand_id],
+                )
+        else:
+            conn.execute("UPDATE shorts_brands SET niche_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche[0]])
+            for brand_id in requested_ids:
+                conn.execute(
+                    "UPDATE shorts_brands SET niche_id=?,updated_at=CURRENT_TIMESTAMP WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)",
+                    [niche[0], brand_id],
+                )
         if str(niche[1]) == "brand":
+            owner_brand = conn.execute(
+                "SELECT CAST(id AS VARCHAR) FROM shorts_brands WHERE niche_id=? ORDER BY lower(name) LIMIT 1",
+                [niche[0]],
+            ).fetchone()
             conn.execute(
                 "UPDATE niches SET owner_brand_id=? WHERE id=?",
-                [sorted(requested_ids)[0] if requested_ids else None, niche[0]],
+                [owner_brand[0] if owner_brand else None, niche[0]],
             )
         conn.commit()
     except Exception:
