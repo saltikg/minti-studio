@@ -583,6 +583,12 @@
     .source-picker-action {
       white-space: nowrap;
     }
+    .email-lookup-controls { align-items: end; display: grid; gap: 12px; grid-template-columns: minmax(260px, 520px) 1fr; margin-bottom: 18px; }
+    .email-lookup-counters { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(120px, 1fr)); margin-bottom: 18px; }
+    .email-lookup-counter { background: rgba(255,255,255,.04); border: 1px solid rgba(148,163,184,.2); border-radius: 10px; padding: 12px 14px; }
+    .email-lookup-counter strong { display: block; font-size: 1.4rem; }
+    .email-lookup-form { align-items: center; display: grid; gap: 8px; grid-template-columns: minmax(190px, 1fr) minmax(170px, .9fr) auto auto; min-width: 610px; }
+    .email-lookup-form input { min-width: 0; }
     @media (max-width: 991.98px) {
       .discovery-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .discovery-action-grid { grid-template-columns: 1fr; }
@@ -623,6 +629,7 @@
       <a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='daily') }}" class="discovery-main-tab" data-pipeline-tab="daily">Daily</a>
       <a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='keywords') }}" class="discovery-main-tab" data-pipeline-tab="keywords">Keywords</a>
       <a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='leads', filter=lead_filter, face_verdict=face_verdict, per_page=per_page, lead_sort=lead_sort, lead_dir=lead_dir) }}" class="discovery-main-tab" data-pipeline-tab="leads">Leads</a>
+      <a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='email_lookup') }}" class="discovery-main-tab" data-pipeline-tab="email_lookup">Email lookup</a>
       <a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='settings') }}" class="discovery-main-tab" data-pipeline-tab="settings">Settings &amp; Runs</a>
     </div>
 
@@ -693,6 +700,61 @@
           </tbody>
         </table>
       </div>
+    </div>
+
+    <div data-pipeline-panel="email_lookup">
+      <form class="email-lookup-controls" method="get" action="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline') }}">
+        <input type="hidden" name="tab" value="email_lookup">
+        <div>
+          <label class="form-label" for="emailLookupCategory">Category</label>
+          <select class="form-select" id="emailLookupCategory" name="lookup_category" onchange="this.form.submit()">
+            <option value="">Choose a category…</option>
+            {% for group, options in email_lookup_categories|groupby('group') %}
+              <optgroup label="{{ group }}">
+                {% for option in options %}<option value="{{ option.key }}" {% if lookup_category == option.key %}selected{% endif %}>{{ option.label }}</option>{% endfor %}
+              </optgroup>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="discovery-muted">Manual lookup only. No automatic scraping runs from this tab.</div>
+      </form>
+      {% if email_lookup %}
+        <div class="email-lookup-counters">
+          <div class="email-lookup-counter"><span class="discovery-muted">Emailed so far</span><strong>{{ email_lookup.counters.emailed }}</strong></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">READY</span><strong>{{ email_lookup.counters.ready }}</strong></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">Waiting lookup</span><strong>{{ email_lookup.counters.waiting }}</strong></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">Not found</span><strong>{{ email_lookup.counters.not_found }}</strong></div>
+        </div>
+        <div class="discovery-table-wrap">
+          <table class="discovery-table">
+            <thead><tr><th>Channel</th><th>Subscribers</th><th>Rank</th><th>About</th><th>Email / note</th></tr></thead>
+            <tbody>
+              {% for row in email_lookup.rows %}
+                <tr>
+                  <td>{{ row.channel_name }}</td>
+                  <td>{{ '{:,}'.format(row.subscriber_count) }}</td>
+                  <td>{{ '#' ~ row.rank if row.rank else '—' }}</td>
+                  <td><a class="btn btn-sm btn-outline-info" href="https://www.youtube.com/channel/{{ row.channel_id }}/about" target="_blank" rel="noopener">Open About</a></td>
+                  <td>
+                    <form class="email-lookup-form" method="post" action="{{ url_for('video_shorts_bp.admin_discovery_email_lookup_save') }}">
+                      <input type="hidden" name="lookup_category" value="{{ lookup_category }}">
+                      <input type="hidden" name="lead_id" value="{{ row.lead_id }}">
+                      <input class="form-control form-control-sm" type="email" name="email" placeholder="Public email" required autocomplete="off">
+                      <input class="form-control form-control-sm" name="note" maxlength="1000" placeholder="Note / source">
+                      <button class="btn btn-sm btn-success" type="submit">Save</button>
+                      <button class="btn btn-sm btn-outline-secondary" type="submit" formnovalidate formaction="{{ url_for('video_shorts_bp.admin_discovery_email_lookup_not_found') }}">Not found</button>
+                    </form>
+                  </td>
+                </tr>
+              {% else %}
+                <tr><td colspan="5" class="text-center text-white-50 py-4">No leads are waiting for manual email lookup in this category.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="discovery-muted py-4">Choose a category to load leads.</div>
+      {% endif %}
     </div>
 
     {% set automation_control = automation.control or {} %}
@@ -1062,7 +1124,7 @@
       const panels = Array.from(document.querySelectorAll('[data-pipeline-panel]'));
 
       function showTab(tabName) {
-        const resolved = ['daily', 'keywords', 'leads', 'settings'].includes(tabName) ? tabName : 'daily';
+        const resolved = ['daily', 'keywords', 'leads', 'email_lookup', 'settings'].includes(tabName) ? tabName : 'daily';
         tabButtons.forEach((button) => {
           const isActive = button.getAttribute('data-pipeline-tab') === resolved;
           button.classList.toggle('is-active', isActive);

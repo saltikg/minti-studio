@@ -1,0 +1,131 @@
+from pathlib import Path
+
+import duckdb
+from flask import Flask, g
+
+from app.video_shorts import video_shorts_bp
+from app.video_shorts.services import discovery_email_lookup as lookup
+
+
+def _app() -> Flask:
+    app = Flask(__name__)
+    app.secret_key = "discovery-email-lookup-test"
+
+    @app.before_request
+    def actor():
+        g.vs_current_user = {"id": "admin-1", "role": "admin"}
+
+    app.register_blueprint(video_shorts_bp, url_prefix="/video_shorts")
+    return app
+
+
+def test_lookup_routes_and_tab_are_registered():
+    rules = {rule.rule: rule.endpoint for rule in _app().url_map.iter_rules()}
+    assert rules["/video_shorts/admin/lead-pipeline/email-lookup/save"] == (
+        "video_shorts_bp.admin_discovery_email_lookup_save"
+    )
+    assert rules["/video_shorts/admin/lead-pipeline/email-lookup/not-found"] == (
+        "video_shorts_bp.admin_discovery_email_lookup_not_found"
+    )
+    template = Path("app/video_shorts/templates/shorts_admin_discovery_pipeline.html").read_text()
+    assert 'data-pipeline-tab="email_lookup"' in template
+    assert "Choose a category to load leads." in template
+    assert "/about" in template
+    assert "Manual lookup only" in template
+    assert "Not found" in template
+
+
+def test_verified_email_requires_address_and_accepted_state():
+    assert lookup._verified("public@example.org", "mx_valid") is True
+    assert lookup._verified("public@example.org", "deliverable") is True
+    assert lookup._verified("public@example.org", "unknown") is False
+    assert lookup._verified("", "mx_valid") is False
+
+
+def test_pipeline_summary_loads_on_every_tab(monkeypatch):
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchall(self):
+            return self.rows
+
+        def fetchone(self):
+            return self.rows[0]
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if "GROUP BY COALESCE(status" in sql:
+                return Result([("discovered", 10), ("dismissed", 2)])
+            assert "COUNT(*) FILTER" in sql
+            return Result([(18_434, 1_357, 1_590, 42, 88)])
+
+    monkeypatch.setattr(
+        lookup,
+        "table_columns",
+        lambda _conn, table: {"id"} if table == "discovery_leads" else set(),
+    )
+    result = lookup.load_discovery_pipeline_summary(Connection())
+    assert result["totals"]["total"] == 18_434
+    assert result["totals"]["icp_fit"] == 1_590
+    assert result["ready_to_promote"] == 88
+    assert result["status_counts"]["dismissed"] == 2
+
+
+def test_not_found_sets_manual_tag_and_note(monkeypatch):
+    class Result:
+        @staticmethod
+        def fetchone():
+            return ("Example Creator",)
+
+    class Connection:
+        update = None
+
+        def execute(self, sql, params=None):
+            if sql.lstrip().startswith("SELECT"):
+                return Result()
+            self.update = (sql, params)
+            return Result()
+
+    conn = Connection()
+    monkeypatch.setattr(lookup, "require_email_lookup_schema", lambda _conn: None)
+    assert lookup.mark_lookup_not_found(conn, lead_id="12", note="Checked About") == "Example Creator"
+    assert "manual_email_lookup_status='no_email_manual'" in conn.update[0]
+    assert conn.update[1] == ["Checked About", "12"]
+
+
+def test_discovery_category_loads_only_in_scope_waiting_rows():
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE discovery_categories (id BIGINT, name VARCHAR, status VARCHAR);
+        CREATE TABLE keyword_queue (id BIGINT, keyword VARCHAR, category_id BIGINT);
+        CREATE TABLE autopilot_leads (
+            id VARCHAR, youtube_channel_id VARCHAR, converted_at TIMESTAMP,
+            user_id VARCHAR, creator_email VARCHAR, creator_name VARCHAR
+        );
+        CREATE TABLE discovery_leads (
+            id BIGINT, youtube_channel_id VARCHAR, channel_title VARCHAR,
+            subscriber_count BIGINT, creator_email VARCHAR, email_validation VARCHAR,
+            icp_fit BOOLEAN, status VARCHAR, is_blocklisted BOOLEAN,
+            manual_email_lookup_status VARCHAR, manual_email_lookup_note VARCHAR,
+            manual_email_lookup_at TIMESTAMP, channel_description VARCHAR,
+            longform_last_60d INTEGER, shorts_last_15d INTEGER,
+            sweetspot_score INTEGER, best_source_video_minutes DOUBLE,
+            raw_json JSON, category VARCHAR, matched_keyword VARCHAR
+        );
+        INSERT INTO discovery_categories VALUES (7, 'Midlife Health', 'active');
+        INSERT INTO keyword_queue VALUES (1, 'perimenopause sleep', 7);
+        INSERT INTO discovery_leads VALUES
+          (1, 'UC1', 'Small Creator', 25000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
+           NULL, NULL, NULL, '', 2, 1, 8, 20, '{}', 'Midlife Health', ''),
+          (2, 'UC2', 'Large Creator', 100000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
+           NULL, NULL, NULL, '', 2, 1, 8, 20, '{}', 'Midlife Health', ''),
+          (3, 'UC3', 'Already Checked', 12000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
+           'no_email_manual', NULL, NULL, '', 2, 1, 8, 20, '{}', '', 'perimenopause sleep');
+        """
+    )
+    result = lookup.load_email_lookup(conn, "discovery:7")
+    assert result["counters"] == {"emailed": 0, "ready": 0, "waiting": 1, "not_found": 1}
+    assert [row["channel_name"] for row in result["rows"]] == ["Small Creator"]
+    conn.close()

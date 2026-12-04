@@ -422,6 +422,14 @@ from app.video_shorts.services.lead_pipeline import (
 from app.video_shorts.services.discovery_automation import load_discovery_automation_dashboard
 from app.video_shorts.services.discovery_blocklist import discovery_lead_blocked_sql
 from app.video_shorts.services.discovery_email_enrichment import _auto_trakk_remaining
+from app.video_shorts.services.discovery_email_lookup import (
+    DiscoveryEmailLookupError,
+    list_email_lookup_categories,
+    load_discovery_pipeline_summary,
+    load_email_lookup,
+    mark_lookup_not_found,
+    save_lookup_email,
+)
 from app.video_shorts.services.outreach_reporting import (
     outreach_account_filter_sql,
     share_watch_clean_event_sql,
@@ -26764,8 +26772,9 @@ def admin_discovery_lead_pipeline():
     if face_verdict not in {"", "face_pass", "face_fail", "face_unsure"}:
         face_verdict = ""
     active_pipeline_tab = str(request.args.get("tab") or "daily").strip().lower()
-    if active_pipeline_tab not in {"daily", "keywords", "leads", "settings"}:
+    if active_pipeline_tab not in {"daily", "keywords", "leads", "email_lookup", "settings"}:
         active_pipeline_tab = "daily"
+    lookup_category = str(request.args.get("lookup_category") or "").strip()
     keyword_sort = str(request.args.get("keyword_sort") or "last_searched").strip().lower()
     if keyword_sort not in {"keyword", "status", "source", "searches", "found", "last_searched"}:
         keyword_sort = "last_searched"
@@ -26803,6 +26812,8 @@ def admin_discovery_lead_pipeline():
         total_pages = 1
         filtered_total = 0
         ready_to_promote_count = 0
+        email_lookup_categories: List[Dict[str, str]] = []
+        email_lookup: Dict[str, Any] | None = None
 
         today = datetime.now(timezone.utc).date()
         trend_dates = [today - timedelta(days=offset_days) for offset_days in range(6, -1, -1)]
@@ -26817,6 +26828,59 @@ def admin_discovery_lead_pipeline():
         daily_found_icp_by_keyword: Dict[str, Dict[str, int]] = {day.isoformat(): {} for day in daily_dates}
         daily_approved_by_keyword: Dict[str, Dict[str, int]] = {day.isoformat(): {} for day in daily_dates}
         daily_new_categories: Dict[str, List[Dict[str, Any]]] = {day.isoformat(): [] for day in daily_dates}
+
+        if has_discovery:
+            pipeline_summary = load_discovery_pipeline_summary(conn)
+            status_counts = pipeline_summary["status_counts"]
+            totals = pipeline_summary["totals"]
+            ready_to_promote_count = int(pipeline_summary["ready_to_promote"] or 0)
+            try:
+                promote_queue_count_value = promote_queue_count(conn)
+            except Exception:
+                current_app.logger.exception("Could not load discovery promote queue count")
+            if active_pipeline_tab == "email_lookup":
+                email_lookup_categories = list_email_lookup_categories(conn)
+                if lookup_category:
+                    try:
+                        email_lookup = load_email_lookup(conn, lookup_category)
+                    except DiscoveryEmailLookupError as exc:
+                        flash(str(exc), "error")
+
+        if has_keywords:
+            keyword_row = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE COALESCE(status,'queued')='queued'),
+                       COUNT(*) FILTER (WHERE times_searched>0 OR last_searched_at IS NOT NULL),
+                       COUNT(*) FILTER (
+                           WHERE source='manual' AND COALESCE(status,'queued')='queued'
+                             AND COALESCE(times_searched,0)=0 AND last_searched_at IS NULL
+                       )
+                FROM keyword_queue
+                """
+            ).fetchone()
+            keyword_summary = {
+                "total": int(keyword_row[0] or 0),
+                "queued": int(keyword_row[1] or 0),
+                "searched": int(keyword_row[2] or 0),
+                "manual_remaining": int(keyword_row[3] or 0),
+            }
+
+        if table_columns(conn, "discovery_automation_control"):
+            control_row = conn.execute(
+                "SELECT max_trakk_per_day FROM discovery_automation_control WHERE id=1 LIMIT 1"
+            ).fetchone()
+            trakk_usage["daily_cap"] = int((control_row or [50])[0] or 0)
+        if has_discovery and "enrichment_attempted_at" in discovery_columns:
+            used_row = conn.execute(
+                """
+                SELECT COUNT(*) FROM discovery_leads
+                WHERE enrichment_attempted_at>=?
+                  AND COALESCE(email_source,'') IN ('','trakk')
+                """,
+                [datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)],
+            ).fetchone()
+            trakk_usage["used_today"] = int((used_row or [0])[0] or 0)
 
         if has_discovery and (active_pipeline_tab == "leads" or wants_csv):
             has_promotion_columns = "autopilot_lead_id" in discovery_columns
@@ -27476,6 +27540,76 @@ def admin_discovery_lead_pipeline():
         page=page,
         per_page=per_page,
         total_pages=total_pages,
+        lookup_category=lookup_category,
+        email_lookup_categories=email_lookup_categories,
+        email_lookup=email_lookup,
+    )
+
+
+@video_shorts_bp.route("/admin/lead-pipeline/email-lookup/save", methods=["POST"])
+@require_admin
+def admin_discovery_email_lookup_save():
+    category_key = str(request.form.get("lookup_category") or "").strip()
+    lead_id = str(request.form.get("lead_id") or "").strip()
+    conn = get_db()
+    try:
+        from app.video_shorts.routes.api import _classify_lead_discovery_icp
+
+        result = save_lookup_email(
+            conn,
+            lead_id=lead_id,
+            email=str(request.form.get("email") or ""),
+            note=str(request.form.get("note") or ""),
+            classifier=lambda category, evidence: _classify_lead_discovery_icp(category, evidence),
+        )
+        conn.commit()
+        state = "READY" if result["ready"] else "saved; quality gate did not pass"
+        flash(f"Manual email saved for {result['channel_name']}: {state}.", "success")
+    except DiscoveryEmailLookupError as exc:
+        conn.rollback()
+        flash(str(exc), "error")
+    except Exception:
+        conn.rollback()
+        current_app.logger.exception("Could not save discovery manual email lead_id=%s", lead_id)
+        flash("Could not save the manual email.", "error")
+    finally:
+        conn.close()
+    return redirect(
+        url_for(
+            "video_shorts_bp.admin_discovery_lead_pipeline",
+            tab="email_lookup",
+            lookup_category=category_key,
+        )
+    )
+
+
+@video_shorts_bp.route("/admin/lead-pipeline/email-lookup/not-found", methods=["POST"])
+@require_admin
+def admin_discovery_email_lookup_not_found():
+    category_key = str(request.form.get("lookup_category") or "").strip()
+    lead_id = str(request.form.get("lead_id") or "").strip()
+    conn = get_db()
+    try:
+        channel_name = mark_lookup_not_found(
+            conn, lead_id=lead_id, note=str(request.form.get("note") or "")
+        )
+        conn.commit()
+        flash(f"Marked {channel_name} as no email found manually.", "success")
+    except DiscoveryEmailLookupError as exc:
+        conn.rollback()
+        flash(str(exc), "error")
+    except Exception:
+        conn.rollback()
+        current_app.logger.exception("Could not mark discovery email not found lead_id=%s", lead_id)
+        flash("Could not mark this lead as not found.", "error")
+    finally:
+        conn.close()
+    return redirect(
+        url_for(
+            "video_shorts_bp.admin_discovery_lead_pipeline",
+            tab="email_lookup",
+            lookup_category=category_key,
+        )
     )
 
 
