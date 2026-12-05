@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from datetime import date, datetime, timezone
+
 import pytest
 
 from app.video_shorts.services.brand_owned_niches import (
@@ -26,6 +29,17 @@ def test_brand_owned_niche_includes_every_non_removed_channel():
 def test_brand_owned_niche_uses_one_thousand_view_floor():
     assert niche_views_floor({"owner_type": "brand", "shorts_views_floor": 10_000}) == 1_000
     assert niche_views_floor({"owner_type": "minti", "shorts_views_floor": 50_000}) == 50_000
+
+
+def test_build_result_converts_nested_dates_for_worker_json():
+    result = brand_owned_niches._json_safe_build_result({
+        "identity": {"created_at": datetime(2026, 12, 5, 1, 2, tzinfo=timezone.utc)},
+        "snapshots": [date(2026, 12, 4)],
+    })
+
+    assert result["identity"]["created_at"] == "2026-12-05T01:02:00+00:00"
+    assert result["snapshots"] == ["2026-12-04"]
+    json.dumps(result)
 
 
 @pytest.mark.parametrize(

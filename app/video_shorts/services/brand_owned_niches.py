@@ -40,6 +40,17 @@ def _pacific_today() -> date:
     return datetime.now(PACIFIC).date()
 
 
+def _json_safe_build_result(value: Any) -> Any:
+    """Keep worker results JSON serializable without discarding useful timestamps."""
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): _json_safe_build_result(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_build_result(item) for item in value]
+    return value
+
+
 def _slug(value: str) -> str:
     cleaned = re.sub(r"[^a-z0-9]+", "-", str(value or "").casefold()).strip("-")
     return (cleaned or "customer-niche")[:70]
@@ -687,12 +698,14 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         conn.commit()
     finally:
         conn.close()
-    return {"niche_id": str(niche_id), "revision": revision,
-            "channels": channel_refresh, "own_channel": own_channel,
-            "identity": identity,
-            "growth": growth_report,
-            "rows": len(result.get("rows") or []),
-            "ideas": ideas, "optional_errors": optional_errors}
+    return _json_safe_build_result({
+        "niche_id": str(niche_id), "revision": revision,
+        "channels": channel_refresh, "own_channel": own_channel,
+        "identity": identity,
+        "growth": growth_report,
+        "rows": len(result.get("rows") or []),
+        "ideas": ideas, "optional_errors": optional_errors,
+    })
 
 
 def mark_niche_build_failed(niche_id: Any, error: Any) -> None:

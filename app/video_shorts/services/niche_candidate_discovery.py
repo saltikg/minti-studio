@@ -35,7 +35,8 @@ JUDGE_COST_RESERVE = 0.06
 MAX_PREFILTER_CANDIDATES = 400
 BRAND_NAME_RE = re.compile(
     r"\b(clinic|hospital|health system|medical center|medical centre|wellness center|"
-    r"wellness centre|institute|foundation|association|network|pharmacy|laborator(?:y|ies))\b",
+    r"wellness centre|center|centre|institute|foundation|association|society|collective|"
+    r"network|telehealth|healthcare|pharmacy|laborator(?:y|ies))\b|\bhealth$",
     re.IGNORECASE,
 )
 _DURATION_RE = re.compile(
