@@ -127,7 +127,7 @@ def test_connected_channel_is_inserted_as_system_without_using_peer_slot(monkeyp
     assert result["channel_id"] == "UC-OWN"
     insert = next(item for item in write_connection.statements if "INSERT INTO niche_channels" in item[0])
     assert insert[1][-4] == "system"
-    assert insert[1][-2:] == ["customer_channel", "peer"]
+    assert insert[1][-2:] == ["customer_channel", None]
 
 
 def test_finished_build_atomically_queues_latest_requested_revision(monkeypatch):

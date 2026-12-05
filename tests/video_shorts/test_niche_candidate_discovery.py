@@ -51,7 +51,8 @@ def test_empty_growth_range_falls_back_to_identity_range():
 def test_prefilter_is_cheap_and_deterministic():
     settings = {"subscriber_min": 1000, "subscriber_max": 100000, "language": "en"}
     assert discovery._prefilter_reason(_channel(), settings, _identity()) == ""
-    assert discovery._prefilter_reason(_channel(subscribers=100001), settings, _identity()) == "above_max_subscribers"
+    assert discovery._prefilter_reason(_channel(subscribers=2_000_000), settings, _identity()) == ""
+    assert discovery._prefilter_reason(_channel(subscribers=999), settings, _identity()) == "below_min_subscribers"
     assert discovery._prefilter_reason(_channel(days_old=61), settings, _identity()) == "inactive_60_days"
     assert discovery._prefilter_reason(_channel(languages=["tr"]), settings, _identity()) == "language_mismatch"
     assert discovery._prefilter_reason(_channel(name="Example Medical Center"), settings, _identity()) == "brand_or_clinic_name"
@@ -113,7 +114,7 @@ def test_completed_revision_is_reused_without_spending_again(monkeypatch):
     class Connection:
         def execute(self, sql, _params=None):
             if "FROM niches" in sql:
-                return Result((100, 1000, 100000, "en", 3000, 5.0, .25, .4, 75))
+                return Result((100, 1000, None, "en", 3000, 5.0, .25, .4, 75, 20))
             if "COUNT(DISTINCT youtube_channel_id)" in sql:
                 return Result(("2026-12-04", [], 6))
             if "status='completed'" in sql:
@@ -165,6 +166,17 @@ def test_stage5_migration_and_learning_loop_are_generic():
     assert "MAX_KEYWORD_ROUNDS = 3" in Path("app/video_shorts/services/niche_candidate_discovery.py").read_text()
     assert "CREATE TABLE IF NOT EXISTS niche_growth_yields" in migration
     assert "youtube_units" in migration and "llm_cost_usd" in migration
+
+
+def test_internal_size_tiers_and_balance_cap_schema():
+    assert discovery.size_tier(1_000) == "small"
+    assert discovery.size_tier(10_000) == "mid"
+    assert discovery.size_tier(100_000) == "large"
+    assert discovery.size_tier(1_000_000) == "mega"
+    migration = Path("scripts/add_niche_size_rules_20261205.sql").read_text()
+    assert "growth_large_channel_percent" in migration
+    assert "skipped_size_cap" in migration
+    assert "size_tier" in migration
 
 
 def test_description_collaborators_resolve_links_and_mentions():

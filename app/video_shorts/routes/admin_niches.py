@@ -567,7 +567,7 @@ def admin_niche_settings():
         target_size = int(request.form.get("target_size") or 100)
         fit_threshold = int(request.form.get("fit_threshold") or 60)
         subscriber_min = (
-            int(request.form.get("growth_subscriber_min"))
+            max(1000, int(request.form.get("growth_subscriber_min")))
             if str(request.form.get("growth_subscriber_min") or "").strip() else None
         )
         subscriber_max = (
@@ -581,6 +581,7 @@ def admin_niche_settings():
         llm_budget_raw = str(request.form.get("growth_llm_budget_usd") or "").strip()
         youtube_budget = int(youtube_budget_raw) if youtube_budget_raw else 3000
         llm_budget = float(llm_budget_raw) if llm_budget_raw else 5.0
+        large_channel_percent = int(request.form.get("growth_large_channel_percent") or 20)
     except ValueError:
         flash("Growth settings must be whole numbers.", "warning")
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
@@ -591,7 +592,7 @@ def admin_niche_settings():
         or (subscriber_min is not None and subscriber_max is not None and subscriber_min > subscriber_max)
         or not 0 <= topic_out_threshold < topic_c_threshold <= 1
         or not 60 <= low_confidence_max <= 100
-        or youtube_budget < 0 or llm_budget < 0
+        or youtube_budget < 0 or llm_budget < 0 or not 0 <= large_channel_percent <= 100
     ):
         flash("Check the target, fit threshold, and subscriber range.", "warning")
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
@@ -611,11 +612,11 @@ def admin_niche_settings():
             """UPDATE niches SET name=?,growth_enabled=?,target_size=?,fit_threshold=?,
                       growth_subscriber_min=?,growth_subscriber_max=?,growth_language=?,
                       judge_topic_out_threshold=?,judge_topic_c_threshold=?,judge_low_confidence_max=?,
-                      growth_youtube_units_budget=?,growth_llm_budget_usd=?
+                      growth_youtube_units_budget=?,growth_llm_budget_usd=?,growth_large_channel_percent=?
                WHERE id=?""",
             [name, growth_enabled, target_size, fit_threshold, subscriber_min,
              subscriber_max, growth_language or None, topic_out_threshold, topic_c_threshold,
-             low_confidence_max, youtube_budget, llm_budget, niche_id],
+             low_confidence_max, youtube_budget, llm_budget, large_channel_percent, niche_id],
         )
         if result.rowcount != 1:
             abort(404)

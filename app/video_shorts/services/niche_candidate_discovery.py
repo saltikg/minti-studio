@@ -478,13 +478,9 @@ def _prefilter_reason(channel: dict[str, Any], settings: dict[str, Any], identit
     subscribers = int(channel.get("subscribers") or 0)
     identity_range = identity.get("subscriber_range") or {}
     minimum = settings.get("subscriber_min")
-    maximum = settings.get("subscriber_max")
-    minimum = identity_range.get("min") if minimum in (None, "") else minimum
-    maximum = identity_range.get("max") if maximum in (None, "") else maximum
+    minimum = 1000 if minimum in (None, "") else minimum
     if minimum not in (None, "") and subscribers < int(minimum):
         return "below_min_subscribers"
-    if maximum not in (None, "") and subscribers > int(maximum):
-        return "above_max_subscribers"
     if not any(_recent(item.get("published_at")) for item in channel.get("uploads") or []):
         return "inactive_60_days"
     if not _language_ok(channel, str(settings.get("language") or identity.get("language") or "")):
@@ -492,6 +488,19 @@ def _prefilter_reason(channel: dict[str, Any], settings: dict[str, Any], identit
     if BRAND_NAME_RE.search(str(channel.get("name") or "")):
         return "brand_or_clinic_name"
     return ""
+
+
+def size_tier(subscribers: Any) -> str | None:
+    count = int(subscribers or 0)
+    if count >= 1_000_000:
+        return "mega"
+    if count >= 100_000:
+        return "large"
+    if count >= 10_000:
+        return "mid"
+    if count >= 1_000:
+        return "small"
+    return None
 
 
 def _fit_score(result: dict[str, Any]) -> int:
@@ -502,6 +511,8 @@ def _fit_score(result: dict[str, Any]) -> int:
 
 
 def _primary_source(candidate: dict[str, Any]) -> str:
+    if candidate.get("primary_source_override"):
+        return str(candidate["primary_source_override"])
     for source in ("keywords", "snowball", "guests"):
         if source in candidate.get("sources", []):
             return source
@@ -549,14 +560,9 @@ def _insert_auto_channel(
     niche_id: Any, snapshot: Any, channel: dict[str, Any], candidate: dict[str, Any],
     result: dict[str, Any], identity_version: int,
 ) -> None:
-    from app.video_shorts.services.brand_owned_niches import _default_channel_role
-
     conn = get_db()
     try:
-        role = _default_channel_role(
-            conn, niche_id=niche_id, snapshot=str(snapshot),
-            subscribers=int(channel.get("subscribers") or 0), origin="auto",
-        )
+        tier = size_tier(channel.get("subscribers"))
         score = _fit_score(result)
         source = _primary_source(candidate)
         conn.execute(
@@ -567,20 +573,20 @@ def _insert_auto_channel(
                  on_topic_share,on_topic_count,entity,reclass_reason,views_90d,admin_exclude,
                  admin_include,exclude_reason,country,audience_language,primary_focus,
                  classification_status,classification_title_count,channel_type,added_by,
-                 added_at,origin,role,fit_score,fit_reason,fit_model_version,pending_audit,discovery_source)
+                 added_at,origin,role,size_tier,fit_score,fit_reason,fit_model_version,pending_audit,discovery_source)
                VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,NULL,NULL,?,FALSE,'',CURRENT_TIMESTAMP,
                        'customer',?,0,'individual',?,0,FALSE,TRUE,'',?,'','customer','classified',0,NULL,
-                       'admin',CURRENT_TIMESTAMP,'auto',?,?,?,?,TRUE,?)
+                       'admin',CURRENT_TIMESTAMP,'auto',NULL,?,?,?,?,TRUE,?)
                ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
                  title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,source=EXCLUDED.source,
                  on_topic_share=EXCLUDED.on_topic_share,reclass_reason=EXCLUDED.reclass_reason,
-                 origin='auto',role=EXCLUDED.role,fit_score=EXCLUDED.fit_score,
+                 origin='auto',role=NULL,size_tier=EXCLUDED.size_tier,fit_score=EXCLUDED.fit_score,
                  fit_reason=EXCLUDED.fit_reason,fit_model_version=EXCLUDED.fit_model_version,
                  pending_audit=TRUE,discovery_source=EXCLUDED.discovery_source,updated_at=CURRENT_TIMESTAMP""",
             [niche_id, channel["channel_id"], snapshot, channel["name"],
              f"https://youtube.com/channel/{channel['channel_id']}", channel["subscribers"],
              f"growth_{source}", result.get("on_topic_share"), result.get("decision_reason"),
-             channel.get("country") or "", role, score, result.get("decision_reason"),
+             channel.get("country") or "", tier, score, result.get("decision_reason"),
              f"identity-v{identity_version}:stage3", source],
         )
         conn.commit()
@@ -617,6 +623,40 @@ def _reusable_candidates(conn: Any, niche_id: Any) -> dict[str, dict[str, Any]]:
         for source in _json(sources, []):
             _add_candidate(output, channel_id, str(source))
     return output
+
+
+def _size_recheck_candidates(conn: Any, niche_id: Any) -> dict[str, dict[str, Any]]:
+    rows = conn.execute(
+        """SELECT youtube_channel_id,sources_json FROM niche_growth_candidates
+           WHERE niche_id=? AND status='prefilter_rejected'
+             AND prefilter_reason='above_max_subscribers'
+           ORDER BY subscriber_count ASC NULLS LAST,created_at""", [niche_id],
+    ).fetchall()
+    output: dict[str, dict[str, Any]] = {}
+    for channel_id, sources in rows:
+        for source in _json(sources, []):
+            _add_candidate(output, str(channel_id), str(source))
+        _add_candidate(output, str(channel_id), "reevaluation", "previous size rejection", round_number=0)
+        output[str(channel_id)]["primary_source_override"] = "reevaluation"
+    return output
+
+
+def _current_large_members(conn: Any, niche_id: Any, snapshot: Any) -> int:
+    row = conn.execute(
+        """SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels
+           WHERE niche_id=? AND snapshot_date=? AND COALESCE(admin_exclude,FALSE)=FALSE
+             AND COALESCE(subscriber_count,0)>=100000""", [niche_id, snapshot],
+    ).fetchone()
+    return int((row or [0])[0] or 0)
+
+
+def _input_member_count(conn: Any, niche_id: Any, snapshot: Any) -> int:
+    row = conn.execute(
+        """SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels
+           WHERE niche_id=? AND snapshot_date=? AND COALESCE(admin_exclude,FALSE)=FALSE
+             AND COALESCE(origin,'seed') IN ('customer_channel','seed')""", [niche_id, snapshot],
+    ).fetchone()
+    return int((row or [0])[0] or 0)
 
 
 def _historical_keyword_context(conn: Any, niche_id: Any) -> tuple[list[str], list[dict[str, Any]], list[str]]:
@@ -837,7 +877,58 @@ def latest_growth_report(conn: Any, niche_id: Any) -> dict[str, Any] | None:
          "yield": float(item[6]) / max(1, int(item[3]))}
         for item in yield_rows
     ]
+    history_rows = conn.execute(
+        """SELECT created_at,report_json,youtube_units,llm_cost_usd,stop_reason
+           FROM niche_growth_runs WHERE niche_id=? AND status='completed'
+           ORDER BY created_at DESC LIMIT 5""", [niche_id],
+    ).fetchall()
+    output["history"] = [
+        {"created_at": item[0], "before": int(_json(item[1], {}).get("starting_members") or 0),
+         "after": int(_json(item[1], {}).get("ending_members") or 0),
+         "youtube_units": int(item[2] or 0), "llm_cost_usd": float(item[3] or 0),
+         "stop_reason": str(item[4] or "")}
+        for item in history_rows
+    ]
+    output["daily_cap"] = niche_daily_youtube_cap()
+    output["daily_used"] = niche_daily_youtube_used()
+    settings = conn.execute(
+        """SELECT target_size,growth_youtube_units_budget,growth_llm_budget_usd
+           FROM niches WHERE id=?""", [niche_id],
+    ).fetchone()
+    target, unit_cap, cost_cap = settings or (100, 3000, 5.0)
+    remaining_ratio = min(1.0, max(0.0, (int(target or 100) - int(output["report"].get("ending_members") or 0))
+                                         / max(1, int(target or 100))))
+    last_ratio = max(.15, remaining_ratio)
+    output["estimate"] = {
+        "youtube_units": min(int(unit_cap or 3000), max(0, round(output["youtube_units"] * last_ratio))),
+        "llm_cost_usd": min(float(cost_cap or 5.0), max(0.0, output["llm_cost_usd"] * last_ratio)),
+    }
     return output
+
+
+def update_growth_run_flow(niche_id: Any, revision: int, updates: dict[str, dict[str, Any]]) -> None:
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """SELECT id,report_json FROM niche_growth_runs
+               WHERE niche_id=? AND revision=? AND status='completed'
+               ORDER BY created_at DESC LIMIT 1""", [niche_id, revision],
+        ).fetchone()
+        if not row:
+            return
+        report = _json(row[1], {})
+        flow = report.setdefault("flow", {})
+        for key, values in updates.items():
+            flow.setdefault(key, {}).update(values)
+        value_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
+        conn.execute(f"UPDATE niche_growth_runs SET report_json={value_sql} WHERE id=?",
+                     [json.dumps(report), row[0]])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _run_candidate_discovery_stage4(
@@ -852,7 +943,8 @@ def _run_candidate_discovery_stage4(
         settings_row = conn.execute(
             """SELECT target_size,growth_subscriber_min,growth_subscriber_max,growth_language,
                       growth_youtube_units_budget,growth_llm_budget_usd,
-                      judge_topic_out_threshold,judge_topic_c_threshold,judge_low_confidence_max
+                      judge_topic_out_threshold,judge_topic_c_threshold,judge_low_confidence_max,
+                      growth_large_channel_percent
                FROM niches WHERE id=? AND COALESCE(growth_enabled,FALSE)=TRUE""",
             [niche_id],
         ).fetchone()
@@ -866,6 +958,7 @@ def _run_candidate_discovery_stage4(
             "topic_out_threshold": float(settings_row[6] or .25),
             "topic_c_threshold": float(settings_row[7] or .40),
             "low_confidence_max": int(settings_row[8] or 75),
+            "large_percent": int(settings_row[9] if settings_row[9] is not None else 20),
         }
         snapshot, member_ids, member_count = _member_context(conn, niche_id)
         excluded = _existing_exclusions(conn, niche_id)
@@ -1109,7 +1202,8 @@ def run_candidate_discovery(
         settings_row = conn.execute(
             """SELECT target_size,growth_subscriber_min,growth_subscriber_max,growth_language,
                       growth_youtube_units_budget,growth_llm_budget_usd,
-                      judge_topic_out_threshold,judge_topic_c_threshold,judge_low_confidence_max
+                      judge_topic_out_threshold,judge_topic_c_threshold,judge_low_confidence_max,
+                      growth_large_channel_percent
                FROM niches WHERE id=? AND COALESCE(growth_enabled,FALSE)=TRUE""",
             [niche_id],
         ).fetchone()
@@ -1123,6 +1217,7 @@ def run_candidate_discovery(
             "topic_out_threshold": float(settings_row[6] or .25),
             "topic_c_threshold": float(settings_row[7] or .40),
             "low_confidence_max": int(settings_row[8] or 75),
+            "large_percent": int(settings_row[9] if settings_row[9] is not None else 20),
         }
         snapshot, member_ids, member_count = _member_context(conn, niche_id)
         excluded = _existing_exclusions(conn, niche_id)
@@ -1142,6 +1237,13 @@ def run_candidate_discovery(
         conn.close()
     if completed:
         return _json(completed[0], {})
+    conn = get_db_readonly()
+    try:
+        size_rechecks = _size_recheck_candidates(conn, niche_id)
+        current_large = _current_large_members(conn, niche_id, snapshot)
+        input_count = _input_member_count(conn, niche_id, snapshot)
+    finally:
+        conn.close()
 
     growth_run_id, judge_run_id = _new_runs(niche_id, revision, identity_version)
     prior_youtube = int((spent or [0, 0])[0] or 0)
@@ -1153,13 +1255,24 @@ def run_candidate_discovery(
     performance: dict[tuple[int, str, str], dict[str, Any]] = {}
     report: dict[str, Any] = {
         "sources": {source: {"found": 0, "prefiltered": 0, "judged": 0, "accepted": 0, "unsure": 0, "out": 0}
-                    for source in ("keywords", "snowball", "guests")},
+                    for source in ("reevaluation", "keywords", "snowball", "guests")},
         "rounds": [], "queries": [], "guest_searches": [], "accepted": [], "unsure": [],
         "prefilter_rejected": {}, "snowball": {"featured_members_checked": 0,
         "featured_members_hit": 0, "featured_channels": 0, "fallback_channels": 0},
         "starting_members": member_count, "ending_members": member_count,
         "target_size": settings["target_size"], "prior_youtube_units": prior_youtube,
         "prior_llm_cost_usd": prior_llm,
+        "size_cap": {"percent": settings["large_percent"], "limit": settings["target_size"] * settings["large_percent"] // 100,
+                     "skipped": 0, "large_added": 0},
+        "flow": {
+            "input": {"in": input_count, "out": input_count, "youtube_units": 0, "llm_cost_usd": 0, "duration_seconds": 0},
+            "identity": {"in": 0, "out": 1, "youtube_units": 0, "llm_cost_usd": 0, "duration_seconds": 0},
+            "keywords": {"in": len(identity.get("topics") or []), "out": 0, "youtube_units": 0, "llm_cost_usd": 0, "duration_seconds": 0},
+            "search": {"in": 0, "out": 0, "youtube_units": 0, "llm_cost_usd": 0, "duration_seconds": 0},
+            "prefilter": {"in": 0, "out": 0, "youtube_units": 0, "llm_cost_usd": 0, "duration_seconds": 0},
+            "judges": {"in": 0, "out": 0, "youtube_units": 0, "llm_cost_usd": 0, "duration_seconds": 0},
+            "added": {"in": 0, "out": 0, "youtube_units": 0, "llm_cost_usd": 0, "duration_seconds": 0},
+        }, "reevaluation": {"found": 0, "prefiltered": 0, "judged": 0, "accepted": 0},
     }
     stop_reason = "sources_exhausted"
     client = YoutubeBuildClient(budget)
@@ -1168,12 +1281,105 @@ def run_candidate_discovery(
         "topic_out_threshold": settings["topic_out_threshold"],
         "topic_c_threshold": settings["topic_c_threshold"],
         "low_confidence_max": settings["low_confidence_max"],
-        "subscriber_min": settings["subscriber_min"],
-        "subscriber_max": settings["subscriber_max"],
+        "subscriber_min": 1000,
+        "subscriber_max": 100000,
     }
     try:
         if member_count >= settings["target_size"]:
             stop_reason = "target_reached"
+        elif size_rechecks:
+            recheck_started = time.monotonic()
+            recheck_units_before = budget.youtube_units
+            recheck_llm_before = budget.llm_cost
+            if progress:
+                progress(stage="candidates", current=0, total=len(size_rechecks),
+                         message=f"Re-evaluating {len(size_rechecks)} previous size-only rejections")
+            report["reevaluation"]["found"] = len(size_rechecks)
+            report["sources"]["reevaluation"]["found"] = len(size_rechecks)
+            metadata = _channel_metadata(client, list(size_rechecks))
+            survivors: list[tuple[dict[str, Any], dict[str, Any]]] = []
+            for index, (channel_id, candidate) in enumerate(size_rechecks.items(), start=1):
+                item = metadata.get(channel_id)
+                if not item:
+                    continue
+                try:
+                    channel = _enrich_channel(client, item)
+                except requests.RequestException:
+                    continue
+                reason = _prefilter_reason(channel, settings, identity)
+                if reason:
+                    _persist_candidate(niche_id, growth_run_id, candidate, status="prefilter_rejected", channel=channel, reason=reason)
+                    report["prefilter_rejected"][reason] = report["prefilter_rejected"].get(reason, 0) + 1
+                else:
+                    survivors.append((candidate, channel))
+                    report["reevaluation"]["prefiltered"] += 1
+                    report["sources"]["reevaluation"]["prefiltered"] += 1
+                    _persist_candidate(niche_id, growth_run_id, candidate, status="prefiltered", channel=channel)
+                if progress and (index % 10 == 0 or index == len(size_rechecks)):
+                    progress(stage="candidates", current=index, total=len(size_rechecks),
+                             message=f"Size re-evaluation: {index}/{len(size_rechecks)} checked")
+            survivors.sort(key=lambda pair: int(pair[1].get("subscribers") or 0))
+            for candidate, channel in survivors:
+                if member_count >= settings["target_size"]:
+                    stop_reason = "target_reached"
+                    break
+                is_large = int(channel.get("subscribers") or 0) >= 100000
+                if is_large and current_large >= report["size_cap"]["limit"]:
+                    report["size_cap"]["skipped"] += 1
+                    _persist_candidate(niche_id, growth_run_id, candidate, status="skipped_size_cap", channel=channel,
+                                       reason="large_channel_balance_cap")
+                    continue
+                if not budget.can_judge(1):
+                    stop_reason = "llm_budget"
+                    break
+                if progress:
+                    progress(stage="judging", current=report["reevaluation"]["judged"], total=len(survivors),
+                             message="Judging size re-evaluation candidates")
+                evaluated_channel, result, size_ok, active_ok = _evaluate_channel(
+                    channel["channel_id"], identity, decision_settings, channel,
+                )
+                cost = float(result.get("cost_usd") or 0)
+                budget.add_llm(cost)
+                _save_judgment(niche_id, judge_run_id, identity_version, None,
+                               evaluated_channel, result, size_ok, active_ok)
+                report["reevaluation"]["judged"] += 1
+                report["sources"]["reevaluation"]["judged"] += 1
+                verdict = str(result.get("final_verdict") or "UNSURE")
+                if verdict == "IN":
+                    _insert_auto_channel(niche_id, snapshot, channel, candidate, result, identity_version)
+                    member_count += 1
+                    current_large += int(is_large)
+                    report["size_cap"]["large_added"] += int(is_large)
+                    report["reevaluation"]["accepted"] += 1
+                    report["sources"]["reevaluation"]["accepted"] += 1
+                    excluded.add(channel["channel_id"])
+                    newly_accepted_for_snowball.append(channel["channel_id"])
+                    accepted = {"round": 0, "channel_id": channel["channel_id"], "name": channel["name"],
+                                "subscribers": channel["subscribers"], "tier": size_tier(channel["subscribers"]),
+                                "share": result.get("on_topic_share"), "score": _fit_score(result),
+                                "source": "reevaluation"}
+                    report["accepted"].append(accepted)
+                    _persist_candidate(niche_id, growth_run_id, candidate, status="accepted", channel=channel, result=result)
+                elif verdict == "UNSURE":
+                    report["sources"]["reevaluation"]["unsure"] += 1
+                    report["unsure"].append({"round": 0, "channel_id": channel["channel_id"],
+                                             "name": channel["name"], "subscribers": channel["subscribers"],
+                                             "share": result.get("on_topic_share"), "score": _fit_score(result),
+                                             "source": "reevaluation", "reason": result.get("decision_reason")})
+                    _persist_candidate(niche_id, growth_run_id, candidate, status="unsure", channel=channel, result=result)
+                else:
+                    report["sources"]["reevaluation"]["out"] += 1
+                    _persist_candidate(niche_id, growth_run_id, candidate, status="out", channel=channel, result=result)
+            report["ending_members"] = member_count
+            report["flow"]["prefilter"]["in"] += len(size_rechecks)
+            report["flow"]["prefilter"]["out"] += report["reevaluation"]["prefiltered"]
+            report["flow"]["prefilter"]["youtube_units"] += budget.youtube_units - recheck_units_before
+            report["flow"]["prefilter"]["duration_seconds"] += time.monotonic() - recheck_started
+            report["flow"]["judges"]["in"] += report["reevaluation"]["judged"]
+            report["flow"]["judges"]["out"] += report["reevaluation"]["judged"]
+            report["flow"]["judges"]["llm_cost_usd"] += budget.llm_cost - recheck_llm_before
+            report["flow"]["added"]["in"] += report["reevaluation"]["accepted"]
+            report["flow"]["added"]["out"] += report["reevaluation"]["accepted"]
         for round_number in range(1, MAX_KEYWORD_ROUNDS + 1):
             if member_count >= settings["target_size"]:
                 stop_reason = "target_reached"
@@ -1186,12 +1392,16 @@ def run_candidate_discovery(
                 stop_reason = "niche_daily_youtube_budget" if daily_remaining < 300 else "youtube_budget"
                 break
             llm_before = budget.llm_cost
+            generation_started = time.monotonic()
             queries = _generate_queries(
                 identity, budget, round_number=round_number, used_queries=used_queries,
                 dense_topics=dense_topics, best_queries=best_queries,
                 rejected_patterns=rejected_patterns, count=query_count,
             )
             generation_cost = budget.llm_cost - llm_before
+            report["flow"]["keywords"]["out"] += len(queries)
+            report["flow"]["keywords"]["llm_cost_usd"] += generation_cost
+            report["flow"]["keywords"]["duration_seconds"] += time.monotonic() - generation_started
             for query in queries:
                 _metric(performance, round_number, "keywords", query)["llm_cost_usd"] += generation_cost / max(1, len(queries))
             used_queries.extend(queries)
@@ -1200,6 +1410,8 @@ def run_candidate_discovery(
             if progress:
                 progress(stage="candidates", current=round_number, total=MAX_KEYWORD_ROUNDS,
                          message=f"Candidates round {round_number} (searching {len(queries)} keywords)")
+            search_started = time.monotonic()
+            search_units_before = budget.youtube_units
             _search_keywords(
                 client, queries, candidates, report,
                 round_number=round_number, performance=performance,
@@ -1248,6 +1460,10 @@ def run_candidate_discovery(
                 client, guest_names, candidates, report,
                 round_number=round_number, performance=performance, max_names=1,
             )
+            report["flow"]["search"]["in"] += len(queries)
+            report["flow"]["search"]["out"] += len(candidates)
+            report["flow"]["search"]["youtube_units"] += budget.youtube_units - search_units_before
+            report["flow"]["search"]["duration_seconds"] += time.monotonic() - search_started
 
             candidates = {channel_id: item for channel_id, item in candidates.items() if channel_id not in excluded}
             affordable = max(0, (budget.youtube_remaining - 10) // 2)
@@ -1257,6 +1473,8 @@ def run_candidate_discovery(
                     report["sources"][source]["found"] += 1
                 _persist_candidate(niche_id, growth_run_id, item, status="found")
 
+            prefilter_started = time.monotonic()
+            prefilter_units_before = budget.youtube_units
             metadata = _channel_metadata(client, list(candidates)) if candidates else {}
             survivors: list[tuple[dict[str, Any], dict[str, Any]]] = []
             for index, (channel_id, candidate) in enumerate(candidates.items(), start=1):
@@ -1285,15 +1503,35 @@ def run_candidate_discovery(
                 if progress and (index % 10 == 0 or index == len(candidates)):
                     progress(stage="candidates", current=index, total=len(candidates),
                              message=f"Round {round_number}: {len(candidates)} found / {len(survivors)} prefiltered")
+            report["flow"]["prefilter"]["in"] += len(candidates)
+            report["flow"]["prefilter"]["out"] += len(survivors)
+            report["flow"]["prefilter"]["youtube_units"] += budget.youtube_units - prefilter_units_before
+            report["flow"]["prefilter"]["duration_seconds"] += time.monotonic() - prefilter_started
 
             judged = 0
             round_accepted = 0
             round_unsure = 0
-            for start_index in range(0, len(survivors), JUDGE_CONCURRENCY):
+            judge_started = time.monotonic()
+            judge_cost_before = budget.llm_cost
+            survivors.sort(key=lambda pair: int(pair[1].get("subscribers") or 0))
+            start_index = 0
+            first_large = next((index for index, pair in enumerate(survivors)
+                                if int(pair[1].get("subscribers") or 0) >= 100000), len(survivors))
+            while start_index < len(survivors):
                 if member_count >= settings["target_size"]:
                     stop_reason = "target_reached"
                     break
-                batch = survivors[start_index:start_index + JUDGE_CONCURRENCY]
+                if start_index >= first_large:
+                    if current_large >= report["size_cap"]["limit"]:
+                        for candidate, channel in survivors[start_index:]:
+                            report["size_cap"]["skipped"] += 1
+                            _persist_candidate(niche_id, growth_run_id, candidate, status="skipped_size_cap",
+                                               channel=channel, reason="large_channel_balance_cap")
+                        break
+                    batch = survivors[start_index:start_index + 1]
+                else:
+                    batch = survivors[start_index:min(first_large, start_index + JUDGE_CONCURRENCY)]
+                start_index += len(batch)
                 if not budget.can_judge(len(batch)):
                     stop_reason = "llm_budget"
                     break
@@ -1329,6 +1567,9 @@ def run_candidate_discovery(
                         if verdict == "IN":
                             _insert_auto_channel(niche_id, snapshot, channel, candidate, result, identity_version)
                             member_count += 1
+                            is_large = int(channel.get("subscribers") or 0) >= 100000
+                            current_large += int(is_large)
+                            report["size_cap"]["large_added"] += int(is_large)
                             round_accepted += 1
                             excluded.add(channel["channel_id"])
                             newly_accepted_for_snowball.append(channel["channel_id"])
@@ -1336,6 +1577,7 @@ def run_candidate_discovery(
                             _credit_candidate(performance, candidate, "accepted")
                             accepted = {"round": round_number, "channel_id": channel["channel_id"],
                                         "name": channel["name"], "subscribers": channel["subscribers"],
+                                        "tier": size_tier(channel["subscribers"]),
                                         "share": result.get("on_topic_share"), "score": _fit_score(result),
                                         "source": source}
                             report["accepted"].append(accepted)
@@ -1373,6 +1615,12 @@ def run_candidate_discovery(
                 "accepted": round_accepted, "unsure": round_unsure,
                 "members_before": round_start_members, "members_after": member_count,
             })
+            report["flow"]["judges"]["in"] += judged
+            report["flow"]["judges"]["out"] += judged
+            report["flow"]["judges"]["llm_cost_usd"] += budget.llm_cost - judge_cost_before
+            report["flow"]["judges"]["duration_seconds"] += time.monotonic() - judge_started
+            report["flow"]["added"]["in"] += round_accepted
+            report["flow"]["added"]["out"] += round_accepted
             report["ending_members"] = member_count
             current_keyword_rows = [row for row in performance.values() if row["source"] == "keywords"]
             scored = [{"query": row["keyword"], "found": row["found"], "accepted": row["accepted"],

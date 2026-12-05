@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -200,13 +201,8 @@ def _upsert_channel(
         "system": "connected_channel",
     }.get(added_by, "admin_seed")
     origin = "customer_channel" if added_by == "system" else "seed"
-    role = _default_channel_role(
-        conn,
-        niche_id=niche_id,
-        snapshot=snapshot,
-        subscribers=int(channel.get("subscribers") or 0),
-        origin=origin,
-    )
+    from app.video_shorts.services.niche_candidate_discovery import size_tier
+    tier = size_tier(channel.get("subscribers"))
     conn.execute(
         """INSERT INTO niche_channels
            (niche_id,youtube_channel_id,snapshot_date,title,channel_url,credential,in_niche,
@@ -215,18 +211,18 @@ def _upsert_channel(
             on_topic_share,on_topic_count,entity,reclass_reason,views_90d,admin_exclude,
             admin_include,exclude_reason,country,audience_language,primary_focus,
             classification_status,classification_title_count,channel_type,added_by,
-            added_by_user_id,added_at,origin,role)
+            added_by_user_id,added_at,origin,role,size_tier)
            VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,0,0,?,FALSE,'',CURRENT_TIMESTAMP,
                    'customer',1,0,'individual','Brand-owned niche: classification skipped',0,FALSE,
-                   TRUE,'',?,'','customer','classified',0,NULL,?,?,CURRENT_TIMESTAMP,?,?)
+                   TRUE,'',?,'','customer','classified',0,NULL,?,?,CURRENT_TIMESTAMP,?,NULL,?)
            ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
              title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,admin_exclude=FALSE,
              admin_include=TRUE,added_by=EXCLUDED.added_by,added_by_user_id=EXCLUDED.added_by_user_id,
              added_at=CURRENT_TIMESTAMP,origin=COALESCE(niche_channels.origin,EXCLUDED.origin),
-             role=COALESCE(niche_channels.role,EXCLUDED.role),updated_at=CURRENT_TIMESTAMP""",
+             role=NULL,size_tier=EXCLUDED.size_tier,updated_at=CURRENT_TIMESTAMP""",
         [niche_id, channel["channel_id"], snapshot, channel["title"],
          f"https://youtube.com/channel/{channel['channel_id']}", channel["subscribers"],
-         source, channel["country"], added_by, user_id or None, origin, role],
+         source, channel["country"], added_by, user_id or None, origin, tier],
     )
 
 
@@ -607,6 +603,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         raise BrandNicheError("Brand-owned niche not found.")
     identity = None
     growth_report = None
+    identity_duration = 0.0
     if bool(niche[1]):
         update_niche_build_progress(
             niche_id, stage="identity", current=0, total=1,
@@ -614,7 +611,17 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         )
         from app.video_shorts.services.niche_identity import ensure_niche_identity
 
+        identity_conn = get_db_readonly()
+        try:
+            previous_identity = identity_conn.execute(
+                "SELECT COALESCE(MAX(version),0) FROM niche_identity WHERE niche_id=?", [niche_id],
+            ).fetchone()
+            previous_identity_version = int((previous_identity or [0])[0] or 0)
+        finally:
+            identity_conn.close()
+        identity_started = time.monotonic()
         identity = ensure_niche_identity(niche_id)
+        identity_duration = time.monotonic() - identity_started
         update_niche_build_progress(
             niche_id, stage="identity", current=1, total=1,
             message="Niche identity is ready.",
@@ -634,6 +641,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
             ).fetchone() or [0])[0] or 0)
         finally:
             conn.close()
+    weekly_started = time.monotonic()
     update_niche_build_progress(
         niche_id, stage="metrics", current=0, total=channel_count,
         message="Refreshing channel metrics.",
@@ -678,6 +686,16 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         ideas = compute_niche_short_ideas(str(niche[0]))
     except NicheShortIdeasError as exc:
         ideas = {"skipped": True, "reason": str(exc)}
+    if growth_report is not None:
+        from app.video_shorts.services.niche_candidate_discovery import update_growth_run_flow
+        update_growth_run_flow(niche_id, revision, {
+            "identity": {"in": 1, "out": 1, "youtube_units": 0,
+                         "llm_cost_usd": (float(identity.get("cost_usd") or 0)
+                                          if int(identity.get("version") or 0) > previous_identity_version else 0),
+                         "duration_seconds": identity_duration},
+            "weekly": {"in": channel_count, "out": channel_count, "youtube_units": 0,
+                       "llm_cost_usd": 0, "duration_seconds": time.monotonic() - weekly_started},
+        })
     conn = get_db()
     try:
         final_progress = json.dumps({
