@@ -58,6 +58,11 @@ from app.video_shorts.services.niche_identity import (
     list_niche_identity_versions,
     list_niche_labels,
 )
+from app.video_shorts.services.niche_judges import (
+    NicheJudgeError,
+    enqueue_judge_test,
+    load_judge_dashboard,
+)
 from app.video_shorts.services.customer_niche import compact_number
 from app.video_shorts.services.niche_policy import (
     ensure_niche_policy,
@@ -422,6 +427,14 @@ def admin_niche_detail(slug: str):
         list_niche_labels(conn, selected["id"])
         if table_columns(conn, "niche_labels") else []
     )
+    judge_dashboard = (
+        load_judge_dashboard(
+            conn, selected["id"], str(request.args.get("judge_run") or "").strip()
+        )
+        if table_columns(conn, "niche_judge_runs")
+        and table_columns(conn, "niche_channel_judgments")
+        else {"runs": [], "selected": None, "judgments": [], "active": False}
+    )
     anchor_row = all_by_channel.get(str(selected.get("anchor_channel_id") or ""), {})
     anchor_channel = {
         "id": str(selected.get("anchor_channel_id") or ""),
@@ -480,6 +493,7 @@ def admin_niche_detail(slug: str):
         identity_is_latest=identity_is_latest,
         test_label_counts=test_label_counts,
         test_labels=test_labels,
+        judge_dashboard=judge_dashboard,
         anchor_channel=anchor_channel,
     )
 
@@ -721,6 +735,38 @@ def admin_niche_label_delete():
         conn.close()
     flash("Test label removed." if result.rowcount else "Test label was already removed.", "success")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/judges/run", methods=["POST"])
+@require_admin
+def admin_niche_judge_run():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    conn = get_db_readonly()
+    try:
+        row = conn.execute(
+            "SELECT id FROM niches WHERE slug=? AND owner_type='brand'", [niche_slug]
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        abort(404)
+    try:
+        result = enqueue_judge_test(
+            row[0], str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
+        )
+        if result.get("kind") == "existing":
+            flash("A judge test is already queued or running.", "warning")
+        else:
+            flash("Judge test queued for all current labels.", "success")
+    except NicheJudgeError as exc:
+        flash(str(exc), "warning")
+    except Exception:
+        current_app.logger.exception("Could not queue niche judge test niche=%s", niche_slug)
+        flash("Could not queue the judge test.", "danger")
+    return redirect(url_for(
+        "video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings",
+        judge_run=result.get("run_id") if "result" in locals() else None,
+    ) + "#test-labels")
 
 
 @video_shorts_bp.route("/admin/niches/channel-role", methods=["POST"])

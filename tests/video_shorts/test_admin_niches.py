@@ -60,6 +60,7 @@ def test_admin_niche_routes_are_separate_list_detail_and_suggestions():
     assert rules["/video_shorts/admin/niches/identity/edit"] == "video_shorts_bp.admin_niche_identity_edit"
     assert rules["/video_shorts/admin/niches/labels/import"] == "video_shorts_bp.admin_niche_labels_import"
     assert rules["/video_shorts/admin/niches/labels/delete"] == "video_shorts_bp.admin_niche_label_delete"
+    assert rules["/video_shorts/admin/niches/judges/run"] == "video_shorts_bp.admin_niche_judge_run"
 
 
 def test_channels_tab_uses_compact_controls_and_action_menu():
@@ -95,6 +96,9 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert 'data-label-filter="IN"' in template
     assert "Version history" in template
     assert "Danger zone" in template
+    assert "Run judge test" in template
+    assert 'data-judge-filter="WRONG"' in template
+    assert "A/B agreement" in template
 
 
 def test_manual_email_route_saves_commits_and_returns_to_outreach(monkeypatch):
