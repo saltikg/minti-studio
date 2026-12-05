@@ -820,16 +820,18 @@ def _finish_runs(
 def _fail_runs(
     growth_run_id: str, judge_run_id: str, error: Exception,
     budget: BuildBudget | None = None, duration: float | None = None,
+    report: dict[str, Any] | None = None,
 ) -> None:
     message = " ".join(str(error or "Candidate discovery failed").split())[:1000]
     conn = get_db()
     try:
+        json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
         conn.execute(
-            """UPDATE niche_growth_runs SET status='failed',stop_reason=?,youtube_units=?,
+            f"""UPDATE niche_growth_runs SET status='failed',stop_reason=?,youtube_units=?,
                       llm_cost_usd=?,duration_seconds=?,completed_at=CURRENT_TIMESTAMP
-               WHERE id=?""",
+                      ,report_json={json_sql} WHERE id=?""",
             [message, int(budget.youtube_units if budget else 0),
-             float(budget.llm_cost if budget else 0), duration, growth_run_id],
+             float(budget.llm_cost if budget else 0), duration, json.dumps(report or {}), growth_run_id],
         )
         conn.execute(
             """UPDATE niche_judge_runs SET status='failed',last_error=?,message='Candidate judging failed.',
@@ -859,6 +861,45 @@ def latest_growth_report(conn: Any, niche_id: Any) -> dict[str, Any] | None:
         "llm_cost_usd": float(row[5] or 0), "duration_seconds": float(row[6] or 0),
         "stop_reason": str(row[7] or ""), "created_at": row[8], "completed_at": row[9],
     }
+    attempts = conn.execute(
+        """SELECT report_json,youtube_units,llm_cost_usd,duration_seconds,status
+           FROM niche_growth_runs WHERE niche_id=? AND revision=? ORDER BY created_at""",
+        [niche_id, output["revision"]],
+    ).fetchall()
+    reports = [_json(item[0], {}) for item in attempts]
+    if reports:
+        merged: dict[str, Any] = {}
+        for report in reports:
+            if report.get("starting_members") is not None and "starting_members" not in merged:
+                merged["starting_members"] = report["starting_members"]
+            if report.get("ending_members") is not None:
+                merged["ending_members"] = report["ending_members"]
+            for key in ("accepted", "unsure", "rounds", "queries", "guest_searches"):
+                merged.setdefault(key, []).extend(report.get(key) or [])
+            for key in ("sources", "flow"):
+                target = merged.setdefault(key, {})
+                for name, values in (report.get(key) or {}).items():
+                    bucket = target.setdefault(name, {})
+                    for field, value in values.items():
+                        if isinstance(value, (int, float)):
+                            bucket[field] = bucket.get(field, 0) + value
+                        else:
+                            bucket[field] = value
+            for key in ("reevaluation", "size_cap"):
+                target = merged.setdefault(key, {})
+                for field, value in (report.get(key) or {}).items():
+                    if field in {"percent", "limit"}:
+                        target[field] = value
+                    elif isinstance(value, (int, float)):
+                        target[field] = target.get(field, 0) + value
+            for key in ("target_size", "snowball", "prefilter_rejected"):
+                if key in report:
+                    merged[key] = report[key]
+        merged["stop_reason"] = output["stop_reason"]
+        output["report"] = merged
+        output["youtube_units"] = sum(int(item[1] or 0) for item in attempts)
+        output["llm_cost_usd"] = sum(float(item[2] or 0) for item in attempts)
+        output["duration_seconds"] = sum(float(item[3] or 0) for item in attempts)
     try:
         yield_rows = conn.execute(
             """SELECT round_number,source,keyword,found,prefiltered,judged,accepted,unsure,
@@ -878,17 +919,27 @@ def latest_growth_report(conn: Any, niche_id: Any) -> dict[str, Any] | None:
         for item in yield_rows
     ]
     history_rows = conn.execute(
-        """SELECT created_at,report_json,youtube_units,llm_cost_usd,stop_reason
-           FROM niche_growth_runs WHERE niche_id=? AND status='completed'
-           ORDER BY created_at DESC LIMIT 5""", [niche_id],
+        """SELECT revision,created_at,report_json,youtube_units,llm_cost_usd,stop_reason
+           FROM niche_growth_runs WHERE niche_id=?
+           ORDER BY created_at DESC LIMIT 30""", [niche_id],
     ).fetchall()
-    output["history"] = [
-        {"created_at": item[0], "before": int(_json(item[1], {}).get("starting_members") or 0),
-         "after": int(_json(item[1], {}).get("ending_members") or 0),
-         "youtube_units": int(item[2] or 0), "llm_cost_usd": float(item[3] or 0),
-         "stop_reason": str(item[4] or "")}
-        for item in history_rows
-    ]
+    output["history"] = []
+    by_revision: dict[int, dict[str, Any]] = {}
+    for item in history_rows:
+        revision = int(item[0])
+        report = _json(item[2], {})
+        entry = by_revision.setdefault(revision, {
+            "created_at": item[1], "before": int(report.get("starting_members") or 0),
+            "after": int(report.get("ending_members") or 0), "youtube_units": 0,
+            "llm_cost_usd": 0.0, "stop_reason": str(item[5] or ""),
+        })
+        entry["youtube_units"] += int(item[3] or 0)
+        entry["llm_cost_usd"] += float(item[4] or 0)
+        if report.get("starting_members") is not None:
+            entry["before"] = min(entry["before"] or int(report["starting_members"]), int(report["starting_members"]))
+        if report.get("ending_members") is not None:
+            entry["after"] = max(entry["after"], int(report["ending_members"]))
+    output["history"] = list(by_revision.values())[:5]
     output["daily_cap"] = niche_daily_youtube_cap()
     output["daily_used"] = niche_daily_youtube_used()
     settings = conn.execute(
@@ -1176,7 +1227,7 @@ def _run_candidate_discovery_stage4(
     except BuildBudgetExhausted as exc:
         stop_reason = str(exc)
     except Exception as exc:
-        _fail_runs(growth_run_id, judge_run_id, exc, budget, time.monotonic() - started)
+        _fail_runs(growth_run_id, judge_run_id, exc, budget, time.monotonic() - started, report)
         raise
     finally:
         client.close()
@@ -1640,7 +1691,7 @@ def run_candidate_discovery(
             _persist_performance(growth_run_id, niche_id, performance)
         except Exception:
             pass
-        _fail_runs(growth_run_id, judge_run_id, exc, budget, time.monotonic() - started)
+        _fail_runs(growth_run_id, judge_run_id, exc, budget, time.monotonic() - started, report)
         raise
     finally:
         client.close()
