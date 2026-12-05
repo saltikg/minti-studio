@@ -179,6 +179,39 @@
         font-weight: 900;
         cursor: pointer;
       }
+      .lead-feed-trial-btn:disabled { cursor: wait; opacity: 0.72; }
+      .lead-feed-confirmation {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        width: 100%;
+        min-height: 58px;
+        margin-top: 24px;
+        padding: 12px 18px;
+        border-radius: 18px;
+        background: var(--accent);
+        color: #03111f;
+        font-size: 0.98rem;
+        line-height: 1.25;
+        font-weight: 900;
+      }
+      .lead-feed-confirmation-check { font-size: 1.35rem; }
+      .admin-preview-badge {
+        position: fixed;
+        top: calc(12px + env(safe-area-inset-top));
+        left: 50%;
+        z-index: 20;
+        padding: 7px 12px;
+        border: 1px solid rgba(94, 234, 212, 0.65);
+        border-radius: 999px;
+        background: rgba(3, 17, 31, 0.92);
+        color: var(--accent);
+        font-size: 0.78rem;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        transform: translateX(-50%);
+      }
       .lead-feed-keep-watching {
         display: inline-flex;
         margin-top: 14px;
@@ -197,17 +230,13 @@
         text-decoration: underline;
         text-underline-offset: 2px;
       }
-      .lead-feed-error,
-      .lead-feed-status {
+      .lead-feed-error {
         margin-top: 12px;
         font-size: 0.88rem;
       }
       .d-none { display: none !important; }
       .lead-feed-error {
         color: #fecaca;
-      }
-      .lead-feed-status {
-        color: rgba(226, 232, 240, 0.72);
       }
       .lead-feed-empty {
         display: grid;
@@ -293,6 +322,15 @@
     </style>
   </head>
   <body>
+    {% macro trial_request_controls() %}
+      <button type="button" class="lead-feed-trial-btn{% if yes_intent_confirmed %} d-none{% endif %}" data-trial-cta{% if admin_preview %} disabled title="Requests are disabled in admin preview"{% endif %}>Yes — send me my Shorts</button>
+      <div class="lead-feed-confirmation{% if not yes_intent_confirmed %} d-none{% endif %}" data-trial-confirmation role="status">
+        <span class="lead-feed-confirmation-check" aria-hidden="true">✓</span>
+        <span>Got it! We'll email your Shorts within 24 hours.</span>
+      </div>
+      <div class="lead-feed-error d-none" data-checkout-error></div>
+    {% endmacro %}
+    {% if admin_preview %}<div class="admin-preview-badge">Admin preview</div>{% endif %}
     <main class="lead-feed-shell">
       {% if shorts %}
         <div class="lead-feed-track" id="leadFeedTrack" aria-label="Your Shorts feed">
@@ -322,21 +360,16 @@
                   <p class="lead-feed-kicker">MINTI AUTOPILOT</p>
                   <h2 class="lead-feed-card-title">15 Shorts/mo — done for you</h2>
                   <p class="lead-feed-card-copy">You make long videos. We turn them into Shorts.</p>
-                  <button type="button" class="lead-feed-trial-btn" data-trial-cta>Yes — send me my Shorts</button>
-                  <p class="lead-feed-consent">We'll email your Shorts over shortly. Keep an eye on your inbox.</p>
-                  <div class="lead-feed-status d-none" data-checkout-status></div>
-                  <div class="lead-feed-error d-none" data-checkout-error></div>
+                  {{ trial_request_controls() }}
+                  <a href="#keep-watching" class="lead-feed-keep-watching" data-next-slide>or keep watching ↓</a>
                 </div>
               </section>
             {% elif loop.index == 2 %}
               <section class="lead-feed-slide lead-feed-card" data-feed-slide data-slide-kind="trial" data-feed-item-type="card_b">
                 <div class="lead-feed-card-inner">
                   <h2 class="lead-feed-card-title">Want these Shorts?</h2>
-                  <button type="button" class="lead-feed-trial-btn" data-trial-cta>Yes — send me my Shorts</button>
-                  <p class="lead-feed-consent">We'll email your Shorts over shortly. Keep an eye on your inbox.</p>
+                  {{ trial_request_controls() }}
                   <a href="#keep-watching" class="lead-feed-keep-watching" data-next-slide>or keep watching ↓</a>
-                  <div class="lead-feed-status d-none" data-checkout-status></div>
-                  <div class="lead-feed-error d-none" data-checkout-error></div>
                 </div>
               </section>
             {% endif %}
@@ -344,11 +377,8 @@
           <section class="lead-feed-slide lead-feed-card" data-feed-slide data-slide-kind="trial" data-feed-item-type="end_card">
             <div class="lead-feed-card-inner">
               <h2 class="lead-feed-card-title">Want these Shorts?</h2>
-              <button type="button" class="lead-feed-trial-btn" data-trial-cta>Yes — send me my Shorts</button>
-              <p class="lead-feed-consent">We'll email your Shorts over shortly. Keep an eye on your inbox.</p>
+              {{ trial_request_controls() }}
               <a href="#keep-watching" class="lead-feed-keep-watching" data-next-slide>or keep watching ↓</a>
-              <div class="lead-feed-status d-none" data-checkout-status></div>
-              <div class="lead-feed-error d-none" data-checkout-error></div>
             </div>
           </section>
         </div>
@@ -715,20 +745,19 @@
 
         document.querySelectorAll("[data-trial-cta]").forEach((button) => {
           button.addEventListener("click", async () => {
+            if (button.disabled) return;
             const card = button.closest(".lead-feed-card-inner");
             const slide = button.closest("[data-feed-slide]");
             const ctaIndex = slides.indexOf(slide);
             fireFeedEvent("lead_feed_trial_cta_click", feedItemPayload(ctaIndex >= 0 ? ctaIndex : activeIndex));
-            const status = card?.querySelector("[data-checkout-status]");
             const error = card?.querySelector("[data-checkout-error]");
+            const originalLabel = button.textContent;
             button.disabled = true;
+            button.textContent = "Sending…";
+            button.setAttribute("aria-busy", "true");
             if (error) {
               error.textContent = "";
               error.classList.add("d-none");
-            }
-            if (status) {
-              status.textContent = "Saving...";
-              status.classList.remove("d-none");
             }
             try {
               if (!yesIntentEventUrl) {
@@ -736,36 +765,34 @@
               }
               const response = await fetch(yesIntentEventUrl, {
                 method: "POST",
-                credentials: "omit",
+                credentials: "same-origin",
                 headers: {
                   "Content-Type": "application/json",
                 },
                 body: JSON.stringify({ type: "yes_intent", device_type: deviceType }),
               });
               const payload = await response.json().catch(() => null);
-              if (!response.ok || !payload || !payload.ok) {
+              if (!response.ok || !payload || !payload.ok || !payload.confirmed) {
                 throw new Error("Could not save your request.");
               }
             } catch (requestError) {
               button.disabled = false;
-              if (status) {
-                status.textContent = "";
-                status.classList.add("d-none");
-              }
+              button.textContent = originalLabel;
+              button.removeAttribute("aria-busy");
               if (error) {
-                error.textContent = requestError?.message || "Could not save your request.";
+                error.textContent = "Something went wrong — just reply 'yes' to our email.";
                 error.classList.remove("d-none");
               }
               return;
             }
             document.querySelectorAll("[data-trial-cta]").forEach((ctaButton) => {
               ctaButton.disabled = true;
-              ctaButton.classList.add("is-confirmed");
+              ctaButton.removeAttribute("aria-busy");
+              ctaButton.classList.add("d-none");
             });
-            if (status) {
-              status.textContent = "Got it — we'll email your Shorts over shortly. Keep an eye on your inbox.";
-              status.classList.remove("d-none");
-            }
+            document.querySelectorAll("[data-trial-confirmation]").forEach((confirmation) => {
+              confirmation.classList.remove("d-none");
+            });
           });
         });
       })();

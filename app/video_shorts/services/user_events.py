@@ -146,11 +146,11 @@ def track_event(
     platform: Optional[str] = None,
     status: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
-) -> None:
+) -> bool:
     owner_id = str(user_id or "").strip()
     name = str(event_name or "").strip()
     if not owner_id or not name:
-        return
+        return False
     if name == "signup":
         from app.video_shorts.services.signup_attribution import signup_attribution_metadata
 
@@ -200,6 +200,7 @@ def track_event(
             metadata=metadata,
         )
         conn.commit()
+        return True
     except Exception as exc:
         logger.warning(
             "track_event failed user_id=%s event_name=%s: %s",
@@ -212,6 +213,7 @@ def track_event(
                 conn.rollback()
             except Exception:
                 pass
+        return False
     finally:
         if conn is not None:
             try:

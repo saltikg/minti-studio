@@ -41,6 +41,7 @@ from app.video_shorts.services.db import (
     get_db_readonly,
     table_columns,
 )
+from app.video_shorts.services.free_tool_analytics import is_internal_request
 from app.video_shorts.services.brands import (
     _slugify_brand_name,
     current_brand_id,
@@ -2589,6 +2590,9 @@ def redeem_onboarding_magic_link(token: str):
     normalized_token = str(token or "").strip()
     if not normalized_token:
         return _render_onboarding_magic_link_status_page(status="invalid", status_code=400)
+    if is_internal_request():
+        current_app.logger.info("Blocked onboarding magic-link redemption during admin/internal preview")
+        abort(403)
 
     requested_intent = _normalize_service_intent(request.args.get("intent"))
     autopilot_requested = requested_intent == "autopilot"

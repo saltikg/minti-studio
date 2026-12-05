@@ -29,6 +29,7 @@ from app.video_shorts.services.ingestion_progress import (
 from app.video_shorts.services.render_jobs import cancel_job, clear_done_job_cache_for_videos
 from app.video_shorts.services.storage import get_media_storage
 from app.video_shorts.services.user_events import track_event
+from app.video_shorts.services.free_tool_analytics import is_internal_request, is_obvious_bot_request
 from app.video_shorts.services.user_preferences import load_user_bool_preference, save_user_bool_preference
 from app.video_shorts.services.youtube_oauth import resolve_stored_token_owner_brand
 from app.video_shorts.youtube_api import extract_video_id
@@ -598,6 +599,28 @@ def _load_current_lead_feed_tracking_context(
         conn.close()
 
 
+def _lead_feed_yes_intent_exists(conn, share_link_id: str) -> bool:
+    normalized_share_link_id = str(share_link_id or "").strip()
+    if not normalized_share_link_id or not table_columns(conn, "user_events"):
+        return False
+    if getattr(conn, "backend_name", "") == "postgres":
+        share_link_expr = "COALESCE(user_events.metadata->>'share_link_id', '')"
+    else:
+        share_link_expr = "COALESCE(json_extract_string(user_events.metadata, '$.share_link_id'), '')"
+    return bool(
+        conn.execute(
+            f"""
+            SELECT 1
+            FROM user_events
+            WHERE event_name = 'share_yes_intent'
+              AND {share_link_expr} = ?
+            LIMIT 1
+            """,
+            [normalized_share_link_id],
+        ).fetchone()
+    )
+
+
 def _normalize_lead_feed_device_type(value) -> str:
     normalized = str(value or "").strip().lower()
     if normalized in {"mobile", "desktop", "tablet"}:
@@ -631,8 +654,12 @@ def lead_feed_page():
         return redirect(url_for("video_shorts_bp.my_videos_page"))
     tracking_context = _load_current_lead_feed_tracking_context(current_user, brand_id)
 
+    yes_intent_confirmed = False
     conn = get_db_readonly()
     try:
+        yes_intent_confirmed = _lead_feed_yes_intent_exists(
+            conn, tracking_context.get("share_link_id", "")
+        )
         rows = conn.execute(
             """
             SELECT
@@ -698,6 +725,8 @@ def lead_feed_page():
             else ""
         ),
         lead_feed_tracking=tracking_context,
+        yes_intent_confirmed=yes_intent_confirmed,
+        admin_preview=is_internal_request(current_user),
     )
 
 
@@ -741,6 +770,9 @@ def lead_feed_event():
         "brand_id": tracking_context["brand_id"],
         "autopilot_lead_id": tracking_context["autopilot_lead_id"],
     }
+    is_bot = is_obvious_bot_request()
+    metadata["is_bot"] = is_bot
+    metadata["is_internal"] = is_internal_request(current_user) or is_bot
     if tracking_context.get("share_link_id"):
         metadata["share_link_id"] = tracking_context["share_link_id"]
 

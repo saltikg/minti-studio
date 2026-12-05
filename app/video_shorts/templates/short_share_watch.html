@@ -47,6 +47,21 @@
         letter-spacing: 0.02em;
         text-decoration: none;
       }
+      .admin-preview-badge {
+        position: fixed;
+        top: calc(12px + env(safe-area-inset-top));
+        left: 50%;
+        z-index: 20;
+        padding: 7px 12px;
+        border: 1px solid rgba(94, 234, 212, 0.65);
+        border-radius: 999px;
+        background: rgba(3, 17, 31, 0.92);
+        color: #5eead4;
+        font-size: 0.78rem;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        transform: translateX(-50%);
+      }
       .watch-brand:hover,
       .watch-brand:focus-visible {
         color: var(--text);
@@ -283,6 +298,7 @@
     </style>
   </head>
   <body>
+    {% if admin_preview %}<div class="admin-preview-badge">Admin preview</div>{% endif %}
     <main class="watch-shell">
       <a class="watch-brand" aria-label="Minti Studio" href="https://mintistudio.com" target="_blank" rel="noreferrer">
         <span class="watch-brand-mark">M</span>
@@ -374,7 +390,7 @@
             headers: { "Content-Type": "application/json" },
             body,
             keepalive: true,
-            credentials: "omit",
+            credentials: "same-origin",
           }).catch(() => {});
         };
         fireEvent("view");

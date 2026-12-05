@@ -1,0 +1,224 @@
+from datetime import datetime, timezone
+
+import pytest
+from flask import Flask
+
+from app.video_shorts.routes import auth, channels, generation
+
+
+SHARED_SHORT = {
+    "generated_video_id": "short-1",
+    "owner_user_id": "user-1",
+    "share_link_id": "423",
+    "token": "test-token",
+    "token_source": "recipient",
+    "recipient_email": "lead@example.com",
+    "recipient_name": "Test Lead",
+    "autopilot_lead_id": "lead-1",
+    "clip_title": "Test Short",
+    "source_video_title": "Test Demo Video",
+}
+
+
+class _ReadConnection:
+    def __init__(self, *, yes_exists=False):
+        self.yes_exists = yes_exists
+
+    def execute(self, _sql, _params):
+        return self
+
+    def fetchone(self):
+        return (1,) if self.yes_exists else None
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def app():
+    flask_app = Flask(__name__)
+    flask_app.secret_key = "test-secret"
+    return flask_app
+
+
+def _run_yes_request(monkeypatch, app, *, yes_exists=False, internal=False, user_agent="Browser"):
+    monkeypatch.setattr(generation, "check_rate_limits", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection(yes_exists=yes_exists))
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+    monkeypatch.setattr(generation, "is_recipient_declined", lambda *_args: False)
+    monkeypatch.setattr(generation, "table_columns", lambda *_args: {"metadata"})
+    monkeypatch.setattr(generation, "_user_event_metadata_text_sql", lambda *_args: "'423'")
+    monkeypatch.setattr(generation, "_is_share_watch_internal_request", lambda: internal)
+    with app.test_request_context(
+        "/w/test-token/event",
+        method="POST",
+        json={"type": "yes_intent", "device_type": "desktop"},
+        headers={"User-Agent": user_agent},
+    ):
+        return generation._handle_public_short_watch_event("test-token")
+
+
+def test_first_yes_sends_once_and_cancels_followups(monkeypatch, app):
+    recorded = []
+    cancelled = []
+    emailed = []
+    monkeypatch.setattr(generation, "track_event", lambda *args, **kwargs: recorded.append((args, kwargs)) or True)
+    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda share_id: cancelled.append(share_id) or 2)
+    monkeypatch.setattr(
+        generation,
+        "_send_share_yes_intent_admin_email",
+        lambda shared_short, **kwargs: emailed.append((shared_short, kwargs)),
+    )
+
+    response = _run_yes_request(monkeypatch, app)
+
+    assert response.status_code == 200
+    assert response.get_json() == {"ok": True, "recorded": True, "confirmed": True}
+    assert recorded[0][0][1] == "share_yes_intent"
+    assert recorded[0][1]["metadata"]["is_internal"] is False
+    assert cancelled == ["423"]
+    assert len(emailed) == 1
+
+
+def test_duplicate_yes_does_not_send_or_cancel(monkeypatch, app):
+    monkeypatch.setattr(generation, "track_event", lambda *_args, **_kwargs: pytest.fail("duplicate recorded"))
+    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: pytest.fail("duplicate cancelled"))
+    monkeypatch.setattr(generation, "_send_share_yes_intent_admin_email", lambda *_args, **_kwargs: pytest.fail("duplicate emailed"))
+
+    response = _run_yes_request(monkeypatch, app, yes_exists=True)
+
+    assert response.status_code == 200
+    assert response.get_json()["confirmed"] is True
+    assert response.get_json()["recorded"] is False
+
+
+@pytest.mark.parametrize(
+    ("internal", "user_agent"),
+    [(True, "Browser"), (False, "Googlebot/2.1")],
+)
+def test_internal_admin_or_bot_does_not_send_or_cancel(monkeypatch, app, internal, user_agent):
+    monkeypatch.setattr(generation, "track_event", lambda *_args, **_kwargs: pytest.fail("internal recorded"))
+    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: pytest.fail("internal cancelled"))
+    monkeypatch.setattr(generation, "_send_share_yes_intent_admin_email", lambda *_args, **_kwargs: pytest.fail("internal emailed"))
+
+    response = _run_yes_request(monkeypatch, app, internal=internal, user_agent=user_agent)
+
+    assert response.status_code == 200
+    assert response.get_json()["is_internal"] is True
+    assert response.get_json()["recorded"] is False
+
+
+def test_resend_exception_still_returns_success(monkeypatch, app):
+    monkeypatch.setattr(generation, "track_event", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: 1)
+
+    def _raise_resend(*_args, **_kwargs):
+        raise RuntimeError("resend unavailable")
+
+    monkeypatch.setattr(generation, "_send_share_yes_intent_admin_email", _raise_resend)
+
+    response = _run_yes_request(monkeypatch, app)
+
+    assert response.status_code == 200
+    assert response.get_json()["confirmed"] is True
+
+
+def test_admin_email_contains_required_fields(app):
+    app.config["BASE_URL"] = "https://mintistudio.com"
+    with app.app_context():
+        subject, text, html = generation._build_share_yes_intent_admin_email(
+            context={
+                "lead_id": "lead-1",
+                "lead_name": "Dr. Test",
+                "brand_name": "Test Dental",
+                "email": "lead@example.com",
+                "youtube_url": "https://youtube.com/channel/UCtest",
+            },
+            shared_short=SHARED_SHORT,
+            clicked_at=datetime(2026, 12, 5, 18, 53, 43, tzinfo=timezone.utc),
+            max_watched=62.04,
+            cards_seen=3,
+            max_feed_position=6,
+        )
+
+    assert subject == "YES — Test Dental wants their Shorts"
+    for expected in (
+        "Dr. Test",
+        "lead@example.com",
+        "https://youtube.com/channel/UCtest",
+        "Test Demo Video",
+        "https://mintistudio.com/w/test-token",
+        "10:53:43 AM PST",
+        "62.0%",
+        "3/3 cards",
+        "/video_shorts/admin/leads?q=lead-1",
+    ):
+        assert expected in text
+    assert "Test Dental" in html
+
+
+def test_admin_watch_preview_does_not_mint_lead_magic_link(monkeypatch, app):
+    class _Connection:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _Connection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT, clip_filename="clip.mp4"))
+    monkeypatch.setattr(generation, "_count_additional_lead_shorts", lambda *_args, **_kwargs: 2)
+    monkeypatch.setattr(generation, "_short_public_url", lambda *_args, **_kwargs: "/clip.mp4")
+    monkeypatch.setattr(generation, "_short_poster_public_url", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(generation, "is_internal_request", lambda: True)
+    monkeypatch.setattr(
+        generation,
+        "mint_onboarding_magic_link",
+        lambda **_kwargs: pytest.fail("admin preview minted a lead magic link"),
+    )
+    monkeypatch.setattr(generation, "render_template", lambda _template, **context: context)
+
+    with app.test_request_context("/w/test-token?preview=1"):
+        context = generation._render_public_short_watch_page("test-token")
+
+    assert context["admin_preview"] is True
+    assert context["onboarding_url"] is None
+
+
+def test_internal_magic_link_redemption_is_blocked_before_db_write(monkeypatch, app):
+    monkeypatch.setattr(auth, "is_internal_request", lambda: True)
+    monkeypatch.setattr(auth, "get_db", lambda: pytest.fail("internal preview opened write connection"))
+
+    with app.test_request_context("/onboard/secret?intent=autopilot"):
+        with pytest.raises(Exception) as exc_info:
+            auth.redeem_onboarding_magic_link("secret")
+
+    assert getattr(exc_info.value, "code", None) == 403
+
+
+def test_internal_lead_feed_events_are_tagged_internal(monkeypatch, app):
+    captured = []
+    monkeypatch.setattr(channels, "current_brand_id", lambda: "brand-1")
+    monkeypatch.setattr(
+        channels,
+        "_load_current_lead_feed_tracking_context",
+        lambda *_args, **_kwargs: {
+            "autopilot_lead_id": "lead-1",
+            "share_link_id": "423",
+            "brand_id": "brand-1",
+        },
+    )
+    monkeypatch.setattr(channels, "check_rate_limits", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(channels, "is_internal_request", lambda *_args: True)
+    monkeypatch.setattr(channels, "is_obvious_bot_request", lambda: False)
+    monkeypatch.setattr(channels, "track_event", lambda *args, **kwargs: captured.append((args, kwargs)) or True)
+
+    with app.test_request_context(
+        "/lead-feed/event",
+        method="POST",
+        json={"event_name": "lead_feed_view", "device_type": "desktop"},
+    ):
+        from flask import g
+
+        g.vs_current_user = {"id": "user-1", "role": "member"}
+        response = channels.lead_feed_event()
+
+    assert response == ("", 204)
+    assert captured[0][1]["metadata"]["is_internal"] is True

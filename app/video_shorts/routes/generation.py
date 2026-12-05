@@ -212,7 +212,8 @@ from app.video_shorts.services.db import (
     table_columns,
 )
 from app.video_shorts.services.auth_protection import RateLimitRule, check_rate_limits
-from app.video_shorts.services.free_tool_analytics import track_free_tool_event
+from app.video_shorts.services.free_tool_analytics import is_internal_request, track_free_tool_event
+from app.video_shorts.services.email_verification import send_resend_email
 from app.video_shorts.services.background_preferences import (
     load_background_preference,
     resolve_background_key,
@@ -17042,6 +17043,7 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
                 "generated_video_id": str(row[0] or "").strip(),
                 "clip_filename": str(row[1] or "").strip(),
                 "clip_title": str(row[2] or row[3] or row[1] or "Short unavailable").strip() or "Short unavailable",
+                "source_video_title": str(row[3] or row[2] or "").strip(),
                 "owner_user_id": str(row[4] or "").strip(),
                 "share_link_id": str(row[5] or "").strip() or None,
                 "token": str(row[6] or normalized_token).strip(),
@@ -17083,6 +17085,7 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
         "generated_video_id": str(row[0] or "").strip(),
         "clip_filename": str(row[1] or "").strip(),
         "clip_title": str(row[2] or row[3] or row[1] or "Short unavailable").strip() or "Short unavailable",
+        "source_video_title": str(row[3] or row[2] or "").strip(),
         "owner_user_id": str(row[4] or "").strip(),
         "share_link_id": None,
         "recipient_name": "",
@@ -17616,6 +17619,7 @@ def _render_public_short_watch_page(token: str):
 
     poster_url = _short_poster_public_url(clip_filename, share_token=normalized_token) or None
     onboarding_url = ""
+    admin_preview = is_internal_request()
     resolved_language = normalize_outreach_language(row.get("language"), default="EN")
     recipient_email = str(row.get("recipient_email") or "").strip().lower()
     reply_subject_parts = ["Yes - send me my Shorts"]
@@ -17629,7 +17633,7 @@ def _render_public_short_watch_page(token: str):
         f"mailto:{OUTREACH_ZOHO_FROM_EMAIL}?"
         f"{urlencode({'subject': ' | '.join(reply_subject_parts), 'body': 'yes'})}"
     )
-    if recipient_email:
+    if recipient_email and not admin_preview:
         try:
             minted = mint_onboarding_magic_link(
                 recipient_email=recipient_email,
@@ -17658,6 +17662,7 @@ def _render_public_short_watch_page(token: str):
         language=resolved_language,
         trial_duration_label=_trial_duration_label(row.get("trial_days"), resolved_language),
         preview_mode=preview_mode,
+        admin_preview=admin_preview,
     )
 
 
@@ -17695,29 +17700,169 @@ def _is_share_watch_bot_user_agent(user_agent: str) -> bool:
 
 
 def _is_share_watch_internal_request() -> bool:
-    current_user = getattr(g, "vs_current_user", None)
-    if isinstance(current_user, dict) and str(current_user.get("role") or "").strip().lower() == "admin":
-        return True
-    user_id = str(session.get("vs_user_id") or "").strip()
-    if not user_id:
-        return False
+    return is_internal_request()
+
+
+def _share_yes_intent_context(conn, shared_short: Dict[str, Any]) -> Dict[str, str]:
+    lead_id = str(shared_short.get("autopilot_lead_id") or "").strip()
+    context = {
+        "lead_id": lead_id,
+        "lead_name": str(shared_short.get("recipient_name") or "").strip(),
+        "brand_name": str(shared_short.get("recipient_name") or "").strip(),
+        "email": str(shared_short.get("recipient_email") or "").strip(),
+        "youtube_url": "",
+    }
+    if not lead_id:
+        return context
+    row = conn.execute(
+        """
+        SELECT
+            COALESCE(NULLIF(l.recipient_name, ''), NULLIF(l.creator_name, '')),
+            COALESCE(NULLIF(b.name, ''), NULLIF(c.channel_name, ''), NULLIF(l.creator_name, '')),
+            COALESCE(NULLIF(l.creator_email, ''), NULLIF(sl.recipient_email, '')),
+            COALESCE(NULLIF(c.channel_url, ''), ''),
+            COALESCE(NULLIF(c.youtube_channel_id, ''), NULLIF(l.youtube_channel_id, ''), '')
+        FROM autopilot_leads l
+        LEFT JOIN shorts_brands b ON CAST(b.id AS VARCHAR) = CAST(l.brand_id AS VARCHAR)
+        LEFT JOIN youtube_channels c ON c.channel_id = l.channel_id
+        LEFT JOIN short_share_links sl ON CAST(sl.autopilot_lead_id AS VARCHAR) = CAST(l.id AS VARCHAR)
+        WHERE CAST(l.id AS VARCHAR) = ?
+        ORDER BY sl.created_at DESC NULLS LAST, sl.id DESC
+        LIMIT 1
+        """,
+        [lead_id],
+    ).fetchone()
+    if not row:
+        return context
+    channel_url = str(row[3] or "").strip()
+    channel_id = str(row[4] or "").strip()
+    context.update(
+        {
+            "lead_name": str(row[0] or context["lead_name"]).strip(),
+            "brand_name": str(row[1] or context["brand_name"] or "Unknown channel").strip(),
+            "email": str(row[2] or context["email"]).strip(),
+            "youtube_url": channel_url or (f"https://www.youtube.com/channel/{channel_id}" if channel_id else ""),
+        }
+    )
+    return context
+
+
+def _share_yes_intent_metrics(conn, share_link_id: str) -> Tuple[float, int, int]:
+    share_expr = _user_event_metadata_text_sql(conn, "share_link_id")
+    rows = conn.execute(
+        f"SELECT event_name, metadata FROM user_events WHERE {share_expr} = ?",
+        [str(share_link_id)],
+    ).fetchall()
+    max_watched = 0.0
+    max_feed_position = 0
+    cards_seen = set()
+    for event_name, raw_metadata in rows:
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        if isinstance(raw_metadata, str):
+            try:
+                metadata = json.loads(raw_metadata)
+            except (TypeError, ValueError):
+                metadata = {}
+        try:
+            max_watched = max(max_watched, float(metadata.get("percent_watched") or 0))
+        except (TypeError, ValueError):
+            pass
+        try:
+            max_feed_position = max(max_feed_position, int(metadata.get("item_position") or 0))
+        except (TypeError, ValueError):
+            pass
+        if str(event_name or "") == "lead_feed_card_seen":
+            card_type = str(metadata.get("card_type") or "").strip()
+            if card_type:
+                cards_seen.add(card_type)
+    return max_watched, len(cards_seen), max_feed_position
+
+
+def _build_share_yes_intent_admin_email(
+    *,
+    context: Dict[str, str],
+    shared_short: Dict[str, Any],
+    clicked_at: datetime,
+    max_watched: float,
+    cards_seen: int,
+    max_feed_position: int,
+) -> Tuple[str, str, str]:
+    brand_name = context.get("brand_name") or context.get("lead_name") or "Unknown channel"
+    share_url = _share_public_url(str(shared_short.get("token") or ""))
+    admin_url = (
+        f"{_share_base_url()}/video_shorts/admin/leads?"
+        f"{urlencode({'q': context.get('lead_id') or context.get('email') or ''})}"
+    )
+    clicked_pst = clicked_at.astimezone(PST_ZONE).strftime("%b %-d, %Y %-I:%M:%S %p PST")
+    text = "\n".join(
+        [
+            f"Lead: {context.get('lead_name') or brand_name}",
+            f"Brand/channel: {brand_name}",
+            f"Email: {context.get('email') or '—'}",
+            f"YouTube: {context.get('youtube_url') or '—'}",
+            f"Demo video: {shared_short.get('source_video_title') or shared_short.get('clip_title') or '—'}",
+            f"Share page: {share_url}",
+            f"Clicked: {clicked_pst}",
+            f"Max watched: {max_watched:.1f}%",
+            f"Feed depth: {cards_seen}/3 cards (item {max_feed_position})",
+            f"Admin lead: {admin_url}",
+        ]
+    )
+    return f"YES — {brand_name} wants their Shorts", text, f"<pre>{escape(text)}</pre>"
+
+
+def _send_share_yes_intent_admin_email(shared_short: Dict[str, Any], *, clicked_at: datetime) -> None:
     conn = get_db_readonly()
     try:
-        row = conn.execute(
-            """
-            SELECT role
-            FROM shorts_users
-            WHERE CAST(id AS VARCHAR) = ?
-            LIMIT 1
-            """,
-            [user_id],
-        ).fetchone()
-    except Exception:
-        current_app.logger.exception("Failed to resolve share watch session role for user_id=%s", user_id)
-        return False
+        context = _share_yes_intent_context(conn, shared_short)
+        max_watched, cards_seen, max_feed_position = _share_yes_intent_metrics(
+            conn, str(shared_short.get("share_link_id") or "")
+        )
     finally:
         conn.close()
-    return bool(row and str(row[0] or "").strip().lower() == "admin")
+    subject, text, html = _build_share_yes_intent_admin_email(
+        context=context,
+        shared_short=shared_short,
+        clicked_at=clicked_at,
+        max_watched=max_watched,
+        cards_seen=cards_seen,
+        max_feed_position=max_feed_position,
+    )
+    result = send_resend_email(to_email="info@mintistudio.com", subject=subject, text=text, html=html)
+    response_body = {}
+    try:
+        response_body = json.loads(str(result.get("response_body") or "{}"))
+    except (TypeError, ValueError):
+        pass
+    resend_message_id = str(response_body.get("id") or result.get("request_id") or "").strip()
+    current_app.logger.info(
+        "Sent share yes-intent admin email lead_id=%s share_link_id=%s resend_message_id=%s",
+        context.get("lead_id"),
+        shared_short.get("share_link_id"),
+        resend_message_id or "(none)",
+    )
+
+
+def _cancel_share_yes_intent_followups(share_link_id: str) -> int:
+    conn = get_db()
+    try:
+        result = conn.execute(
+            """
+            UPDATE outreach_scheduled_emails
+            SET status = 'cancelled', error = 'lead_said_yes', updated_at = now()
+            WHERE CAST(share_link_id AS VARCHAR) = ?
+              AND stage = 'followup'
+              AND status = 'scheduled'
+            """,
+            [str(share_link_id)],
+        )
+        conn.commit()
+        return max(0, int(getattr(result, "rowcount", 0) or 0))
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 @video_shorts_bp.route("/w/<token>")
@@ -17776,13 +17921,15 @@ def _handle_public_short_watch_event(token: str):
     if not row or not row.get("generated_video_id") or not row.get("owner_user_id"):
         return ("", 204)
 
+    is_bot = _is_share_watch_bot_user_agent(request.headers.get("User-Agent", ""))
+    is_internal = _is_share_watch_internal_request() or is_bot
     metadata = {
         "token": row["token"],
         "generated_video_id": row["generated_video_id"],
         "share_link_id": row["share_link_id"],
         "token_source": row["token_source"],
-        "is_internal": _is_share_watch_internal_request(),
-        "is_bot": _is_share_watch_bot_user_agent(request.headers.get("User-Agent", "")),
+        "is_internal": is_internal,
+        "is_bot": is_bot,
     }
     device_type = _normalize_share_watch_device_type(payload.get("device_type"))
     if device_type:
@@ -17791,14 +17938,47 @@ def _handle_public_short_watch_event(token: str):
         recipient_email = str(row.get("recipient_email") or "").strip().lower()
         if recipient_email:
             metadata["recipient_email"] = recipient_email
-        if not recipient_declined and not yes_intent_exists:
-            track_event(
+        should_record = not recipient_declined and not yes_intent_exists and not is_internal and not is_bot
+        if should_record:
+            recorded = track_event(
                 row["owner_user_id"],
                 "share_yes_intent",
                 short_id=row["generated_video_id"],
                 metadata=metadata,
             )
-        return jsonify({"ok": True, "recorded": not recipient_declined and not yes_intent_exists})
+            if not recorded:
+                return jsonify({"ok": False, "recorded": False, "confirmed": False}), 500
+            try:
+                cancelled = _cancel_share_yes_intent_followups(str(row.get("share_link_id") or ""))
+                current_app.logger.info(
+                    "Cancelled share yes-intent followups lead_id=%s share_link_id=%s count=%s",
+                    row.get("autopilot_lead_id"),
+                    row.get("share_link_id"),
+                    cancelled,
+                )
+            except Exception:
+                current_app.logger.exception(
+                    "Failed to cancel share yes-intent followups lead_id=%s share_link_id=%s",
+                    row.get("autopilot_lead_id"),
+                    row.get("share_link_id"),
+                )
+            try:
+                _send_share_yes_intent_admin_email(row, clicked_at=datetime.now(timezone.utc))
+            except Exception:
+                current_app.logger.exception(
+                    "Failed to send share yes-intent admin email lead_id=%s share_link_id=%s",
+                    row.get("autopilot_lead_id"),
+                    row.get("share_link_id"),
+                )
+            return jsonify({"ok": True, "recorded": True, "confirmed": True})
+        return jsonify(
+            {
+                "ok": True,
+                "recorded": False,
+                "confirmed": bool(yes_intent_exists),
+                "is_internal": is_internal,
+            }
+        )
     if event_type == "cta_click":
         cta_value = _normalize_share_watch_cta(payload.get("cta"))
         if not cta_value:
