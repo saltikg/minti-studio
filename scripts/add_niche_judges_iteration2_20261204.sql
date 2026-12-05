@@ -1,0 +1,14 @@
+ALTER TABLE niches
+    ADD COLUMN IF NOT EXISTS judge_topic_out_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.25,
+    ADD COLUMN IF NOT EXISTS judge_topic_c_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.40,
+    ADD COLUMN IF NOT EXISTS judge_low_confidence_max INTEGER NOT NULL DEFAULT 75;
+
+ALTER TABLE niche_judge_runs
+    ADD COLUMN IF NOT EXISTS decision_settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+ALTER TABLE niche_channel_judgments
+    ADD COLUMN IF NOT EXISTS title_topic_results_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS on_topic_share DOUBLE PRECISION,
+    ADD COLUMN IF NOT EXISTS topic_model VARCHAR,
+    ADD COLUMN IF NOT EXISTS topic_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS decision_reason TEXT;

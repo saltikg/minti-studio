@@ -76,6 +76,7 @@ def list_niches(conn) -> list[dict[str, Any]]:
         "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
         "growth_subscriber_max", "growth_language",
         "anchor_channel_id", "identity_regenerate_requested",
+        "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
     ) if name in columns]
     rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
@@ -106,6 +107,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
             "growth_subscriber_max", "growth_language",
             "anchor_channel_id", "identity_regenerate_requested",
+            "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -145,6 +147,9 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "growth_language": _clean(niche.get("growth_language")),
         "anchor_channel_id": _clean(niche.get("anchor_channel_id")),
         "identity_regenerate_requested": bool(niche.get("identity_regenerate_requested")),
+        "judge_topic_out_threshold": float(niche.get("judge_topic_out_threshold") or .25),
+        "judge_topic_c_threshold": float(niche.get("judge_topic_c_threshold") or .40),
+        "judge_low_confidence_max": int(niche.get("judge_low_confidence_max") or 75),
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)

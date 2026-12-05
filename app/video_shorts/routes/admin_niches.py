@@ -559,6 +559,9 @@ def admin_niche_settings():
             int(request.form.get("growth_subscriber_max"))
             if str(request.form.get("growth_subscriber_max") or "").strip() else None
         )
+        topic_out_threshold = float(request.form.get("judge_topic_out_threshold") or .25)
+        topic_c_threshold = float(request.form.get("judge_topic_c_threshold") or .40)
+        low_confidence_max = int(request.form.get("judge_low_confidence_max") or 75)
     except ValueError:
         flash("Growth settings must be whole numbers.", "warning")
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
@@ -567,6 +570,8 @@ def admin_niche_settings():
         or (subscriber_min is not None and subscriber_min < 0)
         or (subscriber_max is not None and subscriber_max < 0)
         or (subscriber_min is not None and subscriber_max is not None and subscriber_min > subscriber_max)
+        or not 0 <= topic_out_threshold < topic_c_threshold <= 1
+        or not 60 <= low_confidence_max <= 100
     ):
         flash("Check the target, fit threshold, and subscriber range.", "warning")
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
@@ -584,10 +589,12 @@ def admin_niche_settings():
         niche_id = niche_row[0]
         result = conn.execute(
             """UPDATE niches SET name=?,growth_enabled=?,target_size=?,fit_threshold=?,
-                      growth_subscriber_min=?,growth_subscriber_max=?,growth_language=?
+                      growth_subscriber_min=?,growth_subscriber_max=?,growth_language=?,
+                      judge_topic_out_threshold=?,judge_topic_c_threshold=?,judge_low_confidence_max=?
                WHERE id=?""",
             [name, growth_enabled, target_size, fit_threshold, subscriber_min,
-             subscriber_max, growth_language or None, niche_id],
+             subscriber_max, growth_language or None, topic_out_threshold, topic_c_threshold,
+             low_confidence_max, niche_id],
         )
         if result.rowcount != 1:
             abort(404)
@@ -673,8 +680,18 @@ def admin_niche_identity_edit():
     try:
         edit_niche_identity(
             row[0],
-            core_terms=[line.strip() for line in str(request.form.get("core_terms") or "").splitlines() if line.strip()],
-            exclusions=[line.strip() for line in str(request.form.get("exclusions") or "").splitlines() if line.strip()],
+            core_terms=(
+                [line.strip() for line in str(request.form.get("core_terms") or "").splitlines() if line.strip()]
+                if "core_terms" in request.form else None
+            ),
+            exclusions=(
+                [line.strip() for line in str(request.form.get("exclusions") or "").splitlines() if line.strip()]
+                if "exclusions" in request.form else None
+            ),
+            person_types=(
+                [line.strip() for line in str(request.form.get("person_types") or "").splitlines() if line.strip()]
+                if "person_types" in request.form else None
+            ),
             user_id=str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
         )
         flash("Niche identity saved as a new version.", "success")

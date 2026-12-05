@@ -274,15 +274,22 @@ def ensure_niche_identity(niche_id: Any) -> dict[str, Any]:
     }
 
 
-def edit_niche_identity(niche_id: Any, *, core_terms: list[str], exclusions: list[str], user_id: str) -> dict[str, Any]:
+def edit_niche_identity(
+    niche_id: Any, *, core_terms: list[str] | None = None, exclusions: list[str] | None = None, user_id: str,
+    person_types: list[str] | None = None,
+) -> dict[str, Any]:
     conn = get_db()
     try:
         latest = latest_niche_identity(conn, niche_id)
         if not latest:
             raise NicheIdentityError("Build the niche identity before editing it.")
         payload = dict(latest["payload"])
-        payload["core_terms"] = list(dict.fromkeys(item for item in core_terms if item))[:40]
-        payload["exclusions"] = list(dict.fromkeys(item for item in exclusions if item))[:40]
+        if core_terms is not None:
+            payload["core_terms"] = list(dict.fromkeys(item for item in core_terms if item))[:40]
+        if exclusions is not None:
+            payload["exclusions"] = list(dict.fromkeys(item for item in exclusions if item))[:40]
+        if person_types is not None:
+            payload["person_types"] = list(dict.fromkeys(item for item in person_types if item))[:40]
         if not payload["core_terms"]:
             raise NicheIdentityError("Keep at least one core term.")
         version = latest["version"] + 1

@@ -70,6 +70,56 @@ def test_disagreement_uses_richer_tiebreaker(monkeypatch):
     assert result["cost_usd"] == .06
 
 
+def test_topic_share_classifier_returns_stored_title_evidence(monkeypatch):
+    monkeypatch.setattr(
+        niche_judges, "_judge",
+        lambda *args, **kwargs: ({"results": [{"index": index, "on_topic": index % 2 == 0,
+                                                "reason": "classified"} for index in range(15)]}, .01),
+    )
+    result = niche_judges._classify_topic_share(_channel(), _identity())
+    assert len(result["results"]) == 15
+    assert result["share"] == 8 / 15
+    assert result["results"][0]["title"] == "A focused title"
+
+
+def test_low_topic_share_forces_out_even_when_judges_agree_in(monkeypatch):
+    outputs = iter([
+        ({"score": 95, "verdict": "IN", "reason": "Fit."}, .01),
+        ({"topic_match": 50, "person_format_match": 30, "exclusion_hit": 0,
+          "language": 20, "reason": "Fit."}, .02),
+    ])
+    monkeypatch.setattr(niche_judges, "_judge", lambda *args, **kwargs: next(outputs))
+    result = niche_judges._run_judges(_channel(), _identity(), on_topic_share=.20)
+    assert result["final_verdict"] == "OUT"
+    assert result["judge_c_verdict"] is None
+    assert "below 25%" in result["decision_reason"]
+
+
+def test_review_band_uses_c_even_when_a_and_b_agree(monkeypatch):
+    outputs = iter([
+        ({"score": 90, "verdict": "IN", "reason": "Fit."}, .01),
+        ({"topic_match": 45, "person_format_match": 25, "exclusion_hit": 0,
+          "language": 20, "reason": "Fit."}, .02),
+        ({"score": 40, "verdict": "OUT", "reason": "Not primary."}, .03),
+    ])
+    monkeypatch.setattr(niche_judges, "_judge", lambda *args, **kwargs: next(outputs))
+    result = niche_judges._run_judges(_channel(), _identity(), on_topic_share=.30)
+    assert result["judge_c_verdict"] == "OUT"
+    assert result["final_verdict"] == "OUT"
+
+
+def test_agreed_low_confidence_in_uses_c(monkeypatch):
+    outputs = iter([
+        ({"score": 72, "verdict": "IN", "reason": "Borderline."}, .01),
+        ({"topic_match": 35, "person_format_match": 15, "exclusion_hit": 0,
+          "language": 20, "reason": "Borderline."}, .02),
+        ({"score": 50, "verdict": "UNSURE", "reason": "Mixed."}, .03),
+    ])
+    monkeypatch.setattr(niche_judges, "_judge", lambda *args, **kwargs: next(outputs))
+    result = niche_judges._run_judges(_channel(), _identity(), on_topic_share=.60)
+    assert result["judge_c_verdict"] == "UNSURE"
+
+
 def test_size_and_activity_are_deterministic_and_separate():
     size_ok, active_ok = niche_judges._deterministic_checks(_channel(), _identity())
     assert size_ok is True
@@ -91,6 +141,7 @@ def test_judge_implementation_and_prompts_are_niche_generic():
     assert "menopause" not in source
     assert "women's hormones" not in source
     assert "subscriber size or activity" in source
+    assert "unless the identity explicitly lists them" in source
 
 
 def test_migration_contains_run_and_channel_judgment_storage():
@@ -99,3 +150,7 @@ def test_migration_contains_run_and_channel_judgment_storage():
     assert "CREATE TABLE IF NOT EXISTS niche_channel_judgments" in migration
     assert "judge_b_topic_score" in migration
     assert "size_ok BOOLEAN" in migration
+    iteration = Path("scripts/add_niche_judges_iteration2_20261204.sql").read_text()
+    assert "on_topic_share" in iteration
+    assert "title_topic_results_json" in iteration
+    assert "judge_topic_out_threshold" in iteration
