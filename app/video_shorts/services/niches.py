@@ -74,7 +74,8 @@ def list_niches(conn) -> list[dict[str, Any]]:
         "channel_type_options", "allowed_channel_types", "owner_type", "owner_brand_id",
         "sensitive_domain", "sensitive_domain_override",
         "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
-        "growth_subscriber_max", "growth_language",
+        "growth_subscriber_max", "growth_language", "growth_youtube_units_budget",
+        "growth_llm_budget_usd",
         "anchor_channel_id", "identity_regenerate_requested",
         "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
     ) if name in columns]
@@ -105,7 +106,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "sensitive_domain", "sensitive_domain_override", "pattern_banned_labels",
             "pattern_banned_labels_source_hash",
             "growth_enabled", "target_size", "fit_threshold", "growth_subscriber_min",
-            "growth_subscriber_max", "growth_language",
+            "growth_subscriber_max", "growth_language", "growth_youtube_units_budget",
+            "growth_llm_budget_usd",
             "anchor_channel_id", "identity_regenerate_requested",
             "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
         ) if name in niche_columns
@@ -145,6 +147,14 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "growth_subscriber_min": niche.get("growth_subscriber_min"),
         "growth_subscriber_max": niche.get("growth_subscriber_max"),
         "growth_language": _clean(niche.get("growth_language")),
+        "growth_youtube_units_budget": int(
+            3000 if niche.get("growth_youtube_units_budget") is None
+            else niche.get("growth_youtube_units_budget")
+        ),
+        "growth_llm_budget_usd": float(
+            5.0 if niche.get("growth_llm_budget_usd") is None
+            else niche.get("growth_llm_budget_usd")
+        ),
         "anchor_channel_id": _clean(niche.get("anchor_channel_id")),
         "identity_regenerate_requested": bool(niche.get("identity_regenerate_requested")),
         "judge_topic_out_threshold": float(niche.get("judge_topic_out_threshold") or .25),
@@ -180,6 +190,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         f", {name}" for name in (
             "channel_type", "added_by", "added_by_user_id", "added_at", "origin", "role",
             "fit_score", "fit_reason", "fit_model_version",
+            "pending_audit", "discovery_source",
         )
         if name in channel_columns
     )

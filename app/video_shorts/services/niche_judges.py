@@ -374,10 +374,17 @@ def _run_judges(
     return result
 
 
-def _deterministic_checks(channel: dict[str, Any], identity: dict[str, Any]) -> tuple[bool, bool]:
+def _deterministic_checks(
+    channel: dict[str, Any], identity: dict[str, Any], settings: dict[str, Any] | None = None,
+) -> tuple[bool, bool]:
     subscriber_range = identity.get("subscriber_range") or {}
-    minimum = subscriber_range.get("min")
-    maximum = subscriber_range.get("max")
+    settings = settings or {}
+    minimum = settings.get("subscriber_min")
+    maximum = settings.get("subscriber_max")
+    if minimum in (None, ""):
+        minimum = subscriber_range.get("min")
+    if maximum in (None, ""):
+        maximum = subscriber_range.get("max")
     subscribers = int(channel.get("subscribers") or 0)
     size_ok = (minimum in (None, "") or subscribers >= int(minimum)) and (
         maximum in (None, "") or subscribers <= int(maximum)
@@ -387,13 +394,14 @@ def _deterministic_checks(channel: dict[str, Any], identity: dict[str, Any]) -> 
 
 
 def _evaluate_channel(
-    channel_id: str, identity: dict[str, Any], decision_settings: dict[str, Any]
+    channel_id: str, identity: dict[str, Any], decision_settings: dict[str, Any],
+    channel: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], bool, bool]:
     started = time.monotonic()
     session = requests.Session()
     try:
-        channel = _channel_input(session, channel_id)
-        size_ok, active_ok = _deterministic_checks(channel, identity)
+        channel = channel or _channel_input(session, channel_id)
+        size_ok, active_ok = _deterministic_checks(channel, identity, decision_settings)
         evidence = _evidence_plan(channel)
         active_ok = bool(evidence["active_ok"])
         if active_ok and evidence["videos"]:
@@ -448,13 +456,16 @@ def enqueue_judge_test(niche_id: Any, user_id: str) -> dict[str, Any]:
         run_id = str(uuid4())
         niche_settings = conn.execute(
             """SELECT COALESCE(judge_topic_out_threshold,.25),
-                      COALESCE(judge_topic_c_threshold,.40),COALESCE(judge_low_confidence_max,75)
+                      COALESCE(judge_topic_c_threshold,.40),COALESCE(judge_low_confidence_max,75),
+                      growth_subscriber_min,growth_subscriber_max
                FROM niches WHERE id=?""", [niche_id],
         ).fetchone()
         decision_settings = {
             "topic_out_threshold": float(niche_settings[0]),
             "topic_c_threshold": float(niche_settings[1]),
             "low_confidence_max": int(niche_settings[2]),
+            "subscriber_min": niche_settings[3],
+            "subscriber_max": niche_settings[4],
         }
         json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
         conn.execute(
@@ -487,7 +498,7 @@ def enqueue_judge_test(niche_id: Any, user_id: str) -> dict[str, Any]:
     return {"kind": job.get("kind"), "run_id": run_id, "job": job.get("job")}
 
 
-def _save_judgment(niche_id: Any, run_id: str, identity_version: int, expected_label: str, channel: dict[str, Any], result: dict[str, Any], size_ok: bool, active_ok: bool) -> None:
+def _save_judgment(niche_id: Any, run_id: str, identity_version: int, expected_label: str | None, channel: dict[str, Any], result: dict[str, Any], size_ok: bool, active_ok: bool) -> None:
     conn = get_db()
     try:
         json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
@@ -666,7 +677,8 @@ def load_judge_dashboard(conn: Any, niche_id: Any, requested_run_id: str = "") -
     runs = conn.execute(
         """SELECT id,identity_version,status,current_count,total_count,message,summary_json,
                   total_cost_usd,duration_seconds,started_at,completed_at,created_at,last_error
-           FROM niche_judge_runs WHERE niche_id=? ORDER BY created_at DESC LIMIT 20""",
+           FROM niche_judge_runs WHERE niche_id=? AND COALESCE(run_type,'test')='test'
+           ORDER BY created_at DESC LIMIT 20""",
         [niche_id],
     ).fetchall()
     run_items = [

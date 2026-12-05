@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from app.video_shorts.services import niche_candidate_discovery as discovery
+from app.video_shorts.services import niche_judges
+from app.video_shorts.services.customer_niche import _ranked_pool
+
+
+def _identity():
+    return {
+        "summary": "A generic focused niche.",
+        "topics": [{"name": "focused subject", "weight": 1.0}],
+        "core_terms": ["focused subject", "core phrase"],
+        "exclusions": ["excluded subject"],
+        "language": "en",
+        "subscriber_range": {"min": 2000, "max": 50000},
+    }
+
+
+def _channel(*, subscribers=5000, days_old=2, name="Individual Creator", languages=None):
+    published = (datetime.now(timezone.utc) - timedelta(days=days_old)).isoformat()
+    upload = {"title": "Focused title", "description": "", "published_at": published}
+    return {
+        "channel_id": "UC123", "name": name, "description": "", "subscribers": subscribers,
+        "videos": [upload] * 15, "shorts": [], "uploads": [upload],
+        "observed_languages": languages or ["en"],
+    }
+
+
+def test_growth_subscriber_range_overrides_identity_range():
+    channel = _channel(subscribers=75000)
+    size_ok, _active = niche_judges._deterministic_checks(
+        channel, _identity(), {"subscriber_min": 1000, "subscriber_max": 100000},
+    )
+    assert size_ok is True
+
+
+def test_empty_growth_range_falls_back_to_identity_range():
+    channel = _channel(subscribers=75000)
+    size_ok, _active = niche_judges._deterministic_checks(
+        channel, _identity(), {"subscriber_min": None, "subscriber_max": None},
+    )
+    assert size_ok is False
+
+
+def test_prefilter_is_cheap_and_deterministic():
+    settings = {"subscriber_min": 1000, "subscriber_max": 100000, "language": "en"}
+    assert discovery._prefilter_reason(_channel(), settings, _identity()) == ""
+    assert discovery._prefilter_reason(_channel(subscribers=100001), settings, _identity()) == "above_max_subscribers"
+    assert discovery._prefilter_reason(_channel(days_old=61), settings, _identity()) == "inactive_60_days"
+    assert discovery._prefilter_reason(_channel(languages=["tr"]), settings, _identity()) == "language_mismatch"
+    assert discovery._prefilter_reason(_channel(name="Example Medical Center"), settings, _identity()) == "brand_or_clinic_name"
+
+
+def test_generated_query_must_contain_a_core_term():
+    core_terms = _identity()["core_terms"]
+    assert discovery._query_has_core_term("why focused subject changes", core_terms) is True
+    assert discovery._query_has_core_term("a loosely related viewer problem", core_terms) is False
+
+
+def test_build_budget_never_allows_an_over_budget_call():
+    budget = discovery.BuildBudget(youtube_limit=3000, llm_limit=5)
+    budget.reserve_youtube(2900)
+    with pytest.raises(discovery.BuildBudgetExhausted):
+        budget.reserve_youtube(101)
+    budget.add_llm(4.95)
+    assert budget.can_judge(1) is False
+    with pytest.raises(discovery.BuildBudgetExhausted):
+        budget.add_llm(.06)
+
+
+def test_customer_pool_hides_pending_audit_channels():
+    niche = {"owner_type": "brand"}
+    visible = {"youtube_channel_id": "UC1", "title": "Visible", "subscriber_count": 10, "admin_exclude": False}
+    pending = {"youtube_channel_id": "UC2", "title": "Pending", "subscriber_count": 20,
+               "admin_exclude": False, "pending_audit": True}
+    assert [row["title"] for row in _ranked_pool([visible, pending], niche)] == ["Visible"]
+
+
+def test_stage4_is_generic_and_migration_has_required_storage():
+    source = Path("app/video_shorts/services/niche_candidate_discovery.py").read_text().lower()
+    assert "menopause" not in source
+    assert "women's hormones" not in source
+    assert '"keywords", "snowball", "guests"' in source
+    migration = Path("scripts/add_niche_candidate_discovery_20261205.sql").read_text()
+    assert "growth_youtube_units_budget" in migration
+    assert "growth_llm_budget_usd" in migration
+    assert "pending_audit" in migration
+    assert "CREATE TABLE IF NOT EXISTS niche_growth_runs" in migration
+    assert "CREATE TABLE IF NOT EXISTS niche_growth_candidates" in migration

@@ -104,6 +104,18 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert "Topic share" in template
     assert "Niche member" in template
     assert "Outreach eligible" in template
+    assert 'name="growth_youtube_units_budget"' in template
+    assert 'name="growth_llm_budget_usd"' in template
+    assert "Last build report" in template
+    assert "Needs decision" in template
+
+
+def test_brand_channels_have_growth_origin_filters_and_fit_details():
+    template = Path("app/video_shorts/templates/shorts_admin_niches.html").read_text()
+    assert "Pending audit" in template
+    assert "origin_filter='seed'" in template
+    assert "origin_filter='auto'" in template
+    assert "Fit ${value.score}/100" in template
 
 
 def test_manual_email_route_saves_commits_and_returns_to_outreach(monkeypatch):

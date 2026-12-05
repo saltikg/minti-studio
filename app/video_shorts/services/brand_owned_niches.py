@@ -595,6 +595,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     if not niche:
         raise BrandNicheError("Brand-owned niche not found.")
     identity = None
+    growth_report = None
     if bool(niche[1]):
         update_niche_build_progress(
             niche_id, stage="identity", current=0, total=1,
@@ -607,6 +608,21 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
             niche_id, stage="identity", current=1, total=1,
             message="Niche identity is ready.",
         )
+        from app.video_shorts.services.niche_candidate_discovery import run_candidate_discovery
+
+        growth_report = run_candidate_discovery(
+            niche_id, revision, identity,
+            progress=lambda **values: update_niche_build_progress(niche_id, **values),
+        )
+        conn = get_db_readonly()
+        try:
+            channel_count = int((conn.execute(
+                "SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels "
+                "WHERE niche_id=? AND COALESCE(admin_exclude,FALSE)=FALSE",
+                [niche_id],
+            ).fetchone() or [0])[0] or 0)
+        finally:
+            conn.close()
     update_niche_build_progress(
         niche_id, stage="metrics", current=0, total=channel_count,
         message="Refreshing channel metrics.",
@@ -674,6 +690,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     return {"niche_id": str(niche_id), "revision": revision,
             "channels": channel_refresh, "own_channel": own_channel,
             "identity": identity,
+            "growth": growth_report,
             "rows": len(result.get("rows") or []),
             "ideas": ideas, "optional_errors": optional_errors}
 

@@ -74,7 +74,10 @@ def _date_display(value: Any) -> str:
 
 def _ranked_pool(rows: list[dict[str, Any]], niche: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(
-        final_niche_pool(rows, clinicians_only=False, niche=niche),
+        [
+            row for row in final_niche_pool(rows, clinicians_only=False, niche=niche)
+            if not bool(row.get("pending_audit"))
+        ],
         key=lambda row: (
             -int(row.get("subscriber_count") or 0),
             str(row.get("title") or "").lower(),

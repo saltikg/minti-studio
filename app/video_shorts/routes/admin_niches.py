@@ -63,6 +63,7 @@ from app.video_shorts.services.niche_judges import (
     enqueue_judge_test,
     load_judge_dashboard,
 )
+from app.video_shorts.services.niche_candidate_discovery import latest_growth_report
 from app.video_shorts.services.customer_niche import compact_number
 from app.video_shorts.services.niche_policy import (
     ensure_niche_policy,
@@ -375,6 +376,14 @@ def admin_niche_detail(slug: str):
         tab_rows = near_miss_niche_rows(rows, clinicians_only=False, niche=selected)
     else:
         tab_rows = pool
+    origin_filter = str(request.args.get("origin_filter") or "").strip().lower()
+    if selected.get("owner_type") == "brand" and tab == "pool":
+        if origin_filter == "seed":
+            tab_rows = [row for row in tab_rows if str(row.get("origin") or "seed") == "seed"]
+        elif origin_filter == "auto":
+            tab_rows = [row for row in tab_rows if str(row.get("origin") or "") == "auto"]
+        elif origin_filter == "pending":
+            tab_rows = [row for row in tab_rows if bool(row.get("pending_audit"))]
     tab_rows.sort(
         key=lambda row: (-int(row.get("subscriber_count") or 0), str(row.get("title") or "").lower())
     )
@@ -435,6 +444,10 @@ def admin_niche_detail(slug: str):
         and table_columns(conn, "niche_channel_judgments")
         else {"runs": [], "selected": None, "judgments": [], "active": False}
     )
+    growth_report = (
+        latest_growth_report(conn, selected["id"])
+        if table_columns(conn, "niche_growth_runs") else None
+    )
     anchor_row = all_by_channel.get(str(selected.get("anchor_channel_id") or ""), {})
     anchor_channel = {
         "id": str(selected.get("anchor_channel_id") or ""),
@@ -474,6 +487,7 @@ def admin_niche_detail(slug: str):
         channel_type_enabled=channel_type_enabled,
         channel_type_filter=channel_type_filter,
         channel_type_counts=channel_type_counts,
+        origin_filter=origin_filter,
         outlier_as_of=outlier_as_of,
         outlier_rows=outlier_rows,
         outlier_total_count=outlier_total_count,
@@ -495,6 +509,7 @@ def admin_niche_detail(slug: str):
         test_labels=test_labels,
         judge_dashboard=judge_dashboard,
         anchor_channel=anchor_channel,
+        growth_report=growth_report,
     )
 
 
@@ -562,6 +577,10 @@ def admin_niche_settings():
         topic_out_threshold = float(request.form.get("judge_topic_out_threshold") or .25)
         topic_c_threshold = float(request.form.get("judge_topic_c_threshold") or .40)
         low_confidence_max = int(request.form.get("judge_low_confidence_max") or 75)
+        youtube_budget_raw = str(request.form.get("growth_youtube_units_budget") or "").strip()
+        llm_budget_raw = str(request.form.get("growth_llm_budget_usd") or "").strip()
+        youtube_budget = int(youtube_budget_raw) if youtube_budget_raw else 3000
+        llm_budget = float(llm_budget_raw) if llm_budget_raw else 5.0
     except ValueError:
         flash("Growth settings must be whole numbers.", "warning")
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
@@ -572,6 +591,7 @@ def admin_niche_settings():
         or (subscriber_min is not None and subscriber_max is not None and subscriber_min > subscriber_max)
         or not 0 <= topic_out_threshold < topic_c_threshold <= 1
         or not 60 <= low_confidence_max <= 100
+        or youtube_budget < 0 or llm_budget < 0
     ):
         flash("Check the target, fit threshold, and subscriber range.", "warning")
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
@@ -590,11 +610,12 @@ def admin_niche_settings():
         result = conn.execute(
             """UPDATE niches SET name=?,growth_enabled=?,target_size=?,fit_threshold=?,
                       growth_subscriber_min=?,growth_subscriber_max=?,growth_language=?,
-                      judge_topic_out_threshold=?,judge_topic_c_threshold=?,judge_low_confidence_max=?
+                      judge_topic_out_threshold=?,judge_topic_c_threshold=?,judge_low_confidence_max=?,
+                      growth_youtube_units_budget=?,growth_llm_budget_usd=?
                WHERE id=?""",
             [name, growth_enabled, target_size, fit_threshold, subscriber_min,
              subscriber_max, growth_language or None, topic_out_threshold, topic_c_threshold,
-             low_confidence_max, niche_id],
+             low_confidence_max, youtube_budget, llm_budget, niche_id],
         )
         if result.rowcount != 1:
             abort(404)
