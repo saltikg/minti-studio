@@ -78,6 +78,7 @@ def list_niches(conn) -> list[dict[str, Any]]:
         "growth_llm_budget_usd", "growth_large_channel_percent",
         "anchor_channel_id", "identity_regenerate_requested",
         "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
+        "quality_alert", "quality_alert_audit_run_id",
     ) if name in columns]
     rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
@@ -110,6 +111,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "growth_llm_budget_usd", "growth_large_channel_percent",
             "anchor_channel_id", "identity_regenerate_requested",
             "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
+            "quality_alert", "quality_alert_audit_run_id",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -161,6 +163,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "judge_topic_out_threshold": float(niche.get("judge_topic_out_threshold") or .25),
         "judge_topic_c_threshold": float(niche.get("judge_topic_c_threshold") or .40),
         "judge_low_confidence_max": int(niche.get("judge_low_confidence_max") or 75),
+        "quality_alert": bool(niche.get("quality_alert")),
+        "quality_alert_audit_run_id": _clean(niche.get("quality_alert_audit_run_id")),
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)
@@ -192,6 +196,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "channel_type", "added_by", "added_by_user_id", "added_at", "origin", "role",
             "fit_score", "fit_reason", "fit_model_version", "size_tier",
             "pending_audit", "discovery_source",
+            "audit_status", "audit_failed_check", "audit_reason", "audit_run_id",
+            "audit_override", "audited_at",
         )
         if name in channel_columns
     )

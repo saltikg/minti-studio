@@ -81,6 +81,7 @@ from app.video_shorts.services.render_jobs import (
     JOB_TYPE_NICHE_SHORT_IDEAS,
     JOB_TYPE_NICHE_BUILD,
     JOB_TYPE_NICHE_JUDGE_TEST,
+    JOB_TYPE_NICHE_AUDIT,
     JOB_TYPE_ENRICH_AUTOPILOT_DISCOVERY_EMAILS,
     JOB_TYPE_ENRICH_DISCOVERY_EMAILS,
     JOB_TYPE_GENERATE_COVER,
@@ -1485,6 +1486,23 @@ def _execute_niche_judge_test_job(job: Dict[str, Any]) -> Dict[str, Any]:
         raise
 
 
+def _execute_niche_audit_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    from app.video_shorts.services.niche_auditor import execute_queued_audit, mark_audit_failed
+
+    payload = job.get("payload") or {}
+    niche_id = str(payload.get("niche_id") or "").strip()
+    run_id = str(payload.get("run_id") or "").strip()
+    if not niche_id or not run_id:
+        raise PermanentRenderJobError("Niche audit job is missing niche_id or run_id")
+    try:
+        return execute_queued_audit(
+            niche_id, run_id, include_test=bool(payload.get("include_test", True)),
+        )
+    except Exception as exc:
+        mark_audit_failed(run_id, exc)
+        raise
+
+
 def _suggest_clip(segments: list[dict], duration_seconds: Any) -> Tuple[float, float, str, str]:
     if segments:
         first = segments[0] or {}
@@ -2425,6 +2443,9 @@ def _process_next_job(
         elif job.get("type") == JOB_TYPE_NICHE_JUDGE_TEST:
             with render_job_heartbeat(job["id"], worker_id):
                 result = _execute_niche_judge_test_job(job)
+        elif job.get("type") == JOB_TYPE_NICHE_AUDIT:
+            with render_job_heartbeat(job["id"], worker_id):
+                result = _execute_niche_audit_job(job)
         elif job.get("type") == JOB_TYPE_NORMALIZE_UPLOAD:
             result = _execute_normalize_upload_job(app, job)
         elif job.get("type") == JOB_TYPE_PREVIEW_FRAME:

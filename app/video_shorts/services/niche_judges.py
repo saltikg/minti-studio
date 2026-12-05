@@ -97,7 +97,7 @@ def _channel_input(session: requests.Session, channel_id: str) -> dict[str, Any]
                 if duration > 180:
                     if len(videos) < 30:
                         videos.append(evidence)
-                elif len(shorts) < 15:
+                elif len(shorts) < 30:
                     shorts.append(evidence)
         if len(videos) >= 30:
             break

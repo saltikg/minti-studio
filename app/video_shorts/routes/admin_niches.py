@@ -64,6 +64,12 @@ from app.video_shorts.services.niche_judges import (
     load_judge_dashboard,
 )
 from app.video_shorts.services.niche_candidate_discovery import latest_growth_report
+from app.video_shorts.services.niche_auditor import (
+    NicheAuditError,
+    enqueue_audit,
+    load_audit_dashboard,
+    publish_blocked_audit,
+)
 from app.video_shorts.services.customer_niche import compact_number
 from app.video_shorts.services.niche_policy import (
     ensure_niche_policy,
@@ -384,6 +390,12 @@ def admin_niche_detail(slug: str):
             tab_rows = [row for row in tab_rows if str(row.get("origin") or "") == "auto"]
         elif origin_filter == "pending":
             tab_rows = [row for row in tab_rows if bool(row.get("pending_audit"))]
+        elif origin_filter == "passed":
+            tab_rows = [row for row in tab_rows if str(row.get("audit_status") or "") == "passed"]
+        elif origin_filter == "failed":
+            tab_rows = [row for row in rows if str(row.get("audit_status") or "") == "failed"]
+        elif origin_filter == "unsure":
+            tab_rows = [row for row in tab_rows if str(row.get("audit_status") or "") == "unsure"]
     tab_rows.sort(
         key=lambda row: (-int(row.get("subscriber_count") or 0), str(row.get("title") or "").lower())
     )
@@ -448,6 +460,12 @@ def admin_niche_detail(slug: str):
         latest_growth_report(conn, selected["id"])
         if table_columns(conn, "niche_growth_runs") else None
     )
+    audit_dashboard = (
+        load_audit_dashboard(conn, selected["id"])
+        if table_columns(conn, "niche_audit_runs")
+        and table_columns(conn, "niche_channel_audits")
+        else {"runs": [], "latest_members": None, "latest_test": None, "results": [], "active": False}
+    )
     anchor_row = all_by_channel.get(str(selected.get("anchor_channel_id") or ""), {})
     anchor_channel = {
         "id": str(selected.get("anchor_channel_id") or ""),
@@ -510,6 +528,7 @@ def admin_niche_detail(slug: str):
         judge_dashboard=judge_dashboard,
         anchor_channel=anchor_channel,
         growth_report=growth_report,
+        audit_dashboard=audit_dashboard,
     )
 
 
@@ -808,6 +827,61 @@ def admin_niche_judge_run():
     ) + "#test-labels")
 
 
+@video_shorts_bp.route("/admin/niches/audit/run", methods=["POST"])
+@require_admin
+def admin_niche_audit_run():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    conn = get_db_readonly()
+    try:
+        row = conn.execute(
+            "SELECT id FROM niches WHERE slug=? AND owner_type='brand'", [niche_slug]
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        abort(404)
+    try:
+        result = enqueue_audit(
+            row[0], str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
+            include_test=True,
+        )
+        flash(
+            "An audit is already queued or running." if result.get("kind") == "existing"
+            else "Member audit and auditor label test queued.",
+            "warning" if result.get("kind") == "existing" else "success",
+        )
+    except NicheAuditError as exc:
+        flash(str(exc), "warning")
+    except Exception:
+        current_app.logger.exception("Could not queue niche audit niche=%s", niche_slug)
+        flash("Could not queue the niche audit.", "danger")
+    return redirect(url_for(
+        "video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings",
+    ) + "#build-flow")
+
+
+@video_shorts_bp.route("/admin/niches/audit/publish", methods=["POST"])
+@require_admin
+def admin_niche_audit_publish():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    run_id = str(request.form.get("run_id") or "").strip()
+    conn = get_db_readonly()
+    try:
+        row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
+    finally:
+        conn.close()
+    if not row or not run_id:
+        abort(404)
+    try:
+        count = publish_blocked_audit(row[0], run_id)
+        flash(f"Published {count} audited channel rows despite the quality warning.", "success")
+    except NicheAuditError as exc:
+        flash(str(exc), "warning")
+    return redirect(url_for(
+        "video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings",
+    ) + "#build-flow")
+
+
 @video_shorts_bp.route("/admin/niches/channel-role", methods=["POST"])
 @require_admin
 def admin_niche_channel_role_update():
@@ -1096,6 +1170,14 @@ def admin_niche_channel_update():
         if result.rowcount != 1:
             conn.rollback()
             abort(404)
+        if action == "include" and "audit_override" in table_columns(conn, "niche_channels"):
+            conn.execute(
+                """UPDATE niche_channels nc SET audit_override=TRUE,audit_status='passed',
+                          audit_reason=?,audit_failed_check=NULL,pending_audit=FALSE,audited_at=CURRENT_TIMESTAMP
+                   FROM niches n WHERE nc.niche_id=n.id AND n.slug=?
+                     AND nc.youtube_channel_id=? AND nc.snapshot_date=?""",
+                [f"Admin override: {reason}", niche_slug, channel_id, snapshot_date],
+            )
         conn.commit()
     finally:
         conn.close()

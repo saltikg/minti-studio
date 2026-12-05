@@ -1,0 +1,479 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+import requests
+
+from app.video_shorts.services.db import get_db, get_db_readonly
+from app.video_shorts.services.niche_identity import _json_value, latest_niche_identity
+from app.video_shorts.services.niche_judges import (
+    MODEL_C,
+    RATE_LIMIT_RETRIES,
+    _channel_input,
+    _clean_reason,
+    _identity_for_prompt,
+    _is_recent,
+    _judge,
+)
+from app.video_shorts.services.render_jobs import JOB_TYPE_NICHE_AUDIT, enqueue_worker_job
+
+
+AUDIT_MODEL = MODEL_C
+AUDIT_CONCURRENCY = 5
+AUDIT_FAIL_ALARM_RATE = 0.10
+AUDIT_VERDICTS = {"PASS", "FAIL", "UNSURE"}
+_URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
+
+
+class NicheAuditError(RuntimeError):
+    pass
+
+
+def _published_at(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _audit_evidence(channel: dict[str, Any]) -> dict[str, Any]:
+    long_form = list(channel.get("videos") or [])[:30]
+    shorts = list(channel.get("shorts") or [])[:30]
+    use_long_form = len(long_form) >= 5
+    selected = long_form if use_long_form else shorts
+    uploads = list(channel.get("uploads") or long_form + shorts)
+    dated = [(item, _published_at(item.get("published_at"))) for item in uploads]
+    last_upload = max((date for _, date in dated if date is not None), default=None)
+    return {
+        "format": "long_form" if use_long_form else "shorts_only",
+        "titles": [
+            {"title": item.get("title", ""), "published_at": item.get("published_at", "")}
+            for item in selected[:30]
+        ],
+        "last_five_descriptions": [item.get("description", "") for item in selected[:5]],
+        "about_links": _URL_RE.findall(str(channel.get("description") or ""))[:20],
+        "last_upload_at": last_upload,
+        "active": any(_is_recent(item) for item in uploads),
+    }
+
+
+def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
+    started = time.monotonic()
+    session = requests.Session()
+    try:
+        channel = _channel_input(session, channel_id)
+    finally:
+        session.close()
+    evidence = _audit_evidence(channel)
+    if not evidence["active"]:
+        return {
+            "channel": channel, "verdict": "FAIL", "failed_check": "activity",
+            "reason": "No upload was found in the last 60 days.", "evidence": evidence,
+            "model": "deterministic", "cost_usd": 0.0,
+            "latency_seconds": time.monotonic() - started,
+        }
+    payload, cost = _judge(
+        AUDIT_MODEL,
+        "You are the final, independent quality auditor for a generic YouTube creator niche. Be stricter "
+        "than a discovery classifier and do not rely on any earlier judge decision. Determine whether the "
+        "channel is genuinely a peer member of the supplied niche. Check every item independently: "
+        "(1) it is primarily an individual creator, not an organization, clinic, brand, company, team, "
+        "media outlet, or podcast network; (2) its primary recurring focus matches the identity rather than "
+        "merely mentioning niche topics; (3) explicitly test every supplied exclusion; (4) the creator is "
+        "consistent with the supplied person_types, without inventing requirements; (5) the content language "
+        "matches the identity. Upload activity is checked separately. Use PASS only when all checks pass, "
+        "FAIL when a check clearly fails, and UNSURE when the evidence is genuinely insufficient or mixed. "
+        "Return JSON only: {\"verdict\":\"PASS|FAIL|UNSURE\",\"failed_check\":"
+        "\"individual_creator|primary_focus|exclusion|person_type|language|none\","
+        "\"reason\":\"one concise line\"}.",
+        {
+            "niche_identity": _identity_for_prompt(identity),
+            "channel": {
+                "name": channel.get("name"),
+                "description": channel.get("description"),
+                "about_links": evidence["about_links"],
+                "subscribers": channel.get("subscribers"),
+                "evidence_format": evidence["format"],
+                "last_upload_at": evidence["last_upload_at"].isoformat() if evidence["last_upload_at"] else None,
+                "last_30_titles": evidence["titles"],
+                "last_5_video_descriptions": evidence["last_five_descriptions"],
+            },
+        },
+        max_tokens=550,
+    )
+    verdict = str(payload.get("verdict") or "").strip().upper()
+    if verdict not in AUDIT_VERDICTS:
+        raise NicheAuditError(f"Auditor returned invalid verdict: {verdict or 'empty'}")
+    failed_check = str(payload.get("failed_check") or "none").strip().lower()[:80]
+    if verdict == "PASS":
+        failed_check = "none"
+    return {
+        "channel": channel, "verdict": verdict, "failed_check": failed_check,
+        "reason": _clean_reason(payload.get("reason")), "evidence": evidence,
+        "model": AUDIT_MODEL, "cost_usd": cost,
+        "latency_seconds": time.monotonic() - started,
+    }
+
+
+def _new_run(
+    niche_id: Any, identity_version: int, scope: str, total: int,
+    *, growth_revision: int | None = None, user_id: str | None = None, status: str = "running",
+) -> str:
+    run_id = str(uuid4())
+    conn = get_db()
+    try:
+        conn.execute(
+            """INSERT INTO niche_audit_runs
+               (id,niche_id,identity_version,growth_revision,scope,status,total_count,model,message,created_by_user_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            [run_id, niche_id, identity_version, growth_revision, scope, status, total,
+             AUDIT_MODEL, "Waiting for the audit worker." if status == "queued" else "Auditing channels.", user_id],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return run_id
+
+
+def _save_result(run_id: str, niche_id: Any, expected_label: str | None, result: dict[str, Any]) -> None:
+    channel = result["channel"]
+    evidence = result["evidence"]
+    conn = get_db()
+    try:
+        conn.execute(
+            """INSERT INTO niche_channel_audits
+               (run_id,niche_id,youtube_channel_id,channel_name,expected_label,verdict,failed_check,
+                reason,evidence_format,subscriber_count,last_upload_at,model,cost_usd,latency_seconds)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            [run_id, niche_id, channel["channel_id"], channel["name"], expected_label,
+             result["verdict"], result["failed_check"], result["reason"], evidence["format"],
+             channel.get("subscribers"), evidence.get("last_upload_at"), result["model"],
+             float(result.get("cost_usd") or 0), float(result.get("latency_seconds") or 0)],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None = None) -> dict[str, Any]:
+    started = time.monotonic()
+    conn = get_db()
+    try:
+        run = conn.execute(
+            "SELECT identity_version FROM niche_audit_runs WHERE id=? AND niche_id=? AND scope=?",
+            [run_id, niche_id, scope],
+        ).fetchone()
+        if not run:
+            raise NicheAuditError("Audit run not found.")
+        identity_version = int(run[0])
+        identity_row = conn.execute(
+            "SELECT payload_json FROM niche_identity WHERE niche_id=? AND version=?",
+            [niche_id, identity_version],
+        ).fetchone()
+        if not identity_row:
+            raise NicheAuditError("Audit identity version not found.")
+        identity = _json_value(identity_row[0], {})
+        if scope == "test":
+            rows = conn.execute(
+                "SELECT youtube_channel_id,label FROM niche_labels WHERE niche_id=? ORDER BY youtube_channel_id",
+                [niche_id],
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT DISTINCT youtube_channel_id,NULL FROM niche_channels
+                   WHERE niche_id=? AND COALESCE(pending_audit,FALSE)=TRUE
+                     AND COALESCE(audit_override,FALSE)=FALSE ORDER BY youtube_channel_id""",
+                [niche_id],
+            ).fetchall()
+        conn.execute(
+            """UPDATE niche_audit_runs SET status='running',total_count=?,current_count=0,
+                      message='Auditing channel evidence.',last_error=NULL WHERE id=?""",
+            [len(rows), run_id],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    labels = {str(row[0]): (str(row[1]) if row[1] is not None else None) for row in rows}
+    failures: list[dict[str, str]] = []
+    with ThreadPoolExecutor(max_workers=AUDIT_CONCURRENCY, thread_name_prefix="niche-audit") as executor:
+        futures = {executor.submit(_audit_channel, channel_id, identity): channel_id for channel_id in labels}
+        for current, future in enumerate(as_completed(futures), start=1):
+            channel_id = futures[future]
+            try:
+                result = future.result()
+            except Exception as exc:
+                result = {
+                    "channel": {"channel_id": channel_id, "name": channel_id, "subscribers": 0},
+                    "verdict": "UNSURE", "failed_check": "evidence",
+                    "reason": _clean_reason(exc),
+                    "evidence": {"format": "unknown", "last_upload_at": None},
+                    "model": AUDIT_MODEL, "cost_usd": 0.0, "latency_seconds": 0.0,
+                }
+                failures.append({"channel_id": channel_id, "error": _clean_reason(exc)})
+            _save_result(run_id, niche_id, labels[channel_id], result)
+            progress = get_db()
+            try:
+                progress.execute(
+                    "UPDATE niche_audit_runs SET current_count=?,message=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    [current, f"Audited {current} of {len(labels)} channels.", run_id],
+                )
+                progress.commit()
+            finally:
+                progress.close()
+
+    conn = get_db()
+    try:
+        counts = {str(row[0]): int(row[1]) for row in conn.execute(
+            "SELECT verdict,COUNT(*) FROM niche_channel_audits WHERE run_id=? GROUP BY verdict", [run_id]
+        ).fetchall()}
+        passed, failed, unsure = counts.get("PASS", 0), counts.get("FAIL", 0), counts.get("UNSURE", 0)
+        total = passed + failed + unsure
+        quality_alert = bool(scope == "members" and total and failed / total > AUDIT_FAIL_ALARM_RATE)
+        if scope == "members":
+            result_rows = conn.execute(
+                "SELECT youtube_channel_id,verdict,failed_check,reason FROM niche_channel_audits WHERE run_id=?",
+                [run_id],
+            ).fetchall()
+            for channel_id, verdict, failed_check, reason in result_rows:
+                if str(verdict) == "PASS":
+                    conn.execute(
+                        """UPDATE niche_channels SET audit_status='passed',audit_failed_check=NULL,audit_reason=?,
+                                  audit_run_id=?,audited_at=CURRENT_TIMESTAMP,
+                                  pending_audit=CASE WHEN ? THEN TRUE ELSE FALSE END
+                           WHERE niche_id=? AND youtube_channel_id=? AND COALESCE(audit_override,FALSE)=FALSE""",
+                        [reason, run_id, quality_alert, niche_id, channel_id],
+                    )
+                elif str(verdict) == "FAIL":
+                    conn.execute(
+                        """UPDATE niche_channels SET audit_status='failed',audit_failed_check=?,audit_reason=?,
+                                  audit_run_id=?,audited_at=CURRENT_TIMESTAMP,pending_audit=FALSE,
+                                  admin_exclude=TRUE,admin_include=FALSE,exclude_reason=?
+                           WHERE niche_id=? AND youtube_channel_id=? AND COALESCE(audit_override,FALSE)=FALSE""",
+                        [failed_check, reason, run_id, f"Audit failed ({failed_check}): {reason}", niche_id, channel_id],
+                    )
+                else:
+                    conn.execute(
+                        """UPDATE niche_channels SET audit_status='unsure',audit_failed_check=?,audit_reason=?,
+                                  audit_run_id=?,audited_at=CURRENT_TIMESTAMP,pending_audit=TRUE
+                           WHERE niche_id=? AND youtube_channel_id=? AND COALESCE(audit_override,FALSE)=FALSE""",
+                        [failed_check, reason, run_id, niche_id, channel_id],
+                    )
+            conn.execute(
+                "UPDATE niches SET quality_alert=?,quality_alert_audit_run_id=? WHERE id=?",
+                [quality_alert, run_id if quality_alert else None, niche_id],
+            )
+            if growth_revision is not None:
+                conn.execute(
+                    """UPDATE niche_growth_runs SET quality_alert=?,audit_run_id=?
+                       WHERE niche_id=? AND revision=?""",
+                    [quality_alert, run_id, niche_id, growth_revision],
+                )
+        duration = time.monotonic() - started
+        total_cost = float((conn.execute(
+            "SELECT COALESCE(SUM(cost_usd),0) FROM niche_channel_audits WHERE run_id=?", [run_id]
+        ).fetchone() or [0])[0] or 0)
+        conn.execute(
+            """UPDATE niche_audit_runs SET status='completed',current_count=?,pass_count=?,fail_count=?,
+                      unsure_count=?,quality_alert=?,publish_blocked=?,total_cost_usd=?,duration_seconds=?,
+                      message='Audit complete.',completed_at=CURRENT_TIMESTAMP WHERE id=?""",
+            [total, passed, failed, unsure, quality_alert, quality_alert, total_cost, duration, run_id],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {
+        "run_id": run_id, "scope": scope, "pass": passed, "fail": failed, "unsure": unsure,
+        "quality_alert": quality_alert, "publish_blocked": quality_alert,
+        "cost_usd": total_cost, "duration_seconds": duration, "evidence_errors": failures,
+    }
+
+
+def run_pending_audit(niche_id: Any, *, growth_revision: int | None = None) -> dict[str, Any]:
+    conn = get_db_readonly()
+    try:
+        identity = latest_niche_identity(conn, niche_id)
+        total = int((conn.execute(
+            """SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels
+               WHERE niche_id=? AND COALESCE(pending_audit,FALSE)=TRUE
+                 AND COALESCE(audit_override,FALSE)=FALSE""", [niche_id]
+        ).fetchone() or [0])[0] or 0)
+    finally:
+        conn.close()
+    if not identity:
+        raise NicheAuditError("Build the niche identity before auditing channels.")
+    run_id = _new_run(niche_id, int(identity["version"]), "members", total, growth_revision=growth_revision)
+    return _execute(niche_id, run_id, "members", growth_revision)
+
+
+def run_label_audit(niche_id: Any) -> dict[str, Any]:
+    conn = get_db_readonly()
+    try:
+        identity = latest_niche_identity(conn, niche_id)
+        total = int((conn.execute(
+            "SELECT COUNT(*) FROM niche_labels WHERE niche_id=?", [niche_id]
+        ).fetchone() or [0])[0] or 0)
+    finally:
+        conn.close()
+    if not identity or not total:
+        raise NicheAuditError("Identity and test labels are required for an auditor test.")
+    run_id = _new_run(niche_id, int(identity["version"]), "test", total)
+    return _execute(niche_id, run_id, "test")
+
+
+def enqueue_audit(niche_id: Any, user_id: str, *, include_test: bool = True) -> dict[str, Any]:
+    conn = get_db_readonly()
+    try:
+        active = conn.execute(
+            "SELECT id,status FROM niche_audit_runs WHERE niche_id=? AND status IN ('queued','running') LIMIT 1",
+            [niche_id],
+        ).fetchone()
+        identity = latest_niche_identity(conn, niche_id)
+        owner = conn.execute(
+            """SELECT CAST(b.owner_user_id AS VARCHAR) FROM niches n
+               JOIN shorts_brands b ON CAST(b.id AS VARCHAR)=CAST(n.owner_brand_id AS VARCHAR)
+               WHERE n.id=? LIMIT 1""", [niche_id],
+        ).fetchone()
+        total = int((conn.execute(
+            "SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels WHERE niche_id=? AND COALESCE(pending_audit,FALSE)=TRUE",
+            [niche_id],
+        ).fetchone() or [0])[0] or 0)
+    finally:
+        conn.close()
+    if active:
+        return {"kind": "existing", "run_id": str(active[0]), "status": str(active[1])}
+    if not identity:
+        raise NicheAuditError("Build the niche identity before auditing channels.")
+    run_id = _new_run(niche_id, int(identity["version"]), "members", total, user_id=user_id, status="queued")
+    job = enqueue_worker_job(
+        user_id=str((owner or [user_id])[0] or user_id), job_type=JOB_TYPE_NICHE_AUDIT,
+        payload={"niche_id": str(niche_id), "run_id": run_id, "include_test": bool(include_test),
+                 "job_origin": "niche_audit"},
+        input_hash=hashlib.sha256(f"niche-audit:{run_id}".encode()).hexdigest(), priority=5,
+    )
+    return {"kind": job.get("kind"), "run_id": run_id, "job": job.get("job")}
+
+
+def execute_queued_audit(niche_id: Any, run_id: str, *, include_test: bool = True) -> dict[str, Any]:
+    members = _execute(niche_id, run_id, "members")
+    test = run_label_audit(niche_id) if include_test else None
+    return {"members": members, "test": test}
+
+
+def mark_audit_failed(run_id: str, error: Exception) -> None:
+    conn = get_db()
+    try:
+        conn.execute(
+            """UPDATE niche_audit_runs SET status='failed',last_error=?,message='Audit failed.',
+                      completed_at=CURRENT_TIMESTAMP WHERE id=?""",
+            [_clean_reason(error), run_id],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def publish_blocked_audit(niche_id: Any, run_id: str) -> int:
+    conn = get_db()
+    try:
+        run = conn.execute(
+            "SELECT publish_blocked FROM niche_audit_runs WHERE id=? AND niche_id=? AND scope='members'",
+            [run_id, niche_id],
+        ).fetchone()
+        if not run or not bool(run[0]):
+            raise NicheAuditError("This audit has no blocked PASS results to publish.")
+        result = conn.execute(
+            """UPDATE niche_channels nc SET pending_audit=FALSE,updated_at=CURRENT_TIMESTAMP
+               FROM niche_channel_audits a WHERE a.run_id=? AND a.niche_id=? AND a.verdict='PASS'
+                 AND nc.niche_id=a.niche_id AND nc.youtube_channel_id=a.youtube_channel_id
+                 AND nc.audit_run_id=? AND COALESCE(nc.audit_override,FALSE)=FALSE""",
+            [run_id, niche_id, run_id],
+        )
+        conn.execute("UPDATE niche_audit_runs SET publish_blocked=FALSE WHERE id=?", [run_id])
+        conn.execute(
+            "UPDATE niches SET quality_alert=FALSE,quality_alert_audit_run_id=NULL WHERE id=?", [niche_id]
+        )
+        conn.execute(
+            "UPDATE niche_growth_runs SET quality_alert=FALSE WHERE niche_id=? AND audit_run_id=?",
+            [niche_id, run_id],
+        )
+        conn.commit()
+        return int(result.rowcount or 0)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def load_audit_dashboard(conn: Any, niche_id: Any) -> dict[str, Any]:
+    runs = conn.execute(
+        """SELECT id,scope,status,total_count,current_count,pass_count,fail_count,unsure_count,
+                  quality_alert,publish_blocked,total_cost_usd,duration_seconds,model,created_at,
+                  completed_at,last_error
+           FROM niche_audit_runs WHERE niche_id=? ORDER BY created_at DESC LIMIT 20""", [niche_id]
+    ).fetchall()
+    items = [{
+        "id": str(row[0]), "scope": str(row[1]), "status": str(row[2]), "total": int(row[3] or 0),
+        "current": int(row[4] or 0), "pass": int(row[5] or 0), "fail": int(row[6] or 0),
+        "unsure": int(row[7] or 0), "quality_alert": bool(row[8]), "publish_blocked": bool(row[9]),
+        "cost_usd": float(row[10] or 0), "duration_seconds": float(row[11] or 0),
+        "model": str(row[12] or ""), "created_at": row[13], "completed_at": row[14],
+        "last_error": str(row[15] or ""),
+    } for row in runs]
+    latest_members = next((item for item in items if item["scope"] == "members"), None)
+    latest_test = next((item for item in items if item["scope"] == "test" and item["status"] == "completed"), None)
+    test_accuracy = None
+    false_in: list[dict[str, Any]] = []
+    false_out: list[dict[str, Any]] = []
+    if latest_test:
+        rows = conn.execute(
+            "SELECT youtube_channel_id,channel_name,expected_label,verdict,failed_check,reason FROM niche_channel_audits WHERE run_id=?",
+            [latest_test["id"]],
+        ).fetchall()
+        decided = [row for row in rows if str(row[3]) in {"PASS", "FAIL"}]
+        correct = sum((str(row[2]) == "IN") == (str(row[3]) == "PASS") for row in decided)
+        test_accuracy = (correct / len(decided)) if decided else None
+        false_in = [{"channel_id": str(row[0]), "name": str(row[1]), "reason": str(row[5])}
+                    for row in decided if str(row[2]) == "OUT" and str(row[3]) == "PASS"]
+        false_out = [{"channel_id": str(row[0]), "name": str(row[1]), "reason": str(row[5])}
+                     for row in decided if str(row[2]) == "IN" and str(row[3]) == "FAIL"]
+    results = []
+    if latest_members:
+        rows = conn.execute(
+            """SELECT youtube_channel_id,channel_name,verdict,failed_check,reason,subscriber_count,
+                      evidence_format,cost_usd,latency_seconds FROM niche_channel_audits
+               WHERE run_id=? ORDER BY verdict,lower(channel_name)""", [latest_members["id"]]
+        ).fetchall()
+        results = [{"channel_id": str(row[0]), "name": str(row[1]), "verdict": str(row[2]),
+                    "failed_check": str(row[3] or ""), "reason": str(row[4] or ""),
+                    "subscribers": int(row[5] or 0), "format": str(row[6] or ""),
+                    "cost_usd": float(row[7] or 0), "latency_seconds": float(row[8] or 0)} for row in rows]
+    judge_run = conn.execute(
+        """SELECT summary_json FROM niche_judge_runs WHERE niche_id=? AND COALESCE(run_type,'test')='test'
+           AND status='completed' ORDER BY created_at DESC LIMIT 1""", [niche_id]
+    ).fetchone()
+    return {
+        "runs": items, "latest_members": latest_members, "results": results,
+        "latest_test": latest_test, "test_accuracy": test_accuracy,
+        "false_in": false_in, "false_out": false_out,
+        "judge_summary": _json_value(judge_run[0], {}) if judge_run else {},
+        "active": any(item["status"] in {"queued", "running"} for item in items),
+    }

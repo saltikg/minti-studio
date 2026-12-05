@@ -1,0 +1,71 @@
+from pathlib import Path
+
+from app.video_shorts.services import niche_auditor
+
+
+def _channel(*, recent=True):
+    published = "2026-12-04T12:00:00Z" if recent else "2025-01-01T12:00:00Z"
+    videos = [
+        {"title": f"Video {index}", "published_at": published, "description": "Details", "duration_s": 600}
+        for index in range(30)
+    ]
+    return {
+        "channel_id": "UCtest", "name": "Test Creator", "description": "Bio https://creator.example/about",
+        "subscribers": 12000, "videos": videos, "shorts": [], "uploads": videos,
+    }
+
+
+def test_auditor_uses_strict_independent_prompt(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(niche_auditor, "_channel_input", lambda session, channel_id: _channel())
+
+    def fake_judge(model, system, user, max_tokens=500):
+        seen.update(model=model, system=system, user=user)
+        return {"verdict": "PASS", "failed_check": "none", "reason": "Primary individual creator fit."}, .02
+
+    monkeypatch.setattr(niche_auditor, "_judge", fake_judge)
+    result = niche_auditor._audit_channel("UCtest", {
+        "summary": "Test niche", "topics": [], "core_terms": [], "exclusions": ["pregnancy"],
+        "person_types": ["educator"], "language": "English", "format": {"individual": True},
+    })
+    assert result["verdict"] == "PASS"
+    assert result["evidence"]["format"] == "long_form"
+    assert len(seen["user"]["channel"]["last_30_titles"]) == 30
+    assert seen["user"]["channel"]["about_links"] == ["https://creator.example/about"]
+    assert "independent quality auditor" in seen["system"]
+    assert "explicitly test every supplied exclusion" in seen["system"]
+
+
+def test_inactive_channel_fails_without_llm(monkeypatch):
+    monkeypatch.setattr(niche_auditor, "_channel_input", lambda session, channel_id: _channel(recent=False))
+    monkeypatch.setattr(
+        niche_auditor, "_judge",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("LLM must not run")),
+    )
+    result = niche_auditor._audit_channel("UCtest", {})
+    assert result["verdict"] == "FAIL"
+    assert result["failed_check"] == "activity"
+    assert result["cost_usd"] == 0
+
+
+def test_short_only_evidence_uses_thirty_short_titles():
+    channel = _channel()
+    channel["videos"] = channel["videos"][:4]
+    channel["shorts"] = [
+        {"title": f"Short {index}", "published_at": "2026-12-04T12:00:00Z", "description": "Short details"}
+        for index in range(30)
+    ]
+    channel["uploads"] = channel["shorts"]
+    evidence = niche_auditor._audit_evidence(channel)
+    assert evidence["format"] == "shorts_only"
+    assert len(evidence["titles"]) == 30
+
+
+def test_auditor_migration_and_build_hook_exist():
+    migration = Path("scripts/add_niche_auditor_20261205.sql").read_text()
+    build = Path("app/video_shorts/services/brand_owned_niches.py").read_text()
+    assert "CREATE TABLE IF NOT EXISTS niche_audit_runs" in migration
+    assert "CREATE TABLE IF NOT EXISTS niche_channel_audits" in migration
+    assert "quality_alert" in migration
+    assert "run_pending_audit" in build
+    assert 'stage="audit"' in build

@@ -603,6 +603,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         raise BrandNicheError("Brand-owned niche not found.")
     identity = None
     growth_report = None
+    audit_report = None
     identity_duration = 0.0
     if bool(niche[1]):
         update_niche_build_progress(
@@ -631,6 +632,22 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         growth_report = run_candidate_discovery(
             niche_id, revision, identity,
             progress=lambda **values: update_niche_build_progress(niche_id, **values),
+        )
+        update_niche_build_progress(
+            niche_id, stage="audit", current=0, total=channel_count,
+            message="Running the independent niche quality audit.",
+        )
+        from app.video_shorts.services.niche_auditor import run_pending_audit
+
+        audit_report = run_pending_audit(niche_id, growth_revision=revision)
+        update_niche_build_progress(
+            niche_id, stage="audit",
+            current=int(audit_report.get("pass", 0)) + int(audit_report.get("fail", 0))
+                    + int(audit_report.get("unsure", 0)),
+            total=int(audit_report.get("pass", 0)) + int(audit_report.get("fail", 0))
+                  + int(audit_report.get("unsure", 0)),
+            message=("Audit complete; publishing is blocked by a quality alert."
+                     if audit_report.get("quality_alert") else "Audit complete."),
         )
         conn = get_db_readonly()
         try:
@@ -695,6 +712,17 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
                          "duration_seconds": identity_duration},
             "weekly": {"in": channel_count, "out": channel_count, "youtube_units": 0,
                        "llm_cost_usd": 0, "duration_seconds": time.monotonic() - weekly_started},
+            "audit": {
+                "in": (int(audit_report.get("pass", 0)) + int(audit_report.get("fail", 0))
+                       + int(audit_report.get("unsure", 0))) if audit_report else 0,
+                "out": int(audit_report.get("pass", 0)) if audit_report else 0,
+                "passed": int(audit_report.get("pass", 0)) if audit_report else 0,
+                "failed": int(audit_report.get("fail", 0)) if audit_report else 0,
+                "unsure": int(audit_report.get("unsure", 0)) if audit_report else 0,
+                "youtube_units": 0,
+                "llm_cost_usd": float(audit_report.get("cost_usd", 0)) if audit_report else 0,
+                "duration_seconds": float(audit_report.get("duration_seconds", 0)) if audit_report else 0,
+            },
         })
     conn = get_db()
     try:
@@ -721,6 +749,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         "channels": channel_refresh, "own_channel": own_channel,
         "identity": identity,
         "growth": growth_report,
+        "audit": audit_report,
         "rows": len(result.get("rows") or []),
         "ideas": ideas, "optional_errors": optional_errors,
     })
