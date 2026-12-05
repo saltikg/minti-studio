@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from app.video_shorts.services import niche_judges
 
@@ -18,7 +19,7 @@ def _identity():
 
 
 def _channel():
-    return {
+    channel = {
         "channel_id": "UC123", "name": "Example", "description": "Focused expert",
         "subscribers": 5000,
         "videos": [{
@@ -26,6 +27,9 @@ def _channel():
             "published_at": datetime.now(timezone.utc).isoformat(),
         }] * 30,
     }
+    channel["uploads"] = channel["videos"]
+    channel["shorts"] = []
+    return channel
 
 
 def test_agreeing_judges_skip_tiebreaker_and_compute_rubric(monkeypatch):
@@ -76,10 +80,110 @@ def test_topic_share_classifier_returns_stored_title_evidence(monkeypatch):
         lambda *args, **kwargs: ({"results": [{"index": index, "on_topic": index % 2 == 0,
                                                 "reason": "classified"} for index in range(15)]}, .01),
     )
-    result = niche_judges._classify_topic_share(_channel(), _identity())
+    result = niche_judges._classify_topic_share(_channel()["videos"], _identity())
     assert len(result["results"]) == 15
     assert result["share"] == 8 / 15
     assert result["results"][0]["title"] == "A focused title"
+
+
+def test_no_titles_returns_null_share_without_classifier_call(monkeypatch):
+    monkeypatch.setattr(niche_judges, "_judge", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError()))
+    result = niche_judges._classify_topic_share([], _identity())
+    assert result == {"results": [], "share": None, "model": None, "cost_usd": 0.0}
+
+
+def test_fewer_than_five_long_form_titles_uses_shorts_and_upload_activity():
+    now = datetime.now(timezone.utc).isoformat()
+    channel = _channel()
+    channel["videos"] = channel["videos"][:4]
+    channel["shorts"] = [{"title": f"Short {index}", "published_at": now, "description": ""}
+                         for index in range(20)]
+    channel["uploads"] = channel["videos"] + channel["shorts"]
+    plan = niche_judges._evidence_plan(channel)
+    assert plan["format"] == "shorts_only"
+    assert len(plan["videos"]) == 15
+    assert plan["active_ok"] is True
+    assert plan["has_long_form_last_60"] is True
+
+
+def test_null_share_skips_share_rule(monkeypatch):
+    outputs = iter([
+        ({"score": 90, "verdict": "IN", "reason": "Fit."}, .01),
+        ({"topic_match": 45, "person_format_match": 25, "exclusion_hit": 0,
+          "language": 20, "reason": "Fit."}, .02),
+    ])
+    monkeypatch.setattr(niche_judges, "_judge", lambda *args, **kwargs: next(outputs))
+    result = niche_judges._run_judges(_channel(), _identity(), on_topic_share=None)
+    assert result["final_verdict"] == "IN"
+    assert "Forced OUT" not in result["decision_reason"]
+
+
+def test_evaluation_separates_niche_membership_from_outreach(monkeypatch):
+    channel = _channel()
+    channel["videos"] = []
+    channel["shorts"] = [{"title": "A focused short", "published_at": datetime.now(timezone.utc).isoformat(),
+                          "description": ""}] * 15
+    channel["uploads"] = channel["shorts"]
+    monkeypatch.setattr(niche_judges, "_channel_input", lambda *_args: channel)
+    monkeypatch.setattr(
+        niche_judges, "_classify_topic_share",
+        lambda *_args: {"results": [], "share": .8, "model": "topic", "cost_usd": .01},
+    )
+    monkeypatch.setattr(
+        niche_judges, "_run_judges",
+        lambda *_args, **_kwargs: {"final_verdict": "IN", "cost_usd": .02},
+    )
+    _channel_row, result, _size_ok, active_ok = niche_judges._evaluate_channel("UC123", _identity(), {})
+    assert active_ok is True
+    assert result["niche_member"] is True
+    assert result["evidence_format"] == "shorts_only"
+    assert result["outreach_eligible"] is False
+    assert result["latency_seconds"] >= 0
+
+
+def test_inactive_channel_skips_topic_share(monkeypatch):
+    old = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    channel = _channel()
+    channel["videos"] = []
+    channel["shorts"] = [{"title": "Old short", "published_at": old, "description": ""}] * 15
+    channel["uploads"] = channel["shorts"]
+    monkeypatch.setattr(niche_judges, "_channel_input", lambda *_args: channel)
+    monkeypatch.setattr(
+        niche_judges, "_classify_topic_share",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("classifier must not run")),
+    )
+    monkeypatch.setattr(
+        niche_judges, "_run_judges",
+        lambda *_args, **kwargs: {"final_verdict": "IN", "cost_usd": 0,
+                                  "on_topic_share": kwargs["on_topic_share"]},
+    )
+    _channel_row, result, _size_ok, active_ok = niche_judges._evaluate_channel("UC123", _identity(), {})
+    assert active_ok is False
+    assert result["on_topic_share"] is None
+    assert result["outreach_eligible"] is False
+
+
+def test_openai_429_is_retried(monkeypatch):
+    class RateLimited(Exception):
+        status_code = 429
+
+    calls = {"count": 0}
+
+    def create(**_kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RateLimited()
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"score": 90}'))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(niche_judges, "_openai_client", client)
+    monkeypatch.setattr(niche_judges.time, "sleep", lambda _seconds: None)
+    result, _cost = niche_judges._judge("gpt-4.1-mini", "system", {})
+    assert result["score"] == 90
+    assert calls["count"] == 2
 
 
 def test_low_topic_share_forces_out_even_when_judges_agree_in(monkeypatch):
@@ -142,6 +246,9 @@ def test_judge_implementation_and_prompts_are_niche_generic():
     assert "women's hormones" not in source
     assert "subscriber size or activity" in source
     assert "unless the identity explicitly lists them" in source
+    assert "classify by meaning, not literal keyword matching" in source
+    assert "shorts-only creators may belong as niche peers" in source
+    assert "max_workers=judge_concurrency" in source
 
 
 def test_migration_contains_run_and_channel_judgment_storage():
@@ -154,3 +261,7 @@ def test_migration_contains_run_and_channel_judgment_storage():
     assert "on_topic_share" in iteration
     assert "title_topic_results_json" in iteration
     assert "judge_topic_out_threshold" in iteration
+    fixes = Path("scripts/add_niche_judges_stage3_fixes_20261205.sql").read_text()
+    assert "niche_member BOOLEAN" in fixes
+    assert "outreach_eligible BOOLEAN" in fixes
+    assert "latency_seconds" in fixes

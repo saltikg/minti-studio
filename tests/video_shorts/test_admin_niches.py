@@ -102,6 +102,8 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert 'name="person_types"' in template
     assert 'name="judge_topic_out_threshold"' in template
     assert "Topic share" in template
+    assert "Niche member" in template
+    assert "Outreach eligible" in template
 
 
 def test_manual_email_route_saves_commits_and_returns_to_outreach(monkeypatch):
