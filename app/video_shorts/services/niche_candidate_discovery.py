@@ -460,6 +460,19 @@ def _existing_exclusions(conn: Any, niche_id: Any) -> set[str]:
     return output
 
 
+def _reusable_candidates(conn: Any, niche_id: Any) -> dict[str, dict[str, Any]]:
+    rows = conn.execute(
+        """SELECT youtube_channel_id,sources_json FROM niche_growth_candidates
+           WHERE niche_id=? ORDER BY created_at,youtube_channel_id""",
+        [niche_id],
+    ).fetchall()
+    output: dict[str, dict[str, Any]] = {}
+    for channel_id, sources in rows:
+        for source in _json(sources, []):
+            _add_candidate(output, channel_id, str(source))
+    return output
+
+
 def _member_context(conn: Any, niche_id: Any) -> tuple[Any, list[str], int]:
     snapshot_row = conn.execute(
         "SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?", [niche_id]
@@ -598,6 +611,7 @@ def run_candidate_discovery(
         }
         snapshot, member_ids, member_count = _member_context(conn, niche_id)
         excluded = _existing_exclusions(conn, niche_id)
+        reusable_candidates = _reusable_candidates(conn, niche_id)
     finally:
         conn.close()
     growth_run_id, judge_run_id = _new_runs(niche_id, revision, identity_version)
@@ -607,7 +621,7 @@ def run_candidate_discovery(
                     for source in ("keywords", "snowball", "guests")},
         "queries": [], "guest_searches": [], "accepted": [], "unsure": [],
         "prefilter_rejected": {}, "starting_members": member_count, "ending_members": member_count,
-        "target_size": settings["target_size"],
+        "target_size": settings["target_size"], "reused_candidates": False,
     }
     stop_reason = "sources_exhausted"
     client = YoutubeBuildClient(budget)
@@ -620,7 +634,13 @@ def run_candidate_discovery(
             queries = _generate_queries(identity, budget)
             if progress:
                 progress(stage="candidates", current=0, total=0, message="Candidates (0 found / 0 prefiltered / 0 judged)")
-            _search_keywords(client, queries, candidates, report)
+            try:
+                _search_keywords(client, queries, candidates, report)
+            except YoutubeQuotaCapExceeded:
+                if not reusable_candidates:
+                    raise
+                candidates.update(reusable_candidates)
+                report["reused_candidates"] = True
             _featured_channels(client, member_ids, candidates, report)
 
             member_metadata = _channel_metadata(client, member_ids[:20]) if member_ids else {}

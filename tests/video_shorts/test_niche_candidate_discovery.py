@@ -84,6 +84,22 @@ def test_unavailable_featured_sections_do_not_fail_discovery():
     assert candidates == {}
 
 
+def test_failed_build_candidates_can_be_reused_after_search_quota_exhaustion():
+    class Result:
+        def fetchall(self):
+            return [("UCone", '["keywords"]'), ("UCtwo", ["snowball", "guests"])]
+
+    class Connection:
+        def execute(self, sql, params):
+            assert "niche_growth_candidates" in sql
+            assert params == [6]
+            return Result()
+
+    candidates = discovery._reusable_candidates(Connection(), 6)
+    assert candidates["UCone"]["sources"] == ["keywords"]
+    assert candidates["UCtwo"]["sources"] == ["snowball", "guests"]
+
+
 def test_customer_pool_hides_pending_audit_channels():
     niche = {"owner_type": "brand"}
     visible = {"youtube_channel_id": "UC1", "title": "Visible", "subscriber_count": 10, "admin_exclude": False}
