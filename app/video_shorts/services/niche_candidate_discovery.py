@@ -21,6 +21,7 @@ from app.video_shorts.services.niche_judges import (
     _save_judgment,
 )
 from app.video_shorts.services.youtube_quota import (
+    YoutubeQuotaCapExceeded,
     record_youtube_data_api_call,
     research_youtube_api_key,
     require_youtube_quota_available,
@@ -217,10 +218,13 @@ def _featured_channels(
     client: YoutubeBuildClient, member_ids: list[str], candidates: dict[str, dict[str, Any]], report: dict[str, Any],
 ) -> None:
     for member_id in member_ids:
-        payload = client.get(
-            "channelSections", "channelSections.list",
-            {"part": "snippet,contentDetails", "channelId": member_id},
-        )
+        try:
+            payload = client.get(
+                "channelSections", "channelSections.list",
+                {"part": "snippet,contentDetails", "channelId": member_id},
+            )
+        except requests.RequestException:
+            continue
         for item in payload.get("items") or []:
             snippet = item.get("snippet") or {}
             if str(snippet.get("type") or "") != "multipleChannels":
@@ -236,11 +240,14 @@ def _search_guests(
         # Keep enough build quota to batch-resolve and inspect several hundred candidates.
         if client.budget.youtube_remaining < SEARCH_UNIT_COST + 850:
             break
-        payload = client.get(
-            "search", "search.list",
-            {"part": "snippet", "q": name, "type": "channel", "maxResults": 5},
-            units=SEARCH_UNIT_COST,
-        )
+        try:
+            payload = client.get(
+                "search", "search.list",
+                {"part": "snippet", "q": name, "type": "channel", "maxResults": 5},
+                units=SEARCH_UNIT_COST,
+            )
+        except YoutubeQuotaCapExceeded:
+            break
         before = len(candidates)
         for item in payload.get("items") or []:
             identifier = item.get("id") or {}
@@ -621,7 +628,10 @@ def run_candidate_discovery(
                 item = member_metadata.get(member_id)
                 if not item:
                     continue
-                enriched = _enrich_channel(client, item)
+                try:
+                    enriched = _enrich_channel(client, item)
+                except requests.RequestException:
+                    continue
                 enriched_members.append(enriched)
             guest_input = [
                 {"channel": item["name"], "titles": [video["title"] for video in item["uploads"][:15]],
@@ -654,6 +664,15 @@ def run_candidate_discovery(
                 except BuildBudgetExhausted:
                     stop_reason = "youtube_budget"
                     break
+                except requests.RequestException:
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate,
+                        status="prefilter_rejected", reason="youtube_unavailable",
+                    )
+                    report["prefilter_rejected"]["youtube_unavailable"] = (
+                        report["prefilter_rejected"].get("youtube_unavailable", 0) + 1
+                    )
+                    continue
                 reason = _prefilter_reason(channel, settings, identity)
                 if reason:
                     _persist_candidate(niche_id, growth_run_id, candidate, status="prefilter_rejected", channel=channel, reason=reason)

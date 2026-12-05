@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import requests
 
 from app.video_shorts.services import niche_candidate_discovery as discovery
 from app.video_shorts.services import niche_judges
@@ -73,6 +74,16 @@ def test_build_budget_never_allows_an_over_budget_call():
         budget.add_llm(.06)
 
 
+def test_unavailable_featured_sections_do_not_fail_discovery():
+    class Client:
+        def get(self, *_args, **_kwargs):
+            raise requests.HTTPError("unavailable")
+
+    candidates = {}
+    discovery._featured_channels(Client(), ["UCbad"], candidates, {})
+    assert candidates == {}
+
+
 def test_customer_pool_hides_pending_audit_channels():
     niche = {"owner_type": "brand"}
     visible = {"youtube_channel_id": "UC1", "title": "Visible", "subscriber_count": 10, "admin_exclude": False}
@@ -92,3 +103,4 @@ def test_stage4_is_generic_and_migration_has_required_storage():
     assert "pending_audit" in migration
     assert "CREATE TABLE IF NOT EXISTS niche_growth_runs" in migration
     assert "CREATE TABLE IF NOT EXISTS niche_growth_candidates" in migration
+    assert 'reason="youtube_unavailable"' in source
