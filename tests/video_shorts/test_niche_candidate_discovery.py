@@ -156,3 +156,65 @@ def test_stage4_is_generic_and_migration_has_required_storage():
     assert "CREATE TABLE IF NOT EXISTS niche_growth_runs" in migration
     assert "CREATE TABLE IF NOT EXISTS niche_growth_candidates" in migration
     assert 'reason="youtube_unavailable"' in source
+
+
+def test_stage5_migration_and_learning_loop_are_generic():
+    source = Path("app/video_shorts/services/niche_candidate_discovery.py").read_text().lower()
+    migration = Path("scripts/add_niche_learning_loop_20261205.sql").read_text()
+    assert "menopause" not in source
+    assert "MAX_KEYWORD_ROUNDS = 3" in Path("app/video_shorts/services/niche_candidate_discovery.py").read_text()
+    assert "CREATE TABLE IF NOT EXISTS niche_growth_yields" in migration
+    assert "youtube_units" in migration and "llm_cost_usd" in migration
+
+
+def test_description_collaborators_resolve_links_and_mentions():
+    class Budget:
+        youtube_remaining = 100
+
+    class Client:
+        budget = Budget()
+
+        def get(self, endpoint, method, params, **_kwargs):
+            assert endpoint == "channels"
+            assert method == "channels.list"
+            return {"items": [{"id": "UCresolved123456789012345"}]}
+
+    candidates = {}
+    performance = {}
+    members = [{
+        "description": "With @peercreator and https://youtube.com/channel/UCdirect1234567890123456",
+        "uploads": [],
+    }]
+    stats = discovery._description_collaborators(
+        Client(), members, candidates, round_number=2, performance=performance,
+    )
+    assert stats["direct_links"] == 1
+    assert stats["handles_resolved"] == 1
+    assert "UCdirect1234567890123456" in candidates
+    assert "UCresolved123456789012345" in candidates
+    assert all(item["round"] == 2 for candidate in candidates.values() for item in candidate["attributions"])
+
+
+def test_daily_niche_cap_blocks_call_before_api(monkeypatch):
+    budget = discovery.BuildBudget(youtube_limit=3000, llm_limit=5)
+    client = discovery.YoutubeBuildClient(budget)
+    monkeypatch.setattr(discovery, "niche_daily_youtube_cap", lambda: 4000)
+    monkeypatch.setattr(discovery, "niche_daily_youtube_used", lambda: 3950)
+    try:
+        with pytest.raises(discovery.NicheDailyBudgetExhausted):
+            client.get("search", "search.list", {}, units=100)
+    finally:
+        client.close()
+
+
+def test_keyword_performance_tracks_yield_and_cost():
+    performance = {}
+    candidate = {"sources": ["keywords"], "source_details": ["core problem"],
+                 "attributions": [{"round": 1, "source": "keywords", "detail": "core problem"}]}
+    discovery._credit_candidate(performance, candidate, "judged")
+    discovery._credit_candidate(performance, candidate, "accepted")
+    discovery._credit_candidate(performance, candidate, "llm_cost_usd", .02)
+    row = performance[(1, "keywords", "core problem")]
+    assert row["judged"] == 1
+    assert row["accepted"] == 1
+    assert row["llm_cost_usd"] == pytest.approx(.02)
