@@ -102,6 +102,40 @@ def test_failed_build_candidates_can_be_reused_after_search_quota_exhaustion():
     assert candidates["UCtwo"]["sources"] == ["snowball", "guests"]
 
 
+def test_completed_revision_is_reused_without_spending_again(monkeypatch):
+    class Result:
+        def __init__(self, row=None):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class Connection:
+        def execute(self, sql, _params=None):
+            if "FROM niches" in sql:
+                return Result((100, 1000, 100000, "en", 3000, 5.0, .25, .4, 75))
+            if "COUNT(DISTINCT youtube_channel_id)" in sql:
+                return Result(("2026-12-04", [], 6))
+            if "status='completed'" in sql:
+                return Result(({"stop_reason": "sources_exhausted", "accepted": []},))
+            if "SUM(youtube_units)" in sql:
+                return Result((0, 0.0))
+            return Result(None)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(discovery, "get_db_readonly", Connection)
+    monkeypatch.setattr(discovery, "_member_context", lambda *_args: ("2026-12-04", [], 6))
+    monkeypatch.setattr(discovery, "_existing_exclusions", lambda *_args: set())
+    monkeypatch.setattr(discovery, "_reusable_candidates", lambda *_args: {})
+    monkeypatch.setattr(discovery, "_new_runs", lambda *_args: (_ for _ in ()).throw(AssertionError("must reuse")))
+
+    result = discovery.run_candidate_discovery(6, 4, {"version": 3, "payload": _identity()})
+
+    assert result["stop_reason"] == "sources_exhausted"
+
+
 def test_customer_pool_hides_pending_audit_channels():
     niche = {"owner_type": "brand"}
     visible = {"youtube_channel_id": "UC1", "title": "Visible", "subscriber_count": 10, "admin_exclude": False}

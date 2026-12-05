@@ -544,14 +544,19 @@ def _finish_runs(
         conn.close()
 
 
-def _fail_runs(growth_run_id: str, judge_run_id: str, error: Exception) -> None:
+def _fail_runs(
+    growth_run_id: str, judge_run_id: str, error: Exception,
+    budget: BuildBudget | None = None, duration: float | None = None,
+) -> None:
     message = " ".join(str(error or "Candidate discovery failed").split())[:1000]
     conn = get_db()
     try:
         conn.execute(
-            """UPDATE niche_growth_runs SET status='failed',stop_reason=?,completed_at=CURRENT_TIMESTAMP
+            """UPDATE niche_growth_runs SET status='failed',stop_reason=?,youtube_units=?,
+                      llm_cost_usd=?,duration_seconds=?,completed_at=CURRENT_TIMESTAMP
                WHERE id=?""",
-            [message, growth_run_id],
+            [message, int(budget.youtube_units if budget else 0),
+             float(budget.llm_cost if budget else 0), duration, growth_run_id],
         )
         conn.execute(
             """UPDATE niche_judge_runs SET status='failed',last_error=?,message='Candidate judging failed.',
@@ -613,16 +618,36 @@ def run_candidate_discovery(
         snapshot, member_ids, member_count = _member_context(conn, niche_id)
         excluded = _existing_exclusions(conn, niche_id)
         reusable_candidates = _reusable_candidates(conn, niche_id)
+        completed = conn.execute(
+            """SELECT report_json FROM niche_growth_runs
+               WHERE niche_id=? AND revision=? AND status='completed'
+               ORDER BY created_at DESC LIMIT 1""",
+            [niche_id, revision],
+        ).fetchone()
+        spent = conn.execute(
+            """SELECT COALESCE(SUM(youtube_units),0),COALESCE(SUM(llm_cost_usd),0)
+               FROM niche_growth_runs
+               WHERE niche_id=? AND revision=? AND status='failed'""",
+            [niche_id, revision],
+        ).fetchone()
     finally:
         conn.close()
+    if completed:
+        return _json(completed[0], {})
     growth_run_id, judge_run_id = _new_runs(niche_id, revision, identity_version)
-    budget = BuildBudget(youtube_limit=settings["youtube_budget"], llm_limit=settings["llm_budget"])
+    prior_youtube = int((spent or [0, 0])[0] or 0)
+    prior_llm = float((spent or [0, 0])[1] or 0)
+    budget = BuildBudget(
+        youtube_limit=max(0, settings["youtube_budget"] - prior_youtube),
+        llm_limit=max(0.0, settings["llm_budget"] - prior_llm),
+    )
     report: dict[str, Any] = {
         "sources": {source: {"found": 0, "prefiltered": 0, "judged": 0, "accepted": 0, "unsure": 0}
                     for source in ("keywords", "snowball", "guests")},
         "queries": [], "guest_searches": [], "accepted": [], "unsure": [],
         "prefilter_rejected": {}, "starting_members": member_count, "ending_members": member_count,
         "target_size": settings["target_size"], "reused_candidates": False,
+        "prior_youtube_units": prior_youtube, "prior_llm_cost_usd": prior_llm,
     }
     stop_reason = "sources_exhausted"
     client = YoutubeBuildClient(budget)
@@ -806,7 +831,7 @@ def run_candidate_discovery(
     except BuildBudgetExhausted as exc:
         stop_reason = str(exc)
     except Exception as exc:
-        _fail_runs(growth_run_id, judge_run_id, exc)
+        _fail_runs(growth_run_id, judge_run_id, exc, budget, time.monotonic() - started)
         raise
     finally:
         client.close()
