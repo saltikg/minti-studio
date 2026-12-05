@@ -1344,6 +1344,9 @@ def run_candidate_discovery(
                                evaluated_channel, result, size_ok, active_ok)
                 report["reevaluation"]["judged"] += 1
                 report["sources"]["reevaluation"]["judged"] += 1
+                # A candidate judged during the size-only pass must not be judged again
+                # if keyword/snowball discovery finds it later in this same build.
+                excluded.add(channel["channel_id"])
                 verdict = str(result.get("final_verdict") or "UNSURE")
                 if verdict == "IN":
                     _insert_auto_channel(niche_id, snapshot, channel, candidate, result, identity_version)
@@ -1352,7 +1355,6 @@ def run_candidate_discovery(
                     report["size_cap"]["large_added"] += int(is_large)
                     report["reevaluation"]["accepted"] += 1
                     report["sources"]["reevaluation"]["accepted"] += 1
-                    excluded.add(channel["channel_id"])
                     newly_accepted_for_snowball.append(channel["channel_id"])
                     accepted = {"round": 0, "channel_id": channel["channel_id"], "name": channel["name"],
                                 "subscribers": channel["subscribers"], "tier": size_tier(channel["subscribers"]),
