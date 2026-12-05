@@ -34,6 +34,23 @@ def test_auditor_uses_strict_independent_prompt(monkeypatch):
     assert seen["user"]["channel"]["about_links"] == ["https://creator.example/about"]
     assert "independent quality auditor" in seen["system"]
     assert "explicitly test every supplied exclusion" in seen["system"]
+    assert "Shorts-only channels are valid peer members" in seen["system"]
+
+
+def test_auditor_rejects_an_unrequested_failed_check(monkeypatch):
+    monkeypatch.setattr(niche_auditor, "_channel_input", lambda session, channel_id: _channel())
+    monkeypatch.setattr(
+        niche_auditor, "_judge",
+        lambda *args, **kwargs: (
+            {"verdict": "FAIL", "failed_check": "evidence_format", "reason": "No long-form."}, .01
+        ),
+    )
+    try:
+        niche_auditor._audit_channel("UCtest", {})
+    except niche_auditor.NicheAuditError as exc:
+        assert "invalid failed_check" in str(exc)
+    else:
+        raise AssertionError("Unrequested failed checks must not be accepted")
 
 
 def test_inactive_channel_fails_without_llm(monkeypatch):

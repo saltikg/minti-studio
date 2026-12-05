@@ -29,6 +29,9 @@ AUDIT_MODEL = MODEL_C
 AUDIT_CONCURRENCY = 5
 AUDIT_FAIL_ALARM_RATE = 0.10
 AUDIT_VERDICTS = {"PASS", "FAIL", "UNSURE"}
+AUDIT_CHECKS = {
+    "individual_creator", "primary_focus", "exclusion", "person_type", "activity", "language", "none",
+}
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
 
 
@@ -89,10 +92,13 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
         "media outlet, or podcast network; (2) its primary recurring focus matches the identity rather than "
         "merely mentioning niche topics; (3) explicitly test every supplied exclusion; (4) the creator is "
         "consistent with the supplied person_types, without inventing requirements; (5) the content language "
-        "matches the identity. Upload activity is checked separately. Use PASS only when all checks pass, "
+        "matches the identity. Upload activity is checked separately. Shorts-only channels are valid peer "
+        "members and must not fail merely because they lack long-form videos; use the supplied Shorts as the "
+        "content evidence in that case. Do not create additional checks from the identity format field. "
+        "Use PASS only when all checks pass, "
         "FAIL when a check clearly fails, and UNSURE when the evidence is genuinely insufficient or mixed. "
         "Return JSON only: {\"verdict\":\"PASS|FAIL|UNSURE\",\"failed_check\":"
-        "\"individual_creator|primary_focus|exclusion|person_type|language|none\","
+        "\"individual_creator|primary_focus|exclusion|person_type|activity|language|none\","
         "\"reason\":\"one concise line\"}.",
         {
             "niche_identity": _identity_for_prompt(identity),
@@ -113,6 +119,8 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
     if verdict not in AUDIT_VERDICTS:
         raise NicheAuditError(f"Auditor returned invalid verdict: {verdict or 'empty'}")
     failed_check = str(payload.get("failed_check") or "none").strip().lower()[:80]
+    if failed_check not in AUDIT_CHECKS:
+        raise NicheAuditError(f"Auditor returned invalid failed_check: {failed_check or 'empty'}")
     if verdict == "PASS":
         failed_check = "none"
     return {
