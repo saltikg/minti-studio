@@ -35,6 +35,7 @@ SEARCH_UNIT_COST = 100
 LIST_UNIT_COST = 1
 JUDGE_COST_RESERVE = 0.06
 MAX_PREFILTER_CANDIDATES = 400
+MAX_CANDIDATES_PER_ROUND = 150
 MAX_KEYWORD_ROUNDS = 3
 DEFAULT_NICHE_DAILY_YOUTUBE_CAP = 4000
 BRAND_NAME_RE = re.compile(
@@ -351,7 +352,7 @@ def _description_collaborators(
             _add_candidate(candidates, channel_id, "snowball", "description_links", round_number)
             stats["direct_links"] += 1
         handles.extend(_HANDLE_RE.findall(text))
-    for handle in list(dict.fromkeys(handles))[:30]:
+    for handle in list(dict.fromkeys(handles))[:10]:
         if client.budget.youtube_remaining < 1:
             break
         try:
@@ -374,9 +375,9 @@ def _description_collaborators(
 
 def _search_guests(
     client: YoutubeBuildClient, names: list[str], candidates: dict[str, dict[str, Any]], report: dict[str, Any],
-    *, round_number: int = 1, performance: dict | None = None,
+    *, round_number: int = 1, performance: dict | None = None, max_names: int = 12,
 ) -> None:
-    for name in names:
+    for name in names[:max_names]:
         # Keep enough build quota to batch-resolve and inspect several hundred candidates.
         if client.budget.youtube_remaining < SEARCH_UNIT_COST + 850:
             break
@@ -1179,7 +1180,8 @@ def run_candidate_discovery(
                 break
             daily_remaining = max(0, niche_daily_youtube_cap() - niche_daily_youtube_used())
             available = min(budget.youtube_remaining, daily_remaining)
-            query_count = min(8 if round_number == 1 else 6, max(0, (available - 450) // SEARCH_UNIT_COST))
+            planned_queries = {1: 6, 2: 4, 3: 3}[round_number]
+            query_count = min(planned_queries, max(0, (available - 450) // SEARCH_UNIT_COST))
             if query_count < 3:
                 stop_reason = "niche_daily_youtube_budget" if daily_remaining < 300 else "youtube_budget"
                 break
@@ -1203,7 +1205,7 @@ def run_candidate_discovery(
                 round_number=round_number, performance=performance,
             )
 
-            scan_ids = newly_accepted_for_snowball[:40]
+            scan_ids = newly_accepted_for_snowball[:20]
             newly_accepted_for_snowball = []
             featured = _featured_channels(
                 client, scan_ids, candidates, report,
@@ -1244,12 +1246,12 @@ def run_candidate_discovery(
             )
             _search_guests(
                 client, guest_names, candidates, report,
-                round_number=round_number, performance=performance,
+                round_number=round_number, performance=performance, max_names=1,
             )
 
             candidates = {channel_id: item for channel_id, item in candidates.items() if channel_id not in excluded}
             affordable = max(0, (budget.youtube_remaining - 10) // 2)
-            candidates = dict(list(candidates.items())[:min(MAX_PREFILTER_CANDIDATES, affordable)])
+            candidates = dict(list(candidates.items())[:min(MAX_CANDIDATES_PER_ROUND, affordable)])
             for item in candidates.values():
                 for source in item.get("sources") or []:
                     report["sources"][source]["found"] += 1
