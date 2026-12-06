@@ -5648,7 +5648,6 @@ def _compose_trimmed_with_background(
         and not direct_visual_override
         and not direct_audio_source
         and not music_only
-        and not outreach_layout
         and source_fps <= 60.01
     )
     face_aware_segment_caption_placement = bool(
@@ -5884,21 +5883,27 @@ def _compose_trimmed_with_background(
             clip_source_fps,
         )
     if needs_background_stream and outreach_layout:
-        outreach_source_label = clip_input_label
-        clip_input_label = "[outreach_clip_src]"
-        filter_parts.extend(
-            [
-                f"{outreach_source_label}split=2[outreach_bg_src][outreach_clip_src]",
-                (
-                    f"[outreach_bg_src]scale={OUTREACH_BLUR_WIDTH}:{OUTREACH_BLUR_HEIGHT}:"
-                    "force_original_aspect_ratio=increase,"
-                    f"crop={OUTREACH_BLUR_WIDTH}:{OUTREACH_BLUR_HEIGHT},"
-                    f"gblur=sigma={OUTREACH_BLUR_SIGMA}:steps=2,"
-                    f"scale={target_width}:{target_height}:flags=bilinear,"
-                    f"drawbox=x=0:y=0:w=iw:h=ih:color=black@{OUTREACH_BACKGROUND_DARKEN_OPACITY}:t=fill,"
-                    "setsar=1[bg]"
-                ),
-            ]
+        outreach_source_label = (
+            "[1:v]"
+            if isolated_face_segments and direct_source_timeline and not direct_visual_override
+            else clip_input_label
+        )
+        if isolated_face_segments:
+            outreach_bg_label = outreach_source_label
+        else:
+            outreach_bg_label = "[outreach_bg_src]"
+            filter_parts.append(
+                f"{outreach_source_label}split=2[outreach_bg_src][outreach_clip_src]"
+            )
+            clip_input_label = "[outreach_clip_src]"
+        filter_parts.append(
+            f"{outreach_bg_label}scale={OUTREACH_BLUR_WIDTH}:{OUTREACH_BLUR_HEIGHT}:"
+            "force_original_aspect_ratio=increase,"
+            f"crop={OUTREACH_BLUR_WIDTH}:{OUTREACH_BLUR_HEIGHT},"
+            f"gblur=sigma={OUTREACH_BLUR_SIGMA}:steps=2,"
+            f"scale={target_width}:{target_height}:flags=bilinear,"
+            f"drawbox=x=0:y=0:w=iw:h=ih:color=black@{OUTREACH_BACKGROUND_DARKEN_OPACITY}:t=fill,"
+            "setsar=1[bg]"
         )
     elif needs_background_stream:
         filter_parts.append(f"[0:v]scale={target_width}:{target_height},setsar=1[bg]")
