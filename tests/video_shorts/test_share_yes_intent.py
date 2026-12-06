@@ -157,6 +157,49 @@ def test_admin_email_contains_required_fields(app):
     assert "Test Dental" in html
 
 
+def test_metrics_failure_still_sends_basic_admin_email(monkeypatch, app):
+    class _Connection:
+        def close(self):
+            pass
+
+    sent = []
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _Connection())
+    monkeypatch.setattr(
+        generation,
+        "_share_yes_intent_context",
+        lambda *_args: {
+            "lead_id": "lead-1",
+            "lead_name": "Dr. Test",
+            "brand_name": "Test Dental",
+            "email": "lead@example.com",
+            "youtube_url": "https://youtube.com/channel/UCtest",
+        },
+    )
+    monkeypatch.setattr(
+        generation,
+        "_share_yes_intent_metrics",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("metrics unavailable")),
+    )
+    monkeypatch.setattr(
+        generation,
+        "send_resend_email",
+        lambda **kwargs: sent.append(kwargs) or {"response_body": '{"id":"email-1"}'},
+    )
+
+    with app.app_context():
+        generation._send_share_yes_intent_admin_email(
+            SHARED_SHORT,
+            clicked_at=datetime(2026, 12, 5, 18, 53, 43, tzinfo=timezone.utc),
+        )
+
+    assert len(sent) == 1
+    assert sent[0]["to_email"] == "info@mintistudio.com"
+    assert sent[0]["subject"] == "YES — Test Dental wants their Shorts"
+    assert "Dr. Test" in sent[0]["text"]
+    assert "Test Demo Video" in sent[0]["text"]
+    assert "Max watched: 0.0%" in sent[0]["text"]
+
+
 def test_admin_watch_preview_does_not_mint_lead_magic_link(monkeypatch, app):
     class _Connection:
         def close(self):

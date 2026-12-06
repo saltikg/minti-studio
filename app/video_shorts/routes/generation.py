@@ -17750,7 +17750,7 @@ def _share_yes_intent_context(conn, shared_short: Dict[str, Any]) -> Dict[str, s
 def _share_yes_intent_metrics(conn, share_link_id: str) -> Tuple[float, int, int]:
     share_expr = _user_event_metadata_text_sql(conn, "share_link_id")
     rows = conn.execute(
-        f"SELECT event_name, metadata FROM user_events WHERE {share_expr} = ?",
+        f"SELECT ue.event_name, ue.metadata FROM user_events ue WHERE {share_expr} = ?",
         [str(share_link_id)],
     ).fetchall()
     max_watched = 0.0
@@ -17771,7 +17771,12 @@ def _share_yes_intent_metrics(conn, share_link_id: str) -> Tuple[float, int, int
             max_feed_position = max(max_feed_position, int(metadata.get("item_position") or 0))
         except (TypeError, ValueError):
             pass
-        if str(event_name or "") == "lead_feed_card_seen":
+        normalized_event_name = (
+            event_name.decode("utf-8", errors="replace")
+            if isinstance(event_name, bytes)
+            else str(event_name or "")
+        )
+        if normalized_event_name == "lead_feed_card_seen":
             card_type = str(metadata.get("card_type") or "").strip()
             if card_type:
                 cards_seen.add(card_type)
@@ -17812,14 +17817,48 @@ def _build_share_yes_intent_admin_email(
 
 
 def _send_share_yes_intent_admin_email(shared_short: Dict[str, Any], *, clicked_at: datetime) -> None:
-    conn = get_db_readonly()
+    context = {
+        "lead_id": str(shared_short.get("autopilot_lead_id") or "").strip(),
+        "lead_name": str(shared_short.get("recipient_name") or "").strip(),
+        "brand_name": str(
+            shared_short.get("brand_name") or shared_short.get("recipient_name") or ""
+        ).strip(),
+        "email": str(shared_short.get("recipient_email") or "").strip(),
+        "youtube_url": str(shared_short.get("youtube_url") or "").strip(),
+    }
+    max_watched = 0.0
+    cards_seen = 0
+    max_feed_position = 0
+    conn = None
     try:
-        context = _share_yes_intent_context(conn, shared_short)
-        max_watched, cards_seen, max_feed_position = _share_yes_intent_metrics(
-            conn, str(shared_short.get("share_link_id") or "")
+        conn = get_db_readonly()
+        try:
+            context = _share_yes_intent_context(conn, shared_short)
+        except Exception:
+            current_app.logger.exception(
+                "Failed to load share yes-intent context lead_id=%s share_link_id=%s; sending basic notification",
+                context.get("lead_id"),
+                shared_short.get("share_link_id"),
+            )
+        try:
+            max_watched, cards_seen, max_feed_position = _share_yes_intent_metrics(
+                conn, str(shared_short.get("share_link_id") or "")
+            )
+        except Exception:
+            current_app.logger.exception(
+                "Failed to load share yes-intent metrics lead_id=%s share_link_id=%s; sending notification without metrics",
+                context.get("lead_id"),
+                shared_short.get("share_link_id"),
+            )
+    except Exception:
+        current_app.logger.exception(
+            "Failed to open share yes-intent notification database lead_id=%s share_link_id=%s; sending basic notification",
+            context.get("lead_id"),
+            shared_short.get("share_link_id"),
         )
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     subject, text, html = _build_share_yes_intent_admin_email(
         context=context,
         shared_short=shared_short,
