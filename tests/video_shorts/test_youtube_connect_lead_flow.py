@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -108,6 +109,18 @@ def test_connect_token_url_uses_registered_blueprint_prefix():
         assert magic.build_youtube_connect_token_url("test-token") == (
             "https://mintistudio.com/video_shorts/autopilot-connect/test-token"
         )
+
+
+def test_connect_flow_templates_extend_existing_base_templates():
+    template_dir = Path(__file__).resolve().parents[2] / "app" / "video_shorts" / "templates"
+    expected_bases = {
+        "vs_youtube_connect_link_status.html": "vs_auth_base.html",
+        "autopilot_connect_complete.html": "vs_base.html",
+    }
+    for template_name, base_name in expected_bases.items():
+        source = (template_dir / template_name).read_text()
+        assert f'{{% extends "{base_name}" %}}' in source
+        assert (template_dir / base_name).is_file()
 
 
 def test_connect_token_redeems_once_and_redirects_directly(monkeypatch, tmp_path):
