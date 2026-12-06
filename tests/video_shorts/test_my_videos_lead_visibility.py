@@ -7,7 +7,8 @@ from app.video_shorts.routes.channels import _my_videos_lead_source_visibility_c
 
 def _visibility_db():
     conn = duckdb.connect(":memory:")
-    conn.execute("CREATE TABLE youtube_videos (id BIGINT)")
+    conn.execute("CREATE TABLE youtube_videos (id BIGINT, channel_id BIGINT)")
+    conn.execute("CREATE TABLE youtube_channels (channel_id BIGINT, channel_url VARCHAR)")
     conn.execute(
         """
         CREATE TABLE autopilot_leads (
@@ -34,15 +35,33 @@ def _visibility_db():
         )
         """
     )
-    conn.execute("INSERT INTO youtube_videos VALUES (7959)")
+    conn.execute("CREATE TABLE discovery_leads (promoted_source_video_id BIGINT)")
+    conn.execute("CREATE TABLE shorts_render_jobs (payload_json JSON)")
+    conn.execute("INSERT INTO youtube_videos VALUES (7959, 99)")
+    conn.execute("INSERT INTO youtube_channels VALUES (99, 'https://youtube.com/channel/test')")
     conn.execute("INSERT INTO autopilot_leads VALUES ('lead-1', 7959, 'user-1', NULL)")
     conn.execute("INSERT INTO short_share_links VALUES (423, 'lead-1')")
+    conn.execute("INSERT INTO discovery_leads VALUES (7959)")
+    conn.execute(
+        "INSERT INTO shorts_render_jobs VALUES (?)",
+        [json.dumps({"video_pk": "7959", "job_origin": "discovery_demo"})],
+    )
     return conn
 
 
 def _visible_video_ids(conn):
     clause = _my_videos_lead_source_visibility_clause(conn)
-    return [row[0] for row in conn.execute(f"SELECT v.id FROM youtube_videos v WHERE {clause}").fetchall()]
+    return [
+        row[0]
+        for row in conn.execute(
+            f"""
+            SELECT v.id
+            FROM youtube_videos v
+            LEFT JOIN youtube_channels c ON c.channel_id = v.channel_id
+            WHERE {clause}
+            """
+        ).fetchall()
+    ]
 
 
 def _record_yes(conn, *, is_internal=False, is_bot=False):

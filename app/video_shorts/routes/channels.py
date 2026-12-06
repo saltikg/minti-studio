@@ -869,7 +869,7 @@ def my_videos_page():
 
 
 def _my_videos_lead_source_visibility_clause(conn) -> str:
-    """Hide unconverted lead sources until their share records an external YES."""
+    """Keep discovery sources hidden until their lead converts or says YES."""
     if getattr(conn, "backend_name", "") == "postgres":
         share_link_expr = "COALESCE(yes_event.metadata->>'share_link_id', '')"
         internal_expr = "lower(COALESCE(yes_event.metadata->>'is_internal', 'false'))"
@@ -880,21 +880,45 @@ def _my_videos_lead_source_visibility_clause(conn) -> str:
         bot_expr = "lower(COALESCE(json_extract_string(yes_event.metadata, '$.is_bot'), 'false'))"
 
     return f"""
-        NOT EXISTS (
-            SELECT 1
-            FROM autopilot_leads hidden_lead
-            WHERE hidden_lead.first_video_id = v.id
-              AND hidden_lead.converted_at IS NULL
+        (
+            EXISTS (
+                SELECT 1
+                FROM autopilot_leads visible_lead
+                WHERE visible_lead.first_video_id = v.id
+                  AND (
+                    visible_lead.converted_at IS NOT NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM short_share_links yes_link
+                        JOIN user_events yes_event
+                          ON yes_event.event_name = 'share_yes_intent'
+                         AND {share_link_expr} = CAST(yes_link.id AS VARCHAR)
+                        WHERE CAST(yes_link.autopilot_lead_id AS VARCHAR) = CAST(visible_lead.id AS VARCHAR)
+                          AND {internal_expr} NOT IN ('true', '1', 'yes', 'on')
+                          AND {bot_expr} NOT IN ('true', '1', 'yes', 'on')
+                    )
+                  )
+            )
+            OR (
+              (v.channel_id IS NULL OR lower(coalesce(c.channel_url, '')) = 'local://uploads')
               AND NOT EXISTS (
                   SELECT 1
-                  FROM short_share_links yes_link
-                  JOIN user_events yes_event
-                    ON yes_event.event_name = 'share_yes_intent'
-                   AND {share_link_expr} = CAST(yes_link.id AS VARCHAR)
-                  WHERE CAST(yes_link.autopilot_lead_id AS VARCHAR) = CAST(hidden_lead.id AS VARCHAR)
-                    AND {internal_expr} NOT IN ('true', '1', 'yes', 'on')
-                    AND {bot_expr} NOT IN ('true', '1', 'yes', 'on')
+                  FROM autopilot_leads hidden_lead
+                  WHERE hidden_lead.first_video_id = v.id
+                    AND hidden_lead.converted_at IS NULL
               )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM discovery_leads hidden_discovery
+                  WHERE hidden_discovery.promoted_source_video_id = v.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM shorts_render_jobs hidden_discovery_job
+                  WHERE hidden_discovery_job.payload_json ->> 'video_pk' = CAST(v.id AS VARCHAR)
+                    AND lower(coalesce(hidden_discovery_job.payload_json ->> 'job_origin', '')) = 'discovery_demo'
+              )
+            )
         )
     """
 
@@ -914,24 +938,8 @@ def render_my_videos_page_for_user(
     params = [current_user["id"]]
     where_clauses = [
         "v.owner_user_id = ?",
-        "(v.channel_id IS NULL OR lower(coalesce(c.channel_url, '')) = 'local://uploads')",
         "v.deleted_at IS NULL",
         _my_videos_lead_source_visibility_clause(conn),
-        """
-        NOT EXISTS (
-            SELECT 1
-            FROM discovery_leads hidden_discovery
-            WHERE hidden_discovery.promoted_source_video_id = v.id
-        )
-        """,
-        """
-        NOT EXISTS (
-            SELECT 1
-            FROM shorts_render_jobs hidden_discovery_job
-            WHERE hidden_discovery_job.payload_json ->> 'video_pk' = CAST(v.id AS VARCHAR)
-              AND lower(coalesce(hidden_discovery_job.payload_json ->> 'job_origin', '')) = 'discovery_demo'
-        )
-        """,
     ]
     if brand_id:
         where_clauses.append("v.brand_id = ?")
