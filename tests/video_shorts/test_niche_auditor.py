@@ -38,6 +38,7 @@ def test_auditor_uses_strict_independent_prompt(monkeypatch):
     assert "every supplied exclusion" in seen["system"]
     assert "Shorts-only channels are valid peer members" in seen["system"]
     assert "must never change the membership verdict" in seen["system"]
+    assert "only exclusions about the subject/content itself" in seen["system"].lower()
     assert result["outreach"]["eligible"] is False
 
 
