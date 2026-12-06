@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import duckdb
 import pytest
-from flask import Flask, g, session
+from flask import Blueprint, Flask, g, session
 
 from app.video_shorts.routes import auth
 from app.video_shorts.services import onboarding_magic_links as magic
@@ -93,6 +93,21 @@ def test_connect_token_is_hashed_bound_and_72_hours(monkeypatch, tmp_path):
         "youtube_connect",
     )
     assert abs((row[5] - minted["expires_at"].replace(tzinfo=None)).total_seconds()) < 1
+
+
+def test_connect_token_url_uses_registered_blueprint_prefix():
+    app = Flask(__name__)
+    blueprint = Blueprint("video_shorts_bp", __name__, url_prefix="/video_shorts")
+    blueprint.add_url_rule(
+        "/autopilot-connect/<token>",
+        "redeem_youtube_connect_token",
+        lambda token: token,
+    )
+    app.register_blueprint(blueprint)
+    with app.test_request_context("/", base_url="https://mintistudio.com"):
+        assert magic.build_youtube_connect_token_url("test-token") == (
+            "https://mintistudio.com/video_shorts/autopilot-connect/test-token"
+        )
 
 
 def test_connect_token_redeems_once_and_redirects_directly(monkeypatch, tmp_path):

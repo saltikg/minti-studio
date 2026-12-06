@@ -5,7 +5,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from flask import current_app, has_request_context, request
+from flask import current_app, has_request_context, request, url_for
+from werkzeug.routing import BuildError
 
 from app.video_shorts.services.db import (
     ensure_onboarding_magic_links_schema,
@@ -55,6 +56,19 @@ def build_onboarding_magic_link_url(token: str) -> str:
 
 
 def build_youtube_connect_token_url(token: str) -> str:
+    if has_request_context():
+        try:
+            return url_for(
+                "video_shorts_bp.redeem_youtube_connect_token",
+                token=token,
+                _external=True,
+                _scheme="https",
+            )
+        except BuildError:
+            current_app.logger.debug(
+                "Falling back to configured YouTube-connect route",
+                exc_info=True,
+            )
     base_url = ""
     if has_request_context():
         base_url = request.url_root.rstrip("/")
@@ -62,7 +76,7 @@ def build_youtube_connect_token_url(token: str) -> str:
         base_url = (current_app.config.get("BASE_URL") or "").rstrip("/")
     if base_url.startswith("http://"):
         base_url = "https://" + base_url[len("http://") :]
-    return f"{base_url}/autopilot-connect/{token}"
+    return f"{base_url}/video_shorts/autopilot-connect/{token}"
 
 
 def mint_youtube_connect_token(
