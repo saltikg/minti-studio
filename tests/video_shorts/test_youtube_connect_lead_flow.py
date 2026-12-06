@@ -1,4 +1,3 @@
-import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -123,6 +122,31 @@ def test_connect_flow_templates_extend_existing_base_templates():
         assert (template_dir / base_name).is_file()
 
 
+def test_pending_lead_templates_show_connect_banner_and_suppress_activation_ui():
+    template_dir = Path(__file__).resolve().parents[2] / "app" / "video_shorts" / "templates"
+    my_videos = (template_dir / "my_videos.html").read_text()
+    base = (template_dir / "vs_base.html").read_text()
+    assert "Want us to post these for you?" in my_videos
+    assert "Your free month starts the day you connect." in my_videos
+    assert "data-connect-youtube" in my_videos
+    assert "not (vs_service_mode and vs_service_mode.show_connect_banner)" in my_videos
+    assert "vs_service_mode.show_connect_banner" in base
+    assert "Connect YouTube" in base
+
+
+def test_my_videos_avoids_programmatic_media_playback_on_ios():
+    template = (
+        Path(__file__).resolve().parents[2]
+        / "app"
+        / "video_shorts"
+        / "templates"
+        / "my_videos.html"
+    ).read_text()
+    assert "const isIOSWebKit" in template
+    assert "!canHoverShortPreviews || isIOSWebKit" in template
+    assert "const safelyPlayPreview" in template
+
+
 def test_connect_token_redeems_once_and_redirects_directly(monkeypatch, tmp_path):
     path = _token_db(tmp_path)
     monkeypatch.setattr(magic, "get_db", lambda: duckdb.connect(path))
@@ -214,27 +238,23 @@ def test_apply_service_mode_database_guard_prevents_duplicate_email(monkeypatch,
     assert chosen_at is not None and converted_at is not None
 
 
-def test_non_yes_user_is_not_activated(monkeypatch, tmp_path):
+def test_pending_lead_activates_without_yes_after_youtube_oauth(monkeypatch, tmp_path):
     path = _token_db(tmp_path)
-    with duckdb.connect(path) as conn:
-        conn.execute("CREATE TABLE short_share_links(id BIGINT, autopilot_lead_id VARCHAR)")
-        conn.execute("CREATE TABLE user_events(event_name VARCHAR, metadata JSON)")
     monkeypatch.setattr(auth, "get_db_readonly", lambda: duckdb.connect(path, read_only=True))
-    monkeypatch.setattr(auth, "apply_service_mode", lambda *_args, **_kwargs: pytest.fail("non-YES user activated"))
+    calls = []
+    monkeypatch.setattr(
+        auth,
+        "apply_service_mode",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or {"activation_applied": True},
+    )
     result = auth.activate_pending_yes_lead_after_youtube_oauth(user_id="user-1", brand_id="brand-1")
-    assert result == {"activated": False, "reason": "not_pending_yes_lead"}
+    assert result == {"activated": True, "already_active": False, "lead_id": "lead-1"}
+    assert calls[0][1]["only_if_not_active"] is True
+    assert calls[0][1]["youtube_already_connected"] is True
 
 
-def test_external_yes_hook_activates_exactly_once(monkeypatch, tmp_path):
+def test_pending_lead_hook_activates_exactly_once(monkeypatch, tmp_path):
     path = _token_db(tmp_path)
-    with duckdb.connect(path) as conn:
-        conn.execute("CREATE TABLE short_share_links(id BIGINT, autopilot_lead_id VARCHAR)")
-        conn.execute("CREATE TABLE user_events(event_name VARCHAR, metadata JSON)")
-        conn.execute("INSERT INTO short_share_links VALUES (423, 'lead-1')")
-        conn.execute(
-            "INSERT INTO user_events VALUES ('share_yes_intent', ?)",
-            [json.dumps({"share_link_id": "423", "is_internal": False, "is_bot": False})],
-        )
     monkeypatch.setattr(auth, "get_db", lambda: duckdb.connect(path))
     monkeypatch.setattr(auth, "get_db_readonly", lambda: duckdb.connect(path, read_only=True))
     monkeypatch.setattr(auth, "ensure_storage_user_schema", lambda _conn: None)
@@ -254,3 +274,54 @@ def test_external_yes_hook_activates_exactly_once(monkeypatch, tmp_path):
     assert first["activated"] is True
     assert second == {"activated": False, "reason": "not_pending_yes_lead"}
     assert len(admin_emails) == len(customer_emails) == 1
+
+
+def test_pending_lead_without_youtube_gets_banner_and_server_rejection(monkeypatch, tmp_path):
+    path = _token_db(tmp_path)
+    app = _app()
+    user = {
+        "id": "user-1",
+        "pending_service_intent": "autopilot",
+        "service_mode": None,
+        "is_guest": False,
+        "guest_video_count": 0,
+    }
+    monkeypatch.setattr(auth, "_current_user", lambda: user)
+    monkeypatch.setattr(auth, "current_brand_id", lambda: "brand-1")
+    monkeypatch.setattr(auth, "get_db_readonly", lambda: duckdb.connect(path, read_only=True))
+    monkeypatch.setattr(auth, "has_refresh_token", lambda *_args, **_kwargs: False)
+
+    with app.test_request_context("/video_shorts/my-videos"):
+        context = auth._build_service_mode_context()
+        assert context["show_modal"] is False
+        assert context["show_connect_banner"] is True
+        assert context["connect_url"] == "/youtube/authorize?next=/autopilot-connect/complete"
+    with app.test_request_context(
+        "/onboarding/service-mode",
+        method="POST",
+        json={"service_mode": "autopilot"},
+    ):
+        response, status = auth.save_service_mode_choice()
+    assert status == 409
+    assert response["error"] == "youtube_connection_required"
+    assert response["connect_url"] == "/youtube/authorize?next=/autopilot-connect/complete"
+
+
+def test_normal_user_service_mode_choice_is_unchanged(monkeypatch):
+    app = _app()
+    user = {"id": "user-2", "pending_service_intent": None, "service_mode": None}
+    monkeypatch.setattr(auth, "_current_user", lambda: user)
+    monkeypatch.setattr(auth, "current_brand_id", lambda: "brand-2")
+    monkeypatch.setattr(auth, "get_db_readonly", lambda: type("Conn", (), {
+        "execute": lambda *_args, **_kwargs: type("Result", (), {"fetchone": lambda _self: None})(),
+        "close": lambda _self: None,
+    })())
+    monkeypatch.setattr(auth, "apply_service_mode", lambda *_args, **_kwargs: {"ok": True})
+
+    with app.test_request_context(
+        "/onboarding/service-mode",
+        method="POST",
+        json={"service_mode": "autopilot"},
+    ):
+        response = auth.save_service_mode_choice()
+    assert response == {"ok": True}

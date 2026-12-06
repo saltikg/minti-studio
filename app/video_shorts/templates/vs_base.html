@@ -916,6 +916,16 @@
             </div>
           </div>
         {% endif %}
+        {% if vs_service_mode and vs_service_mode.show_connect_banner and request.endpoint != 'video_shorts_bp.my_videos_page' %}
+          <div class="alert d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3 mb-3" role="status" style="background:rgba(45,212,191,.09);border:1px solid rgba(45,212,191,.28);color:#e2e8f0;">
+            <div>
+              <strong>Want us to post your Shorts for you?</strong>
+              Connect your YouTube channel. Your free month starts the day you connect.
+              <div class="small mt-1" style="color:rgba(226,232,240,.72);">Google's official screen. We never see your password. You can remove access anytime.</div>
+            </div>
+            <a class="btn vs-btn vs-btn-primary flex-shrink-0" href="{{ vs_service_mode.connect_url }}">Connect YouTube</a>
+          </div>
+        {% endif %}
         <div id="vs-page-notification-banner" class="alert d-none vs-notification-banner" role="alert" aria-live="polite"></div>
         {% with messages = get_flashed_messages(with_categories=true) %}
           {% for cat, msg in messages %}

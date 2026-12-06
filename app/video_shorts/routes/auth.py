@@ -583,14 +583,11 @@ def apply_service_mode(
 
 
 def _pending_yes_lead_for_youtube_activation(conn, *, user_id: str, brand_id: str = ""):
-    if getattr(conn, "backend_name", "") == "postgres":
-        share_link_expr = "COALESCE(ue.metadata->>'share_link_id', '')"
-        internal_expr = "lower(COALESCE(ue.metadata->>'is_internal', 'false'))"
-        bot_expr = "lower(COALESCE(ue.metadata->>'is_bot', 'false'))"
-    else:
-        share_link_expr = "COALESCE(json_extract_string(ue.metadata, '$.share_link_id'), '')"
-        internal_expr = "lower(COALESCE(json_extract_string(ue.metadata, '$.is_internal'), 'false'))"
-        bot_expr = "lower(COALESCE(json_extract_string(ue.metadata, '$.is_bot'), 'false'))"
+    """Return an unconverted pending Autopilot lead.
+
+    YouTube OAuth is the lead's activation consent. The legacy function name is
+    retained because the admin connect-link flow imports it.
+    """
     brand_clause = "AND CAST(l.brand_id AS VARCHAR) = ?" if str(brand_id or "").strip() else ""
     params = [str(user_id)]
     if brand_clause:
@@ -605,16 +602,6 @@ def _pending_yes_lead_for_youtube_activation(conn, *, user_id: str, brand_id: st
           AND lower(COALESCE(u.pending_service_intent, '')) = 'autopilot'
           AND lower(COALESCE(u.service_mode, '')) <> 'autopilot'
           AND l.converted_at IS NULL
-          AND EXISTS (
-              SELECT 1
-              FROM short_share_links sl
-              JOIN user_events ue
-                ON ue.event_name = 'share_yes_intent'
-               AND {share_link_expr} = CAST(sl.id AS VARCHAR)
-              WHERE CAST(sl.autopilot_lead_id AS VARCHAR) = CAST(l.id AS VARCHAR)
-                AND {internal_expr} NOT IN ('true', '1', 'yes', 'on')
-                AND {bot_expr} NOT IN ('true', '1', 'yes', 'on')
-          )
         ORDER BY l.created_at DESC NULLS LAST, l.id DESC
         LIMIT 1
         """,
@@ -628,7 +615,7 @@ def activate_pending_yes_lead_after_youtube_oauth(
     brand_id: str,
     current_user_context: Optional[dict] = None,
 ) -> dict[str, object]:
-    """Activate a lead only after a qualifying external YES and YouTube grant."""
+    """Activate a pending lead after a successful YouTube grant."""
     conn = get_db_readonly()
     try:
         lead_row = _pending_yes_lead_for_youtube_activation(
@@ -668,6 +655,26 @@ def _build_service_mode_context() -> dict[str, object]:
     pending_intent = _normalize_service_intent(user.get("pending_service_intent")) or _normalize_service_intent(
         session.get("vs_pending_service_intent")
     )
+    active_brand_id = str(current_brand_id() or "").strip()
+    if pending_intent == "autopilot" and active_brand_id:
+        conn = get_db_readonly()
+        try:
+            pending_lead = _pending_yes_lead_for_youtube_activation(
+                conn,
+                user_id=str(user.get("id") or ""),
+                brand_id=active_brand_id,
+            )
+        finally:
+            conn.close()
+        if pending_lead and not has_refresh_token(user.get("id"), brand_id=active_brand_id):
+            return {
+                "show_modal": False,
+                "show_connect_banner": True,
+                "connect_url": url_for(
+                    "video_shorts_bp.youtube_authorize",
+                    next="/autopilot-connect/complete",
+                ),
+            }
     if pending_intent == "autopilot" and request.endpoint == "video_shorts_bp.my_videos_page":
         return {"show_modal": False}
     pending_tier = _normalize_service_tier(user.get("pending_service_tier"))
@@ -3618,6 +3625,27 @@ def save_service_mode_choice():
     service_mode = _normalize_service_intent((payload or {}).get("service_mode"))
     if service_mode not in SERVICE_MODE_VALUES:
         return {"ok": False, "error": "invalid_service_mode"}, 400
+    if service_mode == "autopilot":
+        active_brand_id = str(current_brand_id() or "").strip()
+        conn = get_db_readonly()
+        try:
+            pending_lead = _pending_yes_lead_for_youtube_activation(
+                conn,
+                user_id=str(current_user.get("id") or ""),
+                brand_id=active_brand_id,
+            ) if active_brand_id else None
+        finally:
+            conn.close()
+        if pending_lead and not has_refresh_token(current_user.get("id"), brand_id=active_brand_id):
+            return {
+                "ok": False,
+                "error": "youtube_connection_required",
+                "message": "Connect your YouTube channel to start Autopilot. Your free month starts when it connects.",
+                "connect_url": url_for(
+                    "video_shorts_bp.youtube_authorize",
+                    next="/autopilot-connect/complete",
+                ),
+            }, 409
     onboarding_autopilot_lead_id = str(session.get("vs_onboarding_autopilot_lead_id") or "").strip()
     was_autopilot = str(current_user.get("service_mode") or "").strip().lower() == "autopilot"
     activation_source = str((payload or {}).get("activation_source") or "").strip().lower()

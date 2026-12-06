@@ -59,6 +59,15 @@
     color: rgba(226, 232, 240, 0.88);
     font-size: 0.92rem;
   }
+  .mv-connect-youtube-banner {
+    padding: 18px 20px;
+    border: 1px solid rgba(45, 212, 191, 0.32);
+    border-radius: 16px;
+    background: linear-gradient(135deg, rgba(45, 212, 191, 0.13), rgba(14, 165, 233, 0.08));
+    color: #f8fafc;
+  }
+  .mv-connect-youtube-banner p { margin: 0; color: rgba(226, 232, 240, 0.92); }
+  .mv-connect-youtube-trust { margin-top: 7px; color: rgba(226, 232, 240, 0.7); font-size: 0.84rem; }
   .mv-hero--autopilot {
     padding-top: 20px;
     padding-bottom: 20px;
@@ -1250,10 +1259,19 @@
   id="mv-shell"
   data-coachmark-hidden="{{ 'true' if hide_my_videos_coachmark else 'false' }}"
   data-coachmark-scope="{{ coachmark_user_scope }}"
-  data-autopilot-conversion="{{ 'true' if is_pending_autopilot_lead and recent_shorts_has_more else 'false' }}"
+  data-autopilot-conversion="{{ 'true' if is_pending_autopilot_lead and recent_shorts_has_more and not (vs_service_mode and vs_service_mode.show_connect_banner) else 'false' }}"
   data-counts-endpoint="{{ my_videos_counts_url }}"
   data-ingest-endpoint="{{ my_videos_ingest_url }}"
 >
+  {% if vs_service_mode and vs_service_mode.show_connect_banner %}
+    <section class="mv-connect-youtube-banner d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3" data-lead-connect-youtube-banner>
+      <div>
+        <p><strong>Want us to post these for you?</strong> Connect your YouTube channel — we'll schedule your Shorts and keep making new ones from your upcoming videos. Your free month starts the day you connect.</p>
+        <div class="mv-connect-youtube-trust">Google's official screen. We never see your password. You can remove access anytime.</div>
+      </div>
+      <a class="btn vs-btn vs-btn-primary flex-shrink-0" href="{{ vs_service_mode.connect_url }}" data-connect-youtube>Connect YouTube</a>
+    </section>
+  {% endif %}
   <section class="mv-hero{% if show_autopilot_framing %} mv-hero--autopilot{% endif %}">
     {% if show_autopilot_framing %}
       <div class="mv-autopilot-title-row">
@@ -1402,7 +1420,7 @@
 {% set delete_video_modal_label_id = 'deleteVideoModalLabel' %}
 {% include '_delete_video_modal.html' %}
 
-{% if is_pending_autopilot_lead and recent_shorts_has_more %}
+{% if is_pending_autopilot_lead and recent_shorts_has_more and not (vs_service_mode and vs_service_mode.show_connect_banner) %}
   <div class="modal fade" id="mvAutopilotConversionModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-lg">
       <div class="modal-content vs-modal">
@@ -1432,7 +1450,7 @@
 {% endblock %}
 
 {% block scripts %}
-{% if is_pending_autopilot_lead and recent_shorts_has_more %}
+{% if is_pending_autopilot_lead and recent_shorts_has_more and not (vs_service_mode and vs_service_mode.show_connect_banner) %}
   {% include "_billing_embedded_checkout_script.html" %}
 {% endif %}
 <script src="{{ url_for('video_shorts_bp.static', filename='js/delete_video_modal.js') }}"></script>
@@ -1515,6 +1533,20 @@
 	  let recentShortsHasMore = recentShortsSection?.dataset.shortsHasMore === 'true';
 	  let recentShortsLoading = false;
 	  let activeShortPreview = null;
+	  const isIOSWebKit = /iP(?:hone|ad|od)/.test(navigator.userAgent || '');
+
+	  const safelyPlayPreview = (video, onPlaying) => {
+	    try {
+	      const playResult = video.play();
+	      if (playResult && typeof playResult.then === 'function') {
+	        playResult.then(onPlaying).catch(() => {});
+	      } else {
+	        onPlaying();
+	      }
+	    } catch (_) {
+	      // WebKit can throw synchronously when media playback is unsupported.
+	    }
+	  };
 
 	  const createElement = (tagName, className, textContent = '') => {
 	    const element = document.createElement(tagName);
@@ -1536,7 +1568,7 @@
 	      if (firstPlayedShortIndex === null) firstPlayedShortIndex = currentIndex;
 	      else if (currentIndex && currentIndex !== firstPlayedShortIndex) showAutopilotConversionModal();
 	    }, { passive: true });
-	    if (!canHoverShortPreviews) return;
+	    if (!canHoverShortPreviews || isIOSWebKit) return;
 	    const seekToStartFrame = () => {
 	      try { preview.currentTime = 1; } catch (_) {}
 	    };
@@ -1547,7 +1579,7 @@
 	    };
 	    card.addEventListener('mouseenter', () => {
 	      if (activeShortPreview && activeShortPreview !== preview) activeShortPreview.pause();
-	      preview.play().then(() => card.classList.add('is-previewing')).catch(() => {});
+	      safelyPlayPreview(preview, () => card.classList.add('is-previewing'));
 	    });
 	    card.addEventListener('mouseleave', resetPreview);
 	  };
@@ -1771,9 +1803,17 @@
 	  void loadShortCounts();
 	  shortsStrip?.addEventListener('scroll', updateShortNavState, { passive: true });
 	  window.addEventListener('resize', updateShortNavState, { passive: true });
+	  const scrollShortsBy = (left) => {
+	    if (!shortsStrip) return;
+	    try {
+	      shortsStrip.scrollBy({ left, behavior: 'smooth' });
+	    } catch (_) {
+	      shortsStrip.scrollLeft += left;
+	    }
+	  };
 	  shortsPrevButton?.addEventListener('click', () => {
 	    if (!shortsStrip) return;
-	    shortsStrip.scrollBy({ left: -Math.max(220, shortsStrip.clientWidth * 0.85), behavior: 'smooth' });
+	    scrollShortsBy(-Math.max(220, shortsStrip.clientWidth * 0.85));
 	  });
 	  shortsNextButton?.addEventListener('click', async () => {
 	    if (!shortsStrip) return;
@@ -1781,7 +1821,7 @@
 	    if (recentShortsHasMore && shortsStrip.scrollLeft >= maxScrollLeft - 180) {
 	      await loadMoreRecentShorts();
 	    }
-	    shortsStrip.scrollBy({ left: Math.max(220, shortsStrip.clientWidth * 0.85), behavior: 'smooth' });
+	    scrollShortsBy(Math.max(220, shortsStrip.clientWidth * 0.85));
 	  });
 	  updateShortNavState();
 

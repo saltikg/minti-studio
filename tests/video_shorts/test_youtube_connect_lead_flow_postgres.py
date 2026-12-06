@@ -15,7 +15,7 @@ from app.video_shorts.services.onboarding_magic_links import (
 )
 
 
-def test_pending_yes_activation_query_runs_against_postgres():
+def test_pending_lead_activation_query_runs_against_postgres_without_yes():
     database_url = os.getenv("TEST_POSTGRES_DATABASE_URL")
     if not database_url:
         pytest.skip("TEST_POSTGRES_DATABASE_URL is required for the PostgreSQL integration test")
@@ -43,37 +43,13 @@ def test_pending_yes_activation_query_runs_against_postgres():
             ) ON COMMIT DROP
             """
         )
-        conn.execute(
-            """
-            CREATE TEMP TABLE short_share_links (
-                id BIGINT PRIMARY KEY,
-                autopilot_lead_id VARCHAR
-            ) ON COMMIT DROP
-            """
-        )
-        conn.execute(
-            """
-            CREATE TEMP TABLE user_events (
-                event_name VARCHAR,
-                metadata JSONB
-            ) ON COMMIT DROP
-            """
-        )
         conn.execute("INSERT INTO shorts_users VALUES ('user-1','autopilot',NULL)")
         conn.execute("INSERT INTO autopilot_leads VALUES ('lead-1','user-1','brand-1',NULL,now())")
-        conn.execute("INSERT INTO short_share_links VALUES (423,'lead-1')")
-        conn.execute(
-            "INSERT INTO user_events VALUES ('share_yes_intent', CAST(? AS JSONB))",
-            ['{"share_link_id":"423","is_internal":false,"is_bot":false}'],
-        )
 
         assert auth._pending_yes_lead_for_youtube_activation(
             conn, user_id="user-1", brand_id="brand-1"
         )[:2] == ("lead-1", "brand-1")
-        conn.execute(
-            "UPDATE user_events SET metadata = CAST(? AS JSONB)",
-            ['{"share_link_id":"423","is_internal":true,"is_bot":false}'],
-        )
+        conn.execute("UPDATE autopilot_leads SET converted_at = now()")
         assert auth._pending_yes_lead_for_youtube_activation(
             conn, user_id="user-1", brand_id="brand-1"
         ) is None
