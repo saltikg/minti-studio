@@ -107,12 +107,52 @@ from app.video_shorts.services import compositor
 from app.video_shorts.services import media_utils
 from app.video_shorts.services.admin_operation_scope import admin_operation_job_metadata
 from app.video_shorts.services import render_jobs, usage_metering, tenant_media
+from app.video_shorts.services import youtube_scheduling
 from app.video_shorts.services.media_utils import MediaSubprocessStartError, MediaSubprocessTimeoutError
 from app.video_shorts import worker as worker_module
 from app.video_shorts.worker import process_next_job
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_render_worker_waits_for_overlapping_request_lease(monkeypatch):
+    attempts = []
+    sleeps = []
+
+    def guard(video_pk, plan_index, *, state, raise_on_busy):
+        attempts.append((video_pk, plan_index, state, raise_on_busy))
+        if len(attempts) < 3:
+            raise youtube_scheduling.ClipMutationLeaseBusy(
+                "This clip is already being edited. Please try again shortly."
+            )
+        return None
+
+    monkeypatch.setattr(generation, "_guard_youtube_clip_mutation", guard)
+    monkeypatch.setattr(worker_module.time, "sleep", sleeps.append)
+
+    assert worker_module._acquire_render_mutation_guard(559, 10) is None
+    assert attempts == [(559, 10, "rendering", True)] * 3
+    assert sleeps == [
+        worker_module.RENDER_MUTATION_LEASE_POLL_SECONDS,
+        worker_module.RENDER_MUTATION_LEASE_POLL_SECONDS,
+    ]
+
+
+def test_render_worker_keeps_persistent_edit_lease_retryable(monkeypatch):
+    def busy(*args, **kwargs):
+        raise youtube_scheduling.ClipMutationLeaseBusy(
+            "This clip is already being edited. Please try again shortly."
+        )
+
+    monotonic_values = iter([100.0, 105.0])
+    monkeypatch.setattr(generation, "_guard_youtube_clip_mutation", busy)
+    monkeypatch.setattr(worker_module.time, "monotonic", lambda: next(monotonic_values))
+
+    with pytest.raises(RuntimeError, match="already being edited") as exc_info:
+        worker_module._acquire_render_mutation_guard(559, 10)
+
+    assert not isinstance(exc_info.value, worker_module.PermanentRenderJobError)
 
 
 @pytest.fixture(autouse=True)

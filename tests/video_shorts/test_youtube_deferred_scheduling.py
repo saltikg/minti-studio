@@ -571,6 +571,17 @@ def test_mutation_lease_audit_logs_holder_times_and_release_reason(db, caplog):
     assert 'released_at=' in audit and 'release_reason=unit_test' in audit
 
 
+def test_conflicting_mutation_lease_has_retryable_busy_type(db):
+    scheduling.acquire_clip_mutation_lease(
+        user_id='owner', brand_id='brand', video_pk=1, plan_index='2', state='editing',
+    )
+
+    with pytest.raises(scheduling.ClipMutationLeaseBusy, match='already being edited'):
+        scheduling.acquire_clip_mutation_lease(
+            user_id='owner', brand_id='brand', video_pk=1, plan_index='2', state='rendering',
+        )
+
+
 def test_enqueue_late_requires_later_pass_after_five_minute_block_grace(db, monkeypatch):
     alerts = []
     monkeypatch.setattr(scheduling, '_alert', lambda sid, kind, message: alerts.append(kind))

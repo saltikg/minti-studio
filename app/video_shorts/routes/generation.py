@@ -13195,7 +13195,7 @@ def _activate_admin_operation_editor_context() -> None:
     set_request_admin_operation_scope(scope)
 
 
-def _guard_youtube_clip_mutation(video_pk, plan_index, *, state=None):
+def _guard_youtube_clip_mutation(video_pk, plan_index, *, state=None, raise_on_busy=False):
     """Validate upload ownership and acquire a bounded, committed mutation lease."""
     context = _active_editor_context()
     conn = get_db_readonly()
@@ -13228,6 +13228,10 @@ def _guard_youtube_clip_mutation(video_pk, plan_index, *, state=None):
             plan_index=plan_index,
             state=lease_state,
         )
+    except youtube_scheduling.ClipMutationLeaseBusy as exc:
+        if raise_on_busy:
+            raise
+        return jsonify(success=False, message=str(exc)), 409
     except youtube_scheduling.YouTubeScheduleLocked as exc:
         return jsonify(success=False, message=str(exc)), 409
     g.youtube_clip_mutation_lease = lease

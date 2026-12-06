@@ -88,6 +88,10 @@ class YouTubeScheduleLocked(ValueError):
     pass
 
 
+class ClipMutationLeaseBusy(YouTubeScheduleLocked):
+    """A short-lived edit/render lease is owned by another request or worker."""
+
+
 def studio_message(video_id):
     return f"Already uploaded. Manage this video in YouTube Studio: https://studio.youtube.com/video/{video_id}/edit"
 
@@ -333,7 +337,7 @@ def acquire_clip_mutation_lease(*, user_id, brand_id, video_pk, plan_index, stat
             conn, user_id=user_id, brand_id=brand_id, key=key, now=now
         )
         if active and active["lease_token"] != lease_token:
-            raise YouTubeScheduleLocked("This clip is already being edited. Please try again shortly.")
+            raise ClipMutationLeaseBusy("This clip is already being edited. Please try again shortly.")
         conn.execute(
             f"""
             INSERT INTO {MUTATION_LEASE_TABLE}

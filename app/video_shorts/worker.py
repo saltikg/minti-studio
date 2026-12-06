@@ -173,6 +173,29 @@ class PermanentRenderJobError(RuntimeError):
     pass
 
 
+RENDER_MUTATION_LEASE_WAIT_SECONDS = 5.0
+RENDER_MUTATION_LEASE_POLL_SECONDS = 0.1
+
+
+def _acquire_render_mutation_guard(video_pk: int, plan_index: int):
+    """Wait out the request lease that can briefly overlap a newly claimed job."""
+    deadline = time.monotonic() + RENDER_MUTATION_LEASE_WAIT_SECONDS
+    while True:
+        try:
+            return generation._guard_youtube_clip_mutation(
+                video_pk,
+                plan_index,
+                state="rendering",
+                raise_on_busy=True,
+            )
+        except youtube_scheduling.ClipMutationLeaseBusy as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # This remains retryable by the normal render-job retry path.
+                raise RuntimeError(str(exc)) from exc
+            time.sleep(min(RENDER_MUTATION_LEASE_POLL_SECONDS, remaining))
+
+
 ACCESS_LOG_PATH = Path(os.getenv("GUNICORN_ACCESS_LOG_PATH", "/home/ubuntu/apps/minti_studio/logs/gunicorn-access.log"))
 ACCESS_LOG_TIME_RE = re.compile(r"\[(?P<ts>[^\]]+)\]")
 BOT_UA_RE = re.compile(r"(bot|crawl|spider|slurp|facebookexternalhit|preview|uptime|monitor|health)", re.I)
@@ -2376,9 +2399,7 @@ def _execute_render_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             completed = _render_job_completion_from_assets(job)
             if completed:
                 return completed
-            guarded = generation._guard_youtube_clip_mutation(
-                video_pk, plan_index, state="rendering"
-            )
+            guarded = _acquire_render_mutation_guard(video_pk, plan_index)
             result = guarded if guarded is not None else generation.autoclip_video(video_pk)
         finally:
             generation._release_youtube_clip_mutation_lease()
