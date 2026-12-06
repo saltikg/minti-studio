@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import re
+import signal
 import socket
 import time
 import tempfile
@@ -36,6 +37,8 @@ from app.video_shorts.config import (
     DISCOVERY_IDLE_DISK_USAGE_PCT_MAX,
     DISCOVERY_TEMP_JANITOR_INTERVAL_SECONDS,
     DISCOVERY_TEMP_JANITOR_MAX_AGE_SECONDS,
+    ORPHAN_PROCESS_JANITOR_INTERVAL_SECONDS,
+    ORPHAN_PROCESS_JANITOR_MAX_AGE_SECONDS,
     DISCOVERY_NIGHT_END_HOUR_PT,
     DISCOVERY_NIGHT_START_HOUR_PT,
     DISK_GUARD_PCT,
@@ -177,6 +180,7 @@ ACCESS_LOG_REQUEST_RE = re.compile(r'"(?:GET|POST|HEAD|OPTIONS)\s+(?P<target>\S+
 _PT = ZoneInfo("America/Los_Angeles")
 _last_idle_skip_log: Dict[str, float] = {}
 _last_discovery_temp_janitor_run = 0.0
+_last_orphan_process_janitor_run = 0.0
 
 _MINTI_TMP_PATTERNS = (
     "vs_quick_*",
@@ -200,6 +204,164 @@ _MINTI_TMP_PATTERNS = (
     "hoca-encode*",
     "hoca_encode*",
 )
+
+_TEST_BROWSER_MARKERS = (
+    "playwright",
+    "chrome-headless-shell",
+    "chromium --headless",
+    "chromium-browser --headless",
+    "google-chrome --headless",
+    "test_design_preview_smoke.py",
+    "test_share_yes_intent_browser_smoke.py",
+)
+
+
+def _proc_snapshot() -> Dict[int, Dict[str, Any]]:
+    """Return the minimum /proc data needed by the orphan process janitor."""
+    try:
+        uptime_seconds = float(Path("/proc/uptime").read_text().split()[0])
+        clock_ticks = float(os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        logger.exception("Orphan process janitor could not read host uptime")
+        return {}
+    snapshot: Dict[int, Dict[str, Any]] = {}
+    for proc_dir in Path("/proc").glob("[0-9]*"):
+        try:
+            pid = int(proc_dir.name)
+            stat_text = (proc_dir / "stat").read_text()
+            stat_tail = stat_text[stat_text.rfind(")") + 2 :].split()
+            ppid = int(stat_tail[1])
+            started_after_boot = float(stat_tail[19]) / clock_ticks
+            cmdline = (proc_dir / "cmdline").read_bytes().replace(b"\0", b" ").decode(
+                "utf-8", "replace"
+            ).strip()
+            cgroup = (proc_dir / "cgroup").read_text(errors="replace")
+        except (OSError, PermissionError, ValueError, IndexError):
+            continue
+        snapshot[pid] = {
+            "pid": pid,
+            "ppid": ppid,
+            "age_seconds": max(0.0, uptime_seconds - started_after_boot),
+            "cmdline": cmdline,
+            "cgroup": cgroup,
+        }
+    return snapshot
+
+
+def _active_processing_worker_pids() -> Optional[set[int]]:
+    """Fail closed: None means ffmpeg cleanup must be skipped."""
+    conn = get_db_readonly()
+    try:
+        rows = conn.execute(
+            """
+            SELECT worker_id
+            FROM shorts_render_jobs
+            WHERE status = 'processing' AND worker_id IS NOT NULL
+            """
+        ).fetchall()
+    except Exception:
+        logger.exception("Orphan process janitor could not read processing jobs")
+        return None
+    finally:
+        conn.close()
+    local_hostname = socket.gethostname()
+    worker_pids: set[int] = set()
+    for row in rows:
+        worker_id = str(row[0] or "").strip()
+        if ":" not in worker_id:
+            continue
+        worker_host, worker_pid = worker_id.rsplit(":", 1)
+        if worker_host != local_hostname:
+            continue
+        try:
+            worker_pids.add(int(worker_pid))
+        except ValueError:
+            continue
+    return worker_pids
+
+
+def _is_descendant_of(pid: int, ancestors: set[int], snapshot: Dict[int, Dict[str, Any]]) -> bool:
+    seen: set[int] = set()
+    current = pid
+    while current > 1 and current not in seen:
+        if current in ancestors:
+            return True
+        seen.add(current)
+        current = int((snapshot.get(current) or {}).get("ppid") or 0)
+    return False
+
+
+def _is_stale_test_browser_process(process: Dict[str, Any]) -> bool:
+    command = str(process.get("cmdline") or "").lower()
+    if not command or "bgutil-pot-provider" in command:
+        return False
+    cgroup = str(process.get("cgroup") or "")
+    if "/system.slice/" in cgroup and ".service" in cgroup:
+        return False
+    return any(marker in command for marker in _TEST_BROWSER_MARKERS)
+
+
+def run_orphan_process_janitor(*, force: bool = False, dry_run: bool = False) -> Dict[str, Any]:
+    """Terminate only old test-browser trees and ffmpeg without a processing job."""
+    global _last_orphan_process_janitor_run
+    now = time.time()
+    if not force and now - _last_orphan_process_janitor_run < float(
+        ORPHAN_PROCESS_JANITOR_INTERVAL_SECONDS
+    ):
+        return {"killed": [], "skipped": "interval"}
+    if not dry_run:
+        _last_orphan_process_janitor_run = now
+
+    snapshot = _proc_snapshot()
+    processing_worker_pids = _active_processing_worker_pids()
+    candidates: list[Dict[str, Any]] = []
+    for process in snapshot.values():
+        if process["pid"] in {1, os.getpid()}:
+            continue
+        if process["age_seconds"] < float(ORPHAN_PROCESS_JANITOR_MAX_AGE_SECONDS):
+            continue
+        command = str(process.get("cmdline") or "")
+        executable = command.split(" ", 1)[0].rsplit("/", 1)[-1].lower()
+        if executable == "ffmpeg":
+            if processing_worker_pids is None:
+                continue
+            if _is_descendant_of(process["pid"], processing_worker_pids, snapshot):
+                continue
+            process["reason"] = "ffmpeg_without_processing_job"
+            candidates.append(process)
+        elif _is_stale_test_browser_process(process):
+            process["reason"] = "stale_test_browser"
+            candidates.append(process)
+
+    # Children first prevents a parent exit from hiding descendants before they
+    # are logged and signalled individually.
+    candidates.sort(key=lambda item: int(item["pid"]), reverse=True)
+    killed: list[Dict[str, Any]] = []
+    for process in candidates:
+        record = {
+            "pid": int(process["pid"]),
+            "reason": str(process["reason"]),
+            "age_seconds": int(process["age_seconds"]),
+            "cmdline": str(process.get("cmdline") or "")[:1000],
+        }
+        if not dry_run:
+            try:
+                os.kill(record["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            except (PermissionError, OSError):
+                logger.exception("Orphan process janitor could not kill pid=%s", record["pid"])
+                continue
+        killed.append(record)
+        logger.warning(
+            "Orphan process janitor %s pid=%s reason=%s age_seconds=%s command=%s",
+            "would kill" if dry_run else "killed",
+            record["pid"],
+            record["reason"],
+            record["age_seconds"],
+            record["cmdline"],
+        )
+    return {"dry_run": bool(dry_run), "killed": killed}
 
 
 def _worker_id() -> str:
@@ -505,9 +667,14 @@ def run_discovery_hourly_maintenance(
     dry_run: bool = False,
     send_alerts: bool = True,
 ) -> Dict[str, Any]:
+    process_janitor = run_orphan_process_janitor(force=force, dry_run=dry_run)
     janitor = run_discovery_temp_janitor(force=force, dry_run=dry_run)
     if janitor.get("skipped"):
-        return {"skipped": janitor["skipped"], "janitor": janitor}
+        return {
+            "skipped": janitor["skipped"],
+            "janitor": janitor,
+            "process_janitor": process_janitor,
+        }
     cache = evict_source_cache(dry_run=dry_run)
     reconciliation = reconcile_failed_discovery_downloads(dry_run=dry_run)
     gate_reason = discovery_idle_skip_reason(app, include_disk_gate=True)
@@ -520,6 +687,7 @@ def run_discovery_hourly_maintenance(
     result = {
         "dry_run": bool(dry_run),
         "janitor": janitor,
+        "process_janitor": process_janitor,
         "source_cache": cache,
         "reconciliation": reconciliation,
         "health": health,

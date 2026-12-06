@@ -33,6 +33,7 @@ from app.video_shorts.config import (
     caption_block_top,
     clamp_design_position,
     normalize_caption_anchor,
+    FFMPEG_RENDER_THREADS,
     FFMPEG_RENDER_TIMEOUT,
     FFMPEG_SHORT_TIMEOUT,
     FFPROBE_TIMEOUT,
@@ -120,6 +121,14 @@ TITLE_WRAP_MIN_FONT_SIZE = DESIGN_GEOMETRY["title_min_font_size"]
 TITLE_BOX_BORDER_WIDTH = DESIGN_GEOMETRY["title_box_border"]
 STATIC_VISUAL_MAP = {entry["key"]: entry for entry in STATIC_VISUAL_PRESETS}
 PILLOW_RAQM_AVAILABLE = bool(features.check("raqm"))
+
+
+def _apply_low_memory_ffmpeg_settings(command: list[str]) -> list[str]:
+    """Bound ffmpeg filter and encoder concurrency on memory-limited hosts."""
+    command[1:1] = ["-filter_threads", "1", "-filter_complex_threads", "1"]
+    output_index = len(command) - 1
+    command[output_index:output_index] = ["-threads", str(FFMPEG_RENDER_THREADS)]
+    return command
 
 
 def _overlay_crop_bounds(image: Image.Image) -> Optional[tuple[int, int, int, int]]:
@@ -7141,14 +7150,14 @@ def _compose_trimmed_with_background(
                 str(temp_out_path),
             ]
         )
-    if low_memory_demo or face_aware_layout_active:
-        cmd[1:1] = ["-filter_threads", "1", "-filter_complex_threads", "1"]
-    if low_memory_demo:
-        output_index = len(cmd) - 1
-        cmd[output_index:output_index] = ["-threads", "1"]
-        current_app.logger.info(
-            "Discovery demo low-memory ffmpeg settings enabled threads=1 filter_threads=1"
-        )
+    # A single unconstrained libx264 process can exceed 2 GB on the 4 GB
+    # production host. Keep both filter and encoder concurrency bounded for
+    # every render path, including customer, face-aware, music-only and 1080p.
+    _apply_low_memory_ffmpeg_settings(cmd)
+    current_app.logger.info(
+        "Low-memory ffmpeg settings enabled threads=%s filter_threads=1",
+        FFMPEG_RENDER_THREADS,
+    )
     current_app.logger.info("Compose ffmpeg command: %s", " ".join(cmd))
     current_app.logger.debug("Compose ffmpeg command (debug): %s", " ".join(cmd))
     try:

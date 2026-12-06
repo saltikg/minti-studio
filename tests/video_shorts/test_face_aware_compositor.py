@@ -857,6 +857,7 @@ def test_mixed_face_aware_layout_renders_every_segment_on_target_canvas(
     )
 
     observed_compose_commands: list[list[str]] = []
+    monkeypatch.setattr(compositor, "FFMPEG_RENDER_THREADS", 2)
     real_run_media_subprocess = compositor.run_media_subprocess
 
     def _record_compose_command(command, **kwargs):
@@ -905,6 +906,13 @@ def test_mixed_face_aware_layout_renders_every_segment_on_target_canvas(
     assert output_path.exists() and output_path.stat().st_size > 0
     assert observed_compose_commands
     compose_command = observed_compose_commands[-1]
+    assert compose_command[1:5] == [
+        "-filter_threads",
+        "1",
+        "-filter_complex_threads",
+        "1",
+    ]
+    assert compose_command[-3:-1] == ["-threads", "2"]
     filter_graph = compose_command[compose_command.index("-filter_complex") + 1]
     assert (
         f"scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
@@ -934,3 +942,18 @@ def test_mixed_face_aware_layout_renders_every_segment_on_target_canvas(
     assert (stream["width"], stream["height"]) == target_size
     assert stream["pix_fmt"] == "yuv420p"
     assert stream["r_frame_rate"] == "30/1"
+
+
+@pytest.mark.parametrize("output_name", ["customer-720.mp4", "customer-1080.mp4"])
+def test_all_customer_compose_commands_use_configured_low_memory_threads(
+    monkeypatch: pytest.MonkeyPatch,
+    output_name: str,
+) -> None:
+    monkeypatch.setattr(compositor, "FFMPEG_RENDER_THREADS", 3)
+    command = ["ffmpeg", "-y", "-i", "source.mp4", "-c:v", "libx264", output_name]
+
+    result = compositor._apply_low_memory_ffmpeg_settings(command)
+
+    assert result is command
+    assert command[1:5] == ["-filter_threads", "1", "-filter_complex_threads", "1"]
+    assert command[-3:] == ["-threads", "3", output_name]

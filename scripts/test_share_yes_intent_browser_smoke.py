@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template
@@ -14,6 +17,35 @@ from werkzeug.serving import WSGIRequestHandler, make_server
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = PROJECT_ROOT / "app" / "video_shorts" / "templates"
 SYSTEM_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+@contextmanager
+def _hard_timeout(seconds: int):
+    """Ensure a production smoke run cannot leave its browser tree behind."""
+    if not hasattr(signal, "SIGALRM") or seconds <= 0:
+        yield
+        return
+    previous_handler = signal.getsignal(signal.SIGALRM)
+
+    def _raise_timeout(_signum, _frame):
+        raise TimeoutError(f"Browser smoke exceeded {seconds} seconds")
+
+    signal.signal(signal.SIGALRM, _raise_timeout)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous_handler)
+
+
+def _close_safely(resource) -> None:
+    if resource is None:
+        return
+    try:
+        resource.close()
+    except Exception:
+        pass
 
 
 class _QuietRequestHandler(WSGIRequestHandler):
@@ -89,6 +121,11 @@ def _show_card(page) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default="/tmp/minti-yes-intent-browser")
+    parser.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=int(os.getenv("BROWSER_SMOKE_TIMEOUT_SECONDS", "300")),
+    )
     args = parser.parse_args()
     output_dir = Path(args.output).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -100,39 +137,49 @@ def main() -> int:
     base_url = f"http://127.0.0.1:{server.server_port}"
 
     try:
-        with sync_playwright() as playwright:
-            launch_options = {"headless": True}
-            if SYSTEM_CHROME.exists():
-                launch_options["executable_path"] = str(SYSTEM_CHROME)
-            browser = playwright.chromium.launch(**launch_options)
-            for label, viewport in (
-                ("desktop", {"width": 1280, "height": 900}),
-                ("mobile", {"width": 390, "height": 844}),
-            ):
-                context = browser.new_context(viewport=viewport)
-                page = context.new_page()
-                page.request.post(f"{base_url}/reset")
-                page.goto(f"{base_url}/test", wait_until="networkidle")
-                _show_card(page)
-                page.screenshot(path=str(output_dir / f"{label}-01-before.png"))
+        with _hard_timeout(args.timeout_seconds):
+            # The context manager always stops the Playwright driver.
+            with sync_playwright() as playwright:
+                browser = None
+                try:
+                    launch_options = {"headless": True}
+                    if SYSTEM_CHROME.exists():
+                        launch_options["executable_path"] = str(SYSTEM_CHROME)
+                    browser = playwright.chromium.launch(**launch_options)
+                    for label, viewport in (
+                        ("desktop", {"width": 1280, "height": 900}),
+                        ("mobile", {"width": 390, "height": 844}),
+                    ):
+                        context = None
+                        page = None
+                        try:
+                            context = browser.new_context(viewport=viewport)
+                            page = context.new_page()
+                            page.request.post(f"{base_url}/reset")
+                            page.goto(f"{base_url}/test", wait_until="networkidle")
+                            _show_card(page)
+                            page.screenshot(path=str(output_dir / f"{label}-01-before.png"))
 
-                page.locator("[data-trial-cta]").first.click()
-                page.wait_for_timeout(120)
-                page.screenshot(path=str(output_dir / f"{label}-02-loading.png"))
-                page.get_by_text("Got it! We'll email your Shorts within 24 hours.").first.wait_for()
-                page.screenshot(path=str(output_dir / f"{label}-03-confirmed.png"))
+                            page.locator("[data-trial-cta]").first.click()
+                            page.wait_for_timeout(120)
+                            page.screenshot(path=str(output_dir / f"{label}-02-loading.png"))
+                            page.get_by_text("Got it! We'll email your Shorts within 24 hours.").first.wait_for()
+                            page.screenshot(path=str(output_dir / f"{label}-03-confirmed.png"))
 
-                page.reload(wait_until="networkidle")
-                _show_card(page)
-                page.get_by_text("Got it! We'll email your Shorts within 24 hours.").first.wait_for()
-                page.screenshot(path=str(output_dir / f"{label}-04-reload-confirmed.png"))
+                            page.reload(wait_until="networkidle")
+                            _show_card(page)
+                            page.get_by_text("Got it! We'll email your Shorts within 24 hours.").first.wait_for()
+                            page.screenshot(path=str(output_dir / f"{label}-04-reload-confirmed.png"))
 
-                page.goto(f"{base_url}/admin-preview", wait_until="networkidle")
-                _show_card(page)
-                page.get_by_text("Admin preview").wait_for()
-                page.screenshot(path=str(output_dir / f"{label}-05-admin-preview.png"))
-                context.close()
-            browser.close()
+                            page.goto(f"{base_url}/admin-preview", wait_until="networkidle")
+                            _show_card(page)
+                            page.get_by_text("Admin preview").wait_for()
+                            page.screenshot(path=str(output_dir / f"{label}-05-admin-preview.png"))
+                        finally:
+                            _close_safely(page)
+                            _close_safely(context)
+                finally:
+                    _close_safely(browser)
     finally:
         server.shutdown()
         thread.join(timeout=5)

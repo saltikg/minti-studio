@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import shutil
 import tempfile
 import time
@@ -60,6 +61,89 @@ def test_temp_janitor_dry_run_matches_only_old_minti_artifacts(monkeypatch):
     finally:
         shutil.rmtree(old_dir, ignore_errors=True)
         shutil.rmtree(recent_dir, ignore_errors=True)
+
+
+def test_process_janitor_ignores_active_ffmpeg_and_services(monkeypatch):
+    snapshot = {
+        100: {
+            "pid": 100,
+            "ppid": 1,
+            "age_seconds": 4000,
+            "cmdline": "/venv/bin/python -m app.video_shorts.worker",
+            "cgroup": "0::/system.slice/minti_studio_worker.service",
+        },
+        101: {
+            "pid": 101,
+            "ppid": 100,
+            "age_seconds": 3900,
+            "cmdline": "/usr/bin/ffmpeg -i active.mp4 active-out.mp4",
+            "cgroup": "0::/system.slice/minti_studio_worker.service",
+        },
+        200: {
+            "pid": 200,
+            "ppid": 1,
+            "age_seconds": 3900,
+            "cmdline": "/usr/bin/ffmpeg -i orphan.mp4 orphan-out.mp4",
+            "cgroup": "0::/user.slice/user-1000.slice/session-1.scope",
+        },
+        300: {
+            "pid": 300,
+            "ppid": 1,
+            "age_seconds": 3900,
+            "cmdline": "/usr/bin/python scripts/test_design_preview_smoke.py",
+            "cgroup": "0::/user.slice/user-1000.slice/session-1.scope",
+        },
+        301: {
+            "pid": 301,
+            "ppid": 1,
+            "age_seconds": 3900,
+            "cmdline": "/usr/bin/python scripts/test_design_preview_smoke.py",
+            "cgroup": "0::/system.slice/example.service",
+        },
+        400: {
+            "pid": 400,
+            "ppid": 1,
+            "age_seconds": 3900,
+            "cmdline": "/usr/bin/node /srv/bgutil-pot-provider/server/build/main.js",
+            "cgroup": "0::/system.slice/bgutil-pot.service",
+        },
+    }
+    killed = []
+    monkeypatch.setattr(worker, "_proc_snapshot", lambda: snapshot)
+    monkeypatch.setattr(worker, "_active_processing_worker_pids", lambda: {100})
+    monkeypatch.setattr(worker.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    result = worker.run_orphan_process_janitor(force=True)
+
+    assert killed == [(300, signal.SIGTERM), (200, signal.SIGTERM)]
+    assert [item["reason"] for item in result["killed"]] == [
+        "stale_test_browser",
+        "ffmpeg_without_processing_job",
+    ]
+
+
+def test_process_janitor_fails_closed_for_ffmpeg_when_jobs_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        worker,
+        "_proc_snapshot",
+        lambda: {
+            200: {
+                "pid": 200,
+                "ppid": 1,
+                "age_seconds": 3900,
+                "cmdline": "/usr/bin/ffmpeg -i unknown.mp4 unknown-out.mp4",
+                "cgroup": "0::/user.slice/user-1000.slice/session-1.scope",
+            }
+        },
+    )
+    monkeypatch.setattr(worker, "_active_processing_worker_pids", lambda: None)
+    killed = []
+    monkeypatch.setattr(worker.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    result = worker.run_orphan_process_janitor(force=True)
+
+    assert result["killed"] == []
+    assert killed == []
 
 
 def test_health_dry_run_reports_disk_and_queue_conditions(monkeypatch):

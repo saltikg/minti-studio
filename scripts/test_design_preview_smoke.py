@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import sys
 import threading
 from contextlib import contextmanager
@@ -29,6 +30,35 @@ from app.video_shorts.services.db import get_db_readonly
 VIEWPORTS = ((1280, 720), (1920, 1080), (2560, 1440))
 DPRS = (1, 2)
 SPLIT_FRAME_DIR = Path(os.environ["SPLIT_CAPTION_SMOKE_DIR"]) if os.environ.get("SPLIT_CAPTION_SMOKE_DIR") else None
+
+
+@contextmanager
+def _hard_timeout(seconds: int):
+    """Ensure a production smoke run cannot outlive its browser cleanup."""
+    if not hasattr(signal, "SIGALRM") or seconds <= 0:
+        yield
+        return
+    previous_handler = signal.getsignal(signal.SIGALRM)
+
+    def _raise_timeout(_signum, _frame):
+        raise TimeoutError(f"Browser smoke exceeded {seconds} seconds")
+
+    signal.signal(signal.SIGALRM, _raise_timeout)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous_handler)
+
+
+def _close_safely(resource) -> None:
+    if resource is None:
+        return
+    try:
+        resource.close()
+    except Exception:
+        pass
 
 
 def _admin_video_context(video_id: int | None) -> tuple[int, str, str]:
@@ -1194,6 +1224,7 @@ def _run_variant(browser: Browser, *, base_url: str, cookie_name: str,
     variant = f"{width}x{height} DPR{dpr}"
     context = browser.new_context(viewport={"width": width, "height": height},
                                   device_scale_factor=dpr)
+    page = None
     try:
         context.add_cookies([{"name": cookie_name, "value": cookie_value, "url": base_url}])
         page = context.new_page()
@@ -1373,7 +1404,8 @@ def _run_variant(browser: Browser, *, base_url: str, cookie_name: str,
             _assert_auto_layout_caption_drag_persists(page, variant, 1920)
         print(f"VARIANT_OK {variant}")
     finally:
-        context.close()
+        _close_safely(page)
+        _close_safely(context)
 
 
 def run(
@@ -1401,6 +1433,7 @@ def run(
         try:
             if hook_only or trim_hook_only:
                 context = browser.new_context(viewport={"width": 1280, "height": 720})
+                page = None
                 try:
                     context.add_cookies([{"name": cookie_name, "value": cookie.value, "url": base_url}])
                     page = context.new_page()
@@ -1413,7 +1446,8 @@ def run(
                         _assert_make_clip_hook_is_first(page, "hook-only")
                         _assert_saved_hook_trim_preserves_hook(page, "hook-only", saved_hook_plan)
                 finally:
-                    context.close()
+                    _close_safely(page)
+                    _close_safely(context)
                 label = "TRIM_HOOK_SMOKE_OK" if trim_hook_only else "HOOK_SMOKE_OK"
                 print(f"{label} video={selected_video} user={user_id} brand={brand_id}")
                 return
@@ -1439,9 +1473,15 @@ def main() -> None:
                         help="Run only the trim-view add-hook/save regression")
     parser.add_argument("--caption-save-only", action="store_true",
                         help="Run only the auto-layout caption drag/save regression")
+    parser.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=int(os.getenv("BROWSER_SMOKE_TIMEOUT_SECONDS", "300")),
+    )
     args = parser.parse_args()
-    run(args.video_id, args.headed, hook_only=args.hook_only, trim_hook_only=args.trim_hook_only,
-        caption_save_only=args.caption_save_only)
+    with _hard_timeout(args.timeout_seconds):
+        run(args.video_id, args.headed, hook_only=args.hook_only, trim_hook_only=args.trim_hook_only,
+            caption_save_only=args.caption_save_only)
 
 
 if __name__ == "__main__":
