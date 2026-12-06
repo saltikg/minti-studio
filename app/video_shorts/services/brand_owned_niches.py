@@ -640,6 +640,8 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         from app.video_shorts.services.niche_auditor import run_pending_audit
 
         audit_report = run_pending_audit(niche_id, growth_revision=revision)
+        from app.video_shorts.services.niche_growth_schedule import finalize_growth_schedule
+        growth_schedule = finalize_growth_schedule(niche_id, growth_report, audit_report)
         update_niche_build_progress(
             niche_id, stage="audit",
             current=int(audit_report.get("pass", 0)) + int(audit_report.get("fail", 0))
@@ -750,6 +752,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         "identity": identity,
         "growth": growth_report,
         "audit": audit_report,
+        "growth_schedule": growth_schedule if bool(niche[1]) else None,
         "rows": len(result.get("rows") or []),
         "ideas": ideas, "optional_errors": optional_errors,
     })

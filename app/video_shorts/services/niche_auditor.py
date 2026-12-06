@@ -29,9 +29,11 @@ AUDIT_MODEL = MODEL_C
 AUDIT_CONCURRENCY = 5
 AUDIT_FAIL_ALARM_RATE = 0.10
 AUDIT_VERDICTS = {"PASS", "FAIL", "UNSURE"}
-AUDIT_CHECKS = {
-    "individual_creator", "primary_focus", "exclusion", "person_type", "activity", "language", "none",
-}
+AUDIT_CHECKS = {"primary_focus", "exclusion", "activity", "language", "evidence", "none"}
+_BRAND_OR_CLINIC_RE = re.compile(
+    r"\b(clinic|center|centre|hospital|health system|medical group|wellness|network|media|podcast|team)\b",
+    re.IGNORECASE,
+)
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
 
 
@@ -82,24 +84,31 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
             "reason": "No upload was found in the last 60 days.", "evidence": evidence,
             "model": "deterministic", "cost_usd": 0.0,
             "latency_seconds": time.monotonic() - started,
+            "outreach": {
+                "individual_creator": None, "person_type_ok": None,
+                "size_ok": 1000 <= int(channel.get("subscribers") or 0) <= 100000,
+                "brand_or_clinic": bool(_BRAND_OR_CLINIC_RE.search(str(channel.get("name") or ""))),
+                "eligible": False, "reason": "Inactive in the last 60 days.",
+            },
         }
     payload, cost = _judge(
         AUDIT_MODEL,
-        "You are the final, independent quality auditor for a generic YouTube creator niche. Be stricter "
-        "than a discovery classifier and do not rely on any earlier judge decision. Determine whether the "
-        "channel is genuinely a peer member of the supplied niche. Check every item independently: "
-        "(1) it is primarily an individual creator, not an organization, clinic, brand, company, team, "
-        "media outlet, or podcast network; (2) its primary recurring focus matches the identity rather than "
-        "merely mentioning niche topics; (3) explicitly test every supplied exclusion; (4) the creator is "
-        "consistent with the supplied person_types, without inventing requirements; (5) the content language "
-        "matches the identity. Upload activity is checked separately. Shorts-only channels are valid peer "
+        "You are the final, independent quality auditor for a generic YouTube content niche. Be stricter "
+        "than a discovery classifier and do not rely on any earlier judge decision. Membership is based ONLY "
+        "on whether the channel's primary recurring focus matches the identity, every supplied exclusion, "
+        "and content language. Organizations, clinics, brands, teams, journalists, podcasts, and non-clinician "
+        "creators may all be niche members when their content is primarily on-topic. Separately assess outreach "
+        "fit: whether this is an individual creator and whether the person type matches the identity. Those "
+        "outreach checks must never change the membership verdict. Upload activity is checked separately. "
+        "Shorts-only channels are valid peer "
         "members and must not fail merely because they lack long-form videos; use the supplied Shorts as the "
         "content evidence in that case. Do not create additional checks from the identity format field. "
         "Use PASS only when all checks pass, "
         "FAIL when a check clearly fails, and UNSURE when the evidence is genuinely insufficient or mixed. "
         "Return JSON only: {\"verdict\":\"PASS|FAIL|UNSURE\",\"failed_check\":"
-        "\"individual_creator|primary_focus|exclusion|person_type|activity|language|none\","
-        "\"reason\":\"one concise line\"}.",
+        "\"primary_focus|exclusion|language|evidence|none\",\"reason\":\"one concise line\","
+        "\"outreach\":{\"individual_creator\":true|false|null,\"person_type_ok\":true|false|null,"
+        "\"reason\":\"one concise line\"}}.",
         {
             "niche_identity": _identity_for_prompt(identity),
             "channel": {
@@ -123,11 +132,27 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
         raise NicheAuditError(f"Auditor returned invalid failed_check: {failed_check or 'empty'}")
     if verdict == "PASS":
         failed_check = "none"
+    outreach_payload = payload.get("outreach") if isinstance(payload.get("outreach"), dict) else {}
+    individual_creator = outreach_payload.get("individual_creator")
+    person_type_ok = outreach_payload.get("person_type_ok")
+    size_ok = 1000 <= int(channel.get("subscribers") or 0) <= 100000
+    brand_or_clinic = bool(_BRAND_OR_CLINIC_RE.search(str(channel.get("name") or "")))
+    outreach_eligible = bool(
+        verdict == "PASS" and individual_creator is True and person_type_ok is True
+        and size_ok and not brand_or_clinic
+    )
     return {
         "channel": channel, "verdict": verdict, "failed_check": failed_check,
         "reason": _clean_reason(payload.get("reason")), "evidence": evidence,
         "model": AUDIT_MODEL, "cost_usd": cost,
         "latency_seconds": time.monotonic() - started,
+        "outreach": {
+            "individual_creator": individual_creator if isinstance(individual_creator, bool) else None,
+            "person_type_ok": person_type_ok if isinstance(person_type_ok, bool) else None,
+            "size_ok": size_ok, "brand_or_clinic": brand_or_clinic,
+            "eligible": outreach_eligible,
+            "reason": _clean_reason(outreach_payload.get("reason")),
+        },
     }
 
 
@@ -156,15 +181,20 @@ def _save_result(run_id: str, niche_id: Any, expected_label: str | None, result:
     evidence = result["evidence"]
     conn = get_db()
     try:
+        outreach = result.get("outreach") or {}
         conn.execute(
             """INSERT INTO niche_channel_audits
                (run_id,niche_id,youtube_channel_id,channel_name,expected_label,verdict,failed_check,
-                reason,evidence_format,subscriber_count,last_upload_at,model,cost_usd,latency_seconds)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                reason,evidence_format,subscriber_count,last_upload_at,model,cost_usd,latency_seconds,
+                outreach_individual_creator,outreach_person_type_ok,outreach_size_ok,
+                outreach_brand_or_clinic,outreach_eligible,outreach_reason)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             [run_id, niche_id, channel["channel_id"], channel["name"], expected_label,
              result["verdict"], result["failed_check"], result["reason"], evidence["format"],
              channel.get("subscribers"), evidence.get("last_upload_at"), result["model"],
-             float(result.get("cost_usd") or 0), float(result.get("latency_seconds") or 0)],
+             float(result.get("cost_usd") or 0), float(result.get("latency_seconds") or 0),
+             outreach.get("individual_creator"), outreach.get("person_type_ok"), outreach.get("size_ok"),
+             outreach.get("brand_or_clinic"), outreach.get("eligible"), outreach.get("reason")],
         )
         conn.commit()
     except Exception:
@@ -231,6 +261,8 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
                     "reason": _clean_reason(exc),
                     "evidence": {"format": "unknown", "last_upload_at": None},
                     "model": AUDIT_MODEL, "cost_usd": 0.0, "latency_seconds": 0.0,
+                    "outreach": {"individual_creator": None, "person_type_ok": None, "size_ok": False,
+                                 "brand_or_clinic": False, "eligible": False, "reason": "Evidence error."},
                 }
                 failures.append({"channel_id": channel_id, "error": _clean_reason(exc)})
             _save_result(run_id, niche_id, labels[channel_id], result)
@@ -253,33 +285,53 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
         total = passed + failed + unsure
         quality_alert = bool(scope == "members" and total and failed / total > AUDIT_FAIL_ALARM_RATE)
         if scope == "members":
+            niche_settings = conn.execute(
+                "SELECT COALESCE(auto_publish,FALSE) FROM niches WHERE id=?", [niche_id]
+            ).fetchone()
+            auto_publish = bool(niche_settings and niche_settings[0])
             result_rows = conn.execute(
-                "SELECT youtube_channel_id,verdict,failed_check,reason FROM niche_channel_audits WHERE run_id=?",
+                """SELECT youtube_channel_id,verdict,failed_check,reason,
+                          outreach_individual_creator,outreach_person_type_ok,outreach_size_ok,
+                          outreach_brand_or_clinic,outreach_eligible
+                   FROM niche_channel_audits WHERE run_id=?""",
                 [run_id],
             ).fetchall()
-            for channel_id, verdict, failed_check, reason in result_rows:
+            for (channel_id, verdict, failed_check, reason, individual_creator, person_type_ok,
+                 outreach_size_ok, brand_or_clinic, outreach_eligible) in result_rows:
+                outreach_values = [individual_creator, person_type_ok, outreach_size_ok,
+                                   brand_or_clinic, outreach_eligible]
                 if str(verdict) == "PASS":
                     conn.execute(
                         """UPDATE niche_channels SET audit_status='passed',audit_failed_check=NULL,audit_reason=?,
                                   audit_run_id=?,audited_at=CURRENT_TIMESTAMP,
-                                  pending_audit=CASE WHEN ? THEN TRUE ELSE FALSE END
+                                  pending_audit=CASE WHEN ? OR NOT ? THEN TRUE ELSE FALSE END,
+                                  approval_status=CASE WHEN ? AND NOT ? THEN 'approved' ELSE 'pending' END,
+                                  outreach_individual_creator=?,outreach_person_type_ok=?,outreach_size_ok=?,
+                                  outreach_brand_or_clinic=?,outreach_eligible=?
                            WHERE niche_id=? AND youtube_channel_id=? AND COALESCE(audit_override,FALSE)=FALSE""",
-                        [reason, run_id, quality_alert, niche_id, channel_id],
+                        [reason, run_id, quality_alert, auto_publish, auto_publish, quality_alert,
+                         *outreach_values, niche_id, channel_id],
                     )
                 elif str(verdict) == "FAIL":
                     conn.execute(
                         """UPDATE niche_channels SET audit_status='failed',audit_failed_check=?,audit_reason=?,
                                   audit_run_id=?,audited_at=CURRENT_TIMESTAMP,pending_audit=FALSE,
-                                  admin_exclude=TRUE,admin_include=FALSE,exclude_reason=?
+                                  approval_status='rejected',admin_exclude=TRUE,admin_include=FALSE,exclude_reason=?,
+                                  outreach_individual_creator=?,outreach_person_type_ok=?,outreach_size_ok=?,
+                                  outreach_brand_or_clinic=?,outreach_eligible=?
                            WHERE niche_id=? AND youtube_channel_id=? AND COALESCE(audit_override,FALSE)=FALSE""",
-                        [failed_check, reason, run_id, f"Audit failed ({failed_check}): {reason}", niche_id, channel_id],
+                        [failed_check, reason, run_id, f"Audit failed ({failed_check}): {reason}",
+                         *outreach_values, niche_id, channel_id],
                     )
                 else:
                     conn.execute(
                         """UPDATE niche_channels SET audit_status='unsure',audit_failed_check=?,audit_reason=?,
                                   audit_run_id=?,audited_at=CURRENT_TIMESTAMP,pending_audit=TRUE
+                                  ,approval_status='pending',outreach_individual_creator=?,
+                                  outreach_person_type_ok=?,outreach_size_ok=?,outreach_brand_or_clinic=?,
+                                  outreach_eligible=?
                            WHERE niche_id=? AND youtube_channel_id=? AND COALESCE(audit_override,FALSE)=FALSE""",
-                        [failed_check, reason, run_id, niche_id, channel_id],
+                        [failed_check, reason, run_id, *outreach_values, niche_id, channel_id],
                     )
             conn.execute(
                 "UPDATE niches SET quality_alert=?,quality_alert_audit_run_id=? WHERE id=?",
@@ -407,12 +459,19 @@ def publish_blocked_audit(niche_id: Any, run_id: str) -> int:
         ).fetchone()
         if not run or not bool(run[0]):
             raise NicheAuditError("This audit has no blocked PASS results to publish.")
+        auto_publish_row = conn.execute(
+            "SELECT COALESCE(auto_publish,FALSE) FROM niches WHERE id=?", [niche_id]
+        ).fetchone()
+        auto_publish = bool(auto_publish_row and auto_publish_row[0])
         result = conn.execute(
-            """UPDATE niche_channels nc SET pending_audit=FALSE,updated_at=CURRENT_TIMESTAMP
+            """UPDATE niche_channels nc SET
+                    pending_audit=CASE WHEN ? THEN FALSE ELSE TRUE END,
+                    approval_status=CASE WHEN ? THEN 'approved' ELSE 'pending' END,
+                    updated_at=CURRENT_TIMESTAMP
                FROM niche_channel_audits a WHERE a.run_id=? AND a.niche_id=? AND a.verdict='PASS'
                  AND nc.niche_id=a.niche_id AND nc.youtube_channel_id=a.youtube_channel_id
                  AND nc.audit_run_id=? AND COALESCE(nc.audit_override,FALSE)=FALSE""",
-            [run_id, niche_id, run_id],
+            [auto_publish, auto_publish, run_id, niche_id, run_id],
         )
         conn.execute("UPDATE niche_audit_runs SET publish_blocked=FALSE WHERE id=?", [run_id])
         conn.execute(
@@ -424,6 +483,80 @@ def publish_blocked_audit(niche_id: Any, run_id: str) -> int:
         )
         conn.commit()
         return int(result.rowcount or 0)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """SELECT nc.youtube_channel_id,nc.title,nc.subscriber_count,nc.size_tier,
+                  nc.on_topic_share,nc.fit_score,nc.audit_status,nc.audit_reason,
+                  nc.outreach_individual_creator,nc.outreach_person_type_ok,
+                  nc.outreach_size_ok,nc.outreach_brand_or_clinic,nc.outreach_eligible
+           FROM niche_channels nc
+           WHERE nc.niche_id=? AND nc.snapshot_date=(
+                 SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=nc.niche_id)
+             AND nc.origin='auto' AND nc.approval_status='pending'
+             AND nc.audit_status IN ('passed','unsure')
+           ORDER BY nc.subscriber_count DESC NULLS LAST,lower(nc.title)""",
+        [niche_id],
+    ).fetchall()
+    return [{
+        "channel_id": str(row[0]), "name": str(row[1] or row[0]),
+        "subscribers": int(row[2] or 0), "tier": str(row[3] or ""),
+        "topic_share": float(row[4]) if row[4] is not None else None,
+        "fit_score": int(row[5]) if row[5] is not None else None,
+        "audit_status": str(row[6] or ""), "audit_reason": str(row[7] or ""),
+        "outreach_individual_creator": row[8], "outreach_person_type_ok": row[9],
+        "outreach_size_ok": row[10], "outreach_brand_or_clinic": row[11],
+        "outreach_eligible": bool(row[12]),
+    } for row in rows]
+
+
+def decide_approval(
+    niche_id: Any, channel_ids: list[str], decision: str, user_id: str,
+) -> int:
+    if decision not in {"approve", "reject"}:
+        raise NicheAuditError("Unknown approval decision.")
+    channel_ids = sorted({str(value).strip() for value in channel_ids if str(value).strip()})
+    if not channel_ids:
+        return 0
+    conn = get_db()
+    try:
+        count = 0
+        for channel_id in channel_ids:
+            row = conn.execute(
+                """SELECT title FROM niche_channels WHERE niche_id=? AND youtube_channel_id=?
+                   AND origin='auto' AND approval_status='pending' LIMIT 1""",
+                [niche_id, channel_id],
+            ).fetchone()
+            if not row:
+                continue
+            approved = decision == "approve"
+            conn.execute(
+                """UPDATE niche_channels SET approval_status=?,approval_decided_at=CURRENT_TIMESTAMP,
+                          approval_decided_by_user_id=?,pending_audit=FALSE,admin_exclude=?,admin_include=?,
+                          exclude_reason=CASE WHEN ? THEN '' ELSE 'Rejected in niche approval' END,
+                          updated_at=CURRENT_TIMESTAMP
+                   WHERE niche_id=? AND youtube_channel_id=?""",
+                ["approved" if approved else "rejected", user_id, not approved, approved,
+                 approved, niche_id, channel_id],
+            )
+            conn.execute(
+                """INSERT INTO niche_labels
+                    (niche_id,youtube_channel_id,label,source,note,created_at,updated_at)
+                   VALUES (?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                   ON CONFLICT(niche_id,youtube_channel_id) DO UPDATE SET label=EXCLUDED.label,
+                     source=EXCLUDED.source,note=EXCLUDED.note,updated_at=CURRENT_TIMESTAMP""",
+                [niche_id, channel_id, "IN" if approved else "OUT", "admin_approval",
+                 "Approved by admin" if approved else "Rejected by admin"],
+            )
+            count += 1
+        conn.commit()
+        return count
     except Exception:
         conn.rollback()
         raise

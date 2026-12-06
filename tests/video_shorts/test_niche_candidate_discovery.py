@@ -55,9 +55,10 @@ def test_prefilter_is_cheap_and_deterministic():
     assert discovery._prefilter_reason(_channel(subscribers=999), settings, _identity()) == "below_min_subscribers"
     assert discovery._prefilter_reason(_channel(days_old=61), settings, _identity()) == "inactive_60_days"
     assert discovery._prefilter_reason(_channel(languages=["tr"]), settings, _identity()) == "language_mismatch"
-    assert discovery._prefilter_reason(_channel(name="Example Medical Center"), settings, _identity()) == "brand_or_clinic_name"
-    assert discovery._prefilter_reason(_channel(name="Example Hormone Society"), settings, _identity()) == "brand_or_clinic_name"
-    assert discovery._prefilter_reason(_channel(name="Example Health"), settings, _identity()) == "brand_or_clinic_name"
+    assert discovery._prefilter_reason(_channel(name="Example Medical Center"), settings, _identity()) == ""
+    assert discovery._outreach_brand_or_clinic(_channel(name="Example Medical Center")) is True
+    assert discovery._outreach_brand_or_clinic(_channel(name="Example Hormone Society")) is True
+    assert discovery._outreach_brand_or_clinic(_channel(name="Example Health")) is True
 
 
 def test_generated_query_must_contain_a_core_term():

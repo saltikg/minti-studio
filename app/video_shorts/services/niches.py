@@ -79,6 +79,8 @@ def list_niches(conn) -> list[dict[str, Any]]:
         "anchor_channel_id", "identity_regenerate_requested",
         "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
         "quality_alert", "quality_alert_audit_run_id",
+        "auto_publish", "growth_status", "growth_natural_size", "growth_next_build_at",
+        "growth_low_yield_streak",
     ) if name in columns]
     rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
@@ -112,6 +114,8 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "anchor_channel_id", "identity_regenerate_requested",
             "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
             "quality_alert", "quality_alert_audit_run_id",
+            "auto_publish", "growth_status", "growth_natural_size", "growth_next_build_at",
+            "growth_low_yield_streak",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -165,6 +169,11 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "judge_low_confidence_max": int(niche.get("judge_low_confidence_max") or 75),
         "quality_alert": bool(niche.get("quality_alert")),
         "quality_alert_audit_run_id": _clean(niche.get("quality_alert_audit_run_id")),
+        "auto_publish": bool(niche.get("auto_publish")),
+        "growth_status": _clean(niche.get("growth_status")) or "growing",
+        "growth_natural_size": niche.get("growth_natural_size"),
+        "growth_next_build_at": niche.get("growth_next_build_at"),
+        "growth_low_yield_streak": int(niche.get("growth_low_yield_streak") or 0),
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)
@@ -198,6 +207,9 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "pending_audit", "discovery_source",
             "audit_status", "audit_failed_check", "audit_reason", "audit_run_id",
             "audit_override", "audited_at",
+            "approval_status", "approval_decided_at", "approval_decided_by_user_id",
+            "outreach_individual_creator", "outreach_person_type_ok", "outreach_size_ok",
+            "outreach_brand_or_clinic", "outreach_eligible",
         )
         if name in channel_columns
     )

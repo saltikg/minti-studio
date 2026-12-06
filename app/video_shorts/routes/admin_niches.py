@@ -65,8 +65,9 @@ from app.video_shorts.services.niche_judges import (
 )
 from app.video_shorts.services.niche_candidate_discovery import latest_growth_report
 from app.video_shorts.services.niche_auditor import (
-    NicheAuditError,
+    NicheAuditError, decide_approval,
     enqueue_audit,
+    load_approval_queue,
     load_audit_dashboard,
     publish_blocked_audit,
 )
@@ -144,6 +145,11 @@ def admin_niches():
             )
             niche["assigned_brands"] = brands_by_niche.get(str(niche["id"]), [])
             niche["build"] = niche_build_status(conn, niche["id"]) if niche.get("owner_type") == "brand" else {"building": False}
+            niche["awaiting_approval_count"] = int((conn.execute(
+                """SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels
+                   WHERE niche_id=? AND approval_status='pending' AND audit_status IN ('passed','unsure')""",
+                [niche["id"]],
+            ).fetchone() or [0])[0] or 0) if "approval_status" in table_columns(conn, "niche_channels") else 0
             latest_channel = conn.execute(
                 "SELECT MAX(updated_at) FROM niche_channels WHERE niche_id=?", [niche["id"]]
             ).fetchone()
@@ -466,6 +472,10 @@ def admin_niche_detail(slug: str):
         and table_columns(conn, "niche_channel_audits")
         else {"runs": [], "latest_members": None, "latest_test": None, "results": [], "active": False}
     )
+    approval_queue = (
+        load_approval_queue(conn, selected["id"])
+        if "approval_status" in table_columns(conn, "niche_channels") else []
+    )
     anchor_row = all_by_channel.get(str(selected.get("anchor_channel_id") or ""), {})
     anchor_channel = {
         "id": str(selected.get("anchor_channel_id") or ""),
@@ -529,6 +539,7 @@ def admin_niche_detail(slug: str):
         anchor_channel=anchor_channel,
         growth_report=growth_report,
         audit_dashboard=audit_dashboard,
+        approval_queue=approval_queue,
     )
 
 
@@ -617,25 +628,32 @@ def admin_niche_settings():
         return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
     growth_language = " ".join(str(request.form.get("growth_language") or "").split())[:40]
     growth_enabled = str(request.form.get("growth_enabled") or "").lower() in {"1", "true", "yes", "on"}
+    auto_publish_values = request.form.getlist("auto_publish")
     anchor_input = str(request.form.get("anchor_channel") or "").strip()
     conn = get_db()
     try:
         niche_row = conn.execute(
-            """SELECT id,COALESCE(anchor_channel_id,''),COALESCE(growth_enabled,FALSE)
+            """SELECT id,COALESCE(anchor_channel_id,''),COALESCE(growth_enabled,FALSE),
+                      COALESCE(auto_publish,FALSE)
                FROM niches WHERE slug=?""", [niche_slug]
         ).fetchone()
         if not niche_row:
             abort(404)
         niche_id = niche_row[0]
+        auto_publish = (
+            bool(niche_row[3]) if not auto_publish_values
+            else any(str(value).lower() in {"1", "true", "yes", "on"} for value in auto_publish_values)
+        )
         result = conn.execute(
             """UPDATE niches SET name=?,growth_enabled=?,target_size=?,fit_threshold=?,
                       growth_subscriber_min=?,growth_subscriber_max=?,growth_language=?,
                       judge_topic_out_threshold=?,judge_topic_c_threshold=?,judge_low_confidence_max=?,
-                      growth_youtube_units_budget=?,growth_llm_budget_usd=?,growth_large_channel_percent=?
+                      growth_youtube_units_budget=?,growth_llm_budget_usd=?,growth_large_channel_percent=?,
+                      auto_publish=?
                WHERE id=?""",
             [name, growth_enabled, target_size, fit_threshold, subscriber_min,
              subscriber_max, growth_language or None, topic_out_threshold, topic_c_threshold,
-             low_confidence_max, youtube_budget, llm_budget, large_channel_percent, niche_id],
+             low_confidence_max, youtube_budget, llm_budget, large_channel_percent, auto_publish, niche_id],
         )
         if result.rowcount != 1:
             abort(404)
@@ -880,6 +898,37 @@ def admin_niche_audit_publish():
     return redirect(url_for(
         "video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings",
     ) + "#build-flow")
+
+
+@video_shorts_bp.route("/admin/niches/approval/decide", methods=["POST"])
+@require_admin
+def admin_niche_approval_decide():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    decision = str(request.form.get("decision") or "").strip()
+    channel_ids = request.form.getlist("youtube_channel_id")
+    conn = get_db_readonly()
+    try:
+        row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
+        if row and str(request.form.get("all") or "") == "1":
+            channel_ids = [item[0] for item in conn.execute(
+                """SELECT DISTINCT youtube_channel_id FROM niche_channels
+                   WHERE niche_id=? AND approval_status='pending' AND audit_status IN ('passed','unsure')""",
+                [row[0]],
+            ).fetchall()]
+    finally:
+        conn.close()
+    if not row or decision not in {"approve", "reject"}:
+        abort(400)
+    try:
+        count = decide_approval(
+            row[0], channel_ids, decision,
+            str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
+        )
+        verb = "approved" if decision == "approve" else "rejected"
+        flash(f"{count} channel{'s' if count != 1 else ''} {verb}.", "success")
+    except NicheAuditError as exc:
+        flash(str(exc), "warning")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels") + "#awaiting-approval")
 
 
 @video_shorts_bp.route("/admin/niches/channel-role", methods=["POST"])

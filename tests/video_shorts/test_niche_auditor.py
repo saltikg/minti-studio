@@ -21,7 +21,9 @@ def test_auditor_uses_strict_independent_prompt(monkeypatch):
 
     def fake_judge(model, system, user, max_tokens=500):
         seen.update(model=model, system=system, user=user)
-        return {"verdict": "PASS", "failed_check": "none", "reason": "Primary individual creator fit."}, .02
+        return {"verdict": "PASS", "failed_check": "none", "reason": "Primary topic fit.",
+                "outreach": {"individual_creator": False, "person_type_ok": False,
+                             "reason": "Organization; not an outreach target."}}, .02
 
     monkeypatch.setattr(niche_auditor, "_judge", fake_judge)
     result = niche_auditor._audit_channel("UCtest", {
@@ -33,8 +35,10 @@ def test_auditor_uses_strict_independent_prompt(monkeypatch):
     assert len(seen["user"]["channel"]["last_30_titles"]) == 30
     assert seen["user"]["channel"]["about_links"] == ["https://creator.example/about"]
     assert "independent quality auditor" in seen["system"]
-    assert "explicitly test every supplied exclusion" in seen["system"]
+    assert "every supplied exclusion" in seen["system"]
     assert "Shorts-only channels are valid peer members" in seen["system"]
+    assert "must never change the membership verdict" in seen["system"]
+    assert result["outreach"]["eligible"] is False
 
 
 def test_auditor_rejects_an_unrequested_failed_check(monkeypatch):
@@ -86,3 +90,13 @@ def test_auditor_migration_and_build_hook_exist():
     assert "quality_alert" in migration
     assert "run_pending_audit" in build
     assert 'stage="audit"' in build
+
+
+def test_approval_and_outreach_scope_migration_is_generic():
+    migration = Path("scripts/add_niche_growth_approval_20261206.sql").read_text()
+    source = Path("app/video_shorts/services/niche_auditor.py").read_text().lower()
+    assert "auto_publish" in migration
+    assert "approval_status" in migration
+    assert "outreach_eligible" in migration
+    assert "organizations, clinics, brands, teams, journalists, podcasts" in source
+    assert "menopause" not in source

@@ -17,7 +17,9 @@ from app.video_shorts.config import (
     DISCOVERY_IDLE_MEM_AVAILABLE_MB_MIN,
     JOB_POLL_INTERVAL_SECONDS,
 )
-from app.video_shorts.services import niche_monthly_report, niche_outliers, scheduler_reachability, youtube_scheduling
+from app.video_shorts.services import (
+    niche_growth_schedule, niche_monthly_report, niche_outliers, scheduler_reachability, youtube_scheduling,
+)
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.render_jobs import JOB_TYPE_PUBLISH_SHORT
 
@@ -145,6 +147,12 @@ def _maintenance_loop(app, stop_event: threading.Event) -> None:
                 )
         except Exception:
             app.logger.exception("Weekly niche outlier refresh failed")
+        try:
+            growth = niche_growth_schedule.enqueue_due_growth_builds()
+            if growth.get("queued"):
+                app.logger.info("Scheduled niche growth builds due=%s queued=%s", growth["due"], growth["queued"])
+        except Exception:
+            app.logger.exception("Scheduled niche growth enqueue failed")
         stop_event.wait(MAINTENANCE_INTERVAL_SECONDS)
 
 
