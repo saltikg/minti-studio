@@ -19,6 +19,9 @@ from app.video_shorts.services.trial_copy import (
 ONBOARDING_MAGIC_LINK_TTL_DAYS = 14
 ONBOARDING_MAGIC_LINK_PLAN_ID = "plan_10gb"
 ONBOARDING_MAGIC_LINK_SESSION_DAYS = 60
+YOUTUBE_CONNECT_TOKEN_TTL_HOURS = 72
+YOUTUBE_CONNECT_TOKEN_PURPOSE = "youtube_connect"
+YOUTUBE_CONNECT_TOKEN_LANDING = "youtube_connect"
 
 
 def normalize_outreach_language(value: str | None, *, default: str = "EN") -> str:
@@ -49,6 +52,99 @@ def build_onboarding_magic_link_url(token: str) -> str:
     if base_url.startswith("http://"):
         base_url = "https://" + base_url[len("http://") :]
     return f"{base_url}/onboard/{token}"
+
+
+def build_youtube_connect_token_url(token: str) -> str:
+    base_url = ""
+    if has_request_context():
+        base_url = request.url_root.rstrip("/")
+    if not base_url:
+        base_url = (current_app.config.get("BASE_URL") or "").rstrip("/")
+    if base_url.startswith("http://"):
+        base_url = "https://" + base_url[len("http://") :]
+    return f"{base_url}/autopilot-connect/{token}"
+
+
+def mint_youtube_connect_token(
+    *,
+    autopilot_lead_id: str,
+    user_id: str,
+    conn=None,
+) -> Dict[str, Any]:
+    """Mint a 72-hour, single-use bearer token bound to one lead and user."""
+    clean_lead_id = str(autopilot_lead_id or "").strip()
+    clean_user_id = str(user_id or "").strip()
+    if not clean_lead_id or not clean_user_id:
+        raise ValueError("autopilot_lead_id and user_id are required")
+    own_conn = conn is None
+    if own_conn:
+        conn = get_db()
+    raw_token = generate_onboarding_magic_token()
+    token_hash = hash_onboarding_magic_token(raw_token)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=YOUTUBE_CONNECT_TOKEN_TTL_HOURS)
+    try:
+        ensure_onboarding_magic_links_schema(conn)
+        binding = conn.execute(
+            """
+            SELECT
+                COALESCE(NULLIF(u.email, ''), NULLIF(u.username, ''), ''),
+                COALESCE(NULLIF(l.recipient_name, ''), NULLIF(l.creator_name, ''), NULLIF(u.name, ''), '')
+            FROM autopilot_leads l
+            JOIN shorts_users u ON CAST(u.id AS VARCHAR) = CAST(l.user_id AS VARCHAR)
+            WHERE CAST(l.id AS VARCHAR) = ?
+              AND CAST(u.id AS VARCHAR) = ?
+            LIMIT 1
+            """,
+            [clean_lead_id, clean_user_id],
+        ).fetchone()
+        if not binding or not str(binding[0] or "").strip():
+            raise ValueError("lead_user_binding_not_found")
+        conn.execute(
+            """
+            INSERT INTO onboarding_magic_links (
+                token_hash,
+                recipient_email,
+                recipient_name,
+                user_id,
+                autopilot_lead_id,
+                purpose,
+                landing,
+                expires_at,
+                used_at,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, now())
+            """,
+            [
+                token_hash,
+                str(binding[0]).strip().lower(),
+                str(binding[1] or "").strip() or None,
+                clean_user_id,
+                clean_lead_id,
+                YOUTUBE_CONNECT_TOKEN_PURPOSE,
+                YOUTUBE_CONNECT_TOKEN_LANDING,
+                expires_at.replace(tzinfo=None),
+            ],
+        )
+        if own_conn:
+            conn.commit()
+    except Exception:
+        if own_conn:
+            conn.rollback()
+        raise
+    finally:
+        if own_conn and conn is not None:
+            conn.close()
+    return {
+        "token": raw_token,
+        "token_hash": token_hash,
+        "url": build_youtube_connect_token_url(raw_token),
+        "expires_at": expires_at,
+        "user_id": clean_user_id,
+        "autopilot_lead_id": clean_lead_id,
+        "purpose": YOUTUBE_CONNECT_TOKEN_PURPOSE,
+        "landing": YOUTUBE_CONNECT_TOKEN_LANDING,
+    }
 
 
 def mint_onboarding_magic_link(

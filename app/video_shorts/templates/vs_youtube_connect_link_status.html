@@ -1,0 +1,15 @@
+{% extends "shorts_base.html" %}
+
+{% block title %}Connect YouTube link expired{% endblock %}
+
+{% block content %}
+  <main class="container py-5" style="max-width: 680px;">
+    <section class="card border-0 shadow-sm">
+      <div class="card-body p-4 p-md-5 text-center">
+        <h1 class="h3 mb-3">This link has expired</h1>
+        <p class="text-muted mb-4">Enter your email and we'll send a new one, or log in to connect YouTube from your account.</p>
+        <a class="btn btn-primary" href="{{ url_for('video_shorts_bp.login', next=url_for('video_shorts_bp.youtube_authorize', next=url_for('video_shorts_bp.autopilot_connect_complete'))) }}">Log in</a>
+      </div>
+    </section>
+  </main>
+{% endblock %}

@@ -221,6 +221,7 @@ from app.video_shorts.services.background_preferences import (
 )
 from app.video_shorts.services.onboarding_magic_links import (
     mint_onboarding_magic_link,
+    mint_youtube_connect_token,
     normalize_outreach_language,
 )
 from app.video_shorts.services.trial_copy import (
@@ -24754,6 +24755,9 @@ def _load_admin_user_detail(conn, user_id: str) -> Optional[Dict[str, Any]]:
                     trial_status_tone = "danger"
 
     export_resolution = resolve_export_resolution(user_id, conn=conn)
+    from app.video_shorts.routes.auth import _pending_yes_lead_for_youtube_activation
+
+    pending_yes_lead = _pending_yes_lead_for_youtube_activation(conn, user_id=user_id)
 
     return {
         "id": row[0],
@@ -24804,6 +24808,8 @@ def _load_admin_user_detail(conn, user_id: str) -> Optional[Dict[str, Any]]:
         "timeline_events": timeline_rows,
         "cost_summary": cost_summary,
         "transcription_usage": transcription_usage,
+        "can_generate_youtube_connect_link": bool(pending_yes_lead),
+        "pending_yes_lead_id": str(pending_yes_lead[0]) if pending_yes_lead else "",
     }
 
 
@@ -25405,6 +25411,38 @@ def admin_user_detail(user_id: str):
         "shorts_admin_user_detail.html",
         admin_title=detail["name"],
         user_detail=detail,
+    )
+
+
+@video_shorts_bp.route("/admin/users/<user_id>/youtube-connect-link", methods=["POST"])
+@require_admin
+def admin_generate_youtube_connect_link(user_id: str):
+    target_user_id = str(user_id or "").strip()
+    conn = get_db_readonly()
+    try:
+        detail = _load_admin_user_detail(conn, target_user_id)
+    finally:
+        conn.close()
+    if not detail:
+        abort(404)
+    if not detail.get("can_generate_youtube_connect_link"):
+        flash("This user is not a pending lead with an external YES request.", "warning")
+        return redirect(url_for("video_shorts_bp.admin_user_detail", user_id=target_user_id))
+    try:
+        minted = mint_youtube_connect_token(
+            autopilot_lead_id=str(detail["pending_yes_lead_id"]),
+            user_id=target_user_id,
+        )
+    except Exception:
+        current_app.logger.exception("Admin failed to mint YouTube-connect token user_id=%s", target_user_id)
+        flash("Could not generate the Connect YouTube link.", "danger")
+        return redirect(url_for("video_shorts_bp.admin_user_detail", user_id=target_user_id))
+    return render_template(
+        "shorts_admin_user_detail.html",
+        admin_title=detail["name"],
+        user_detail=detail,
+        generated_youtube_connect_url=str(minted.get("url") or ""),
+        generated_youtube_connect_expires_at=minted.get("expires_at"),
     )
 
 
@@ -31199,6 +31237,48 @@ def youtube_connect():
     return redirect(url_for("video_shorts_bp.social_connect"))
 
 
+@video_shorts_bp.route("/autopilot-connect/complete")
+def autopilot_connect_complete():
+    current_user = getattr(g, "vs_current_user", None)
+    if not current_user:
+        return redirect(url_for("video_shorts_bp.login", next=request.url))
+    status = str(request.args.get("status") or "").strip().lower()
+    conn = get_db_readonly()
+    try:
+        row = conn.execute(
+            """
+            SELECT lower(COALESCE(service_mode, ''))
+            FROM shorts_users
+            WHERE CAST(id AS VARCHAR) = ?
+            LIMIT 1
+            """,
+            [str(current_user.get("id") or "")],
+        ).fetchone()
+    finally:
+        conn.close()
+    return render_template(
+        "autopilot_connect_complete.html",
+        connected=status == "connected",
+        autopilot_active=bool(row and str(row[0] or "") == "autopilot"),
+        retry_url=url_for(
+            "video_shorts_bp.youtube_authorize",
+            next=url_for("video_shorts_bp.autopilot_connect_complete"),
+        ),
+    )
+
+
+def _youtube_oauth_result_redirect(next_url: str, *, connected: bool):
+    next_path = urlparse(str(next_url or "")).path.rstrip("/")
+    if next_path.endswith("/autopilot-connect/complete"):
+        return redirect(
+            url_for(
+                "video_shorts_bp.autopilot_connect_complete",
+                status="connected" if connected else "failed",
+            )
+        )
+    return redirect(next_url)
+
+
 @video_shorts_bp.route("/social/connect")
 def social_connect():
     current_user = getattr(g, "vs_current_user", None)
@@ -32425,7 +32505,7 @@ def youtube_oauth_callback():
     error = request.args.get("error")
     if error:
         flash(f"YouTube OAuth error: {error}", "danger")
-        return redirect(next_url)
+        return _youtube_oauth_result_redirect(next_url, connected=False)
 
     flow = build_oauth_flow(state=state)
     saved_code_verifier = oauth_state.get("code_verifier")
@@ -32436,13 +32516,13 @@ def youtube_oauth_callback():
     except Exception as exc:
         current_app.logger.warning("Failed to fetch YouTube OAuth token.")
         flash("Could not get the YouTube OAuth result.", "danger")
-        return redirect(next_url)
+        return _youtube_oauth_result_redirect(next_url, connected=False)
 
     credentials = flow.credentials
     refresh_token = credentials.refresh_token
     if not refresh_token:
         flash("No refresh token was returned from YouTube OAuth.", "warning")
-        return redirect(next_url)
+        return _youtube_oauth_result_redirect(next_url, connected=False)
 
     try:
         channel_identity = get_channel_identity_from_credentials(credentials)
@@ -32456,11 +32536,35 @@ def youtube_oauth_callback():
         )
     except YouTubeTokenStoreError as exc:
         flash(str(exc), "danger")
-        return redirect(next_url)
+        return _youtube_oauth_result_redirect(next_url, connected=False)
     except Exception:
         current_app.logger.warning("Could not verify the authenticated YouTube channel.")
         flash("Could not verify the connected YouTube channel.", "danger")
-        return redirect(next_url)
+        return _youtube_oauth_result_redirect(next_url, connected=False)
+    try:
+        from app.video_shorts.routes.auth import activate_pending_yes_lead_after_youtube_oauth
+
+        activation_result = activate_pending_yes_lead_after_youtube_oauth(
+            user_id=oauth_state["owner_user_id"],
+            brand_id=oauth_state["brand_id"],
+            current_user_context=(
+                current_user
+                if str(current_user.get("id") or "") == str(oauth_state["owner_user_id"])
+                else None
+            ),
+        )
+        current_app.logger.info(
+            "Post-YouTube OAuth Autopilot activation user_id=%s brand_id=%s result=%s",
+            oauth_state["owner_user_id"],
+            oauth_state["brand_id"],
+            activation_result,
+        )
+    except Exception:
+        current_app.logger.exception(
+            "Post-YouTube OAuth Autopilot activation failed user_id=%s brand_id=%s",
+            oauth_state["owner_user_id"],
+            oauth_state["brand_id"],
+        )
     try:
         generated_count = _backfill_missing_descriptions_after_youtube_connect(
             oauth_state["owner_user_id"],
@@ -32480,7 +32584,7 @@ def youtube_oauth_callback():
         )
     track_event(oauth_state["owner_user_id"], "channel_connected", platform="youtube")
     flash("YouTube connection saved; you can upload videos to YouTube later.", "success")
-    return redirect(next_url)
+    return _youtube_oauth_result_redirect(next_url, connected=True)
 
 
 @video_shorts_bp.route("/video_shorts/youtube/disconnect", methods=["POST"])

@@ -511,6 +511,7 @@ def send_autopilot_customer_confirmation_email(
     recipient_name: str = "",
     language: str = "EN",
     set_password_url: str = "",
+    youtube_connected: bool = False,
 ) -> dict[str, object]:
     normalized_language = (language or "").strip().upper()
     greeting = recipient_name.strip() or "there"
@@ -559,6 +560,19 @@ def send_autopilot_customer_confirmation_email(
         base_url = dashboard_url.split("/video_shorts/", 1)[0].rstrip("/")
         connect_url = f"{base_url}{url_for('video_shorts_bp.youtube_connect')}"
         escaped_connect_url = html.escape(connect_url, quote=True)
+        connect_html = (
+            ""
+            if youtube_connected
+            else f'<p style="margin:0 0 16px;">One step that helps: connect your YouTube channel so we can schedule your Shorts for you.<br>Connect: <a href="{escaped_connect_url}">{html.escape(connect_url)}</a></p>'
+        )
+        connect_text = (
+            ""
+            if youtube_connected
+            else (
+                "One step that helps: connect your YouTube channel so we can schedule your Shorts for you.\n"
+                f"Connect: {connect_url}\n\n"
+            )
+        )
         password_html = (
             f"""
             <p style="margin:0 0 12px;">To set a password for future logins:<br><a href="{escaped_password_url}">{escaped_password_url}</a></p>
@@ -578,7 +592,7 @@ def send_autopilot_customer_confirmation_email(
             <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
             <p style="margin:0 0 12px;">Hi {escaped_greeting},</p>
             <p style="margin:0 0 16px;">You're all set with Minti Autopilot. We're preparing your first Shorts and will email you in 1–2 days when they're ready.</p>
-            <p style="margin:0 0 16px;">One step that helps: connect your YouTube channel so we can schedule your Shorts for you.<br>Connect: <a href="{escaped_connect_url}">{html.escape(connect_url)}</a></p>
+            {connect_html}
             <p style="margin:0 0 16px;">We'll also start tracking creators in your niche. You'll see what's working each week under "Your Niche" in your dashboard.</p>
             {password_html}
             <p style="margin:0;">— The Minti Studio team</p>
@@ -588,8 +602,7 @@ def send_autopilot_customer_confirmation_email(
         text_body = (
             f"Hi {greeting},\n\n"
             "You're all set with Minti Autopilot. We're preparing your first Shorts and will email you in 1–2 days when they're ready.\n\n"
-            "One step that helps: connect your YouTube channel so we can schedule your Shorts for you.\n"
-            f"Connect: {connect_url}\n\n"
+            f"{connect_text}"
             "We'll also start tracking creators in your niche. You'll see what's working each week under \"Your Niche\" in your dashboard.\n\n"
             f"{password_text}"
             "— The Minti Studio team"

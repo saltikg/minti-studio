@@ -150,12 +150,25 @@ def test_both_oauth_callbacks_persist_actual_grants(monkeypatch, module):
         fetch_token=lambda **kwargs: None,
     )
     saved = []
+    activations = []
     monkeypatch.setattr(module, "build_oauth_flow", lambda **kwargs: flow)
     monkeypatch.setattr(module, "store_refresh_token", lambda token, **kwargs: saved.append((token, kwargs)))
     monkeypatch.setattr(module, "get_channel_identity_from_credentials", lambda credentials: {
         "youtube_channel_id": "channel-id", "channel_title": "Channel Title"
     })
     monkeypatch.setattr(module, "track_event", lambda *args, **kwargs: None)
+    if module is generation:
+        monkeypatch.setattr(
+            auth,
+            "activate_pending_yes_lead_after_youtube_oauth",
+            lambda **kwargs: activations.append(kwargs) or {"activated": True},
+        )
+    else:
+        monkeypatch.setattr(
+            module,
+            "activate_pending_yes_lead_after_youtube_oauth",
+            lambda **kwargs: activations.append(kwargs) or {"activated": True},
+        )
     state = {
         "owner_user_id": "customer",
         "brand_id": "customer-brand",
@@ -176,6 +189,9 @@ def test_both_oauth_callbacks_persist_actual_grants(monkeypatch, module):
         "youtube_channel_id": "channel-id",
         "channel_title": "Channel Title",
     })]
+    assert len(activations) == 1
+    assert activations[0]["user_id"] == "customer"
+    assert activations[0]["brand_id"] == "customer-brand"
 
 
 class VideoAPI:

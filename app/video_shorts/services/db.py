@@ -460,6 +460,9 @@ def ensure_onboarding_magic_links_schema(conn) -> None:
                 share_link_id BIGINT,
                 share_link_token VARCHAR,
                 user_id VARCHAR,
+                autopilot_lead_id VARCHAR,
+                purpose VARCHAR,
+                landing VARCHAR,
                 language VARCHAR,
                 trial_days INTEGER,
                 expires_at TIMESTAMP NOT NULL,
@@ -482,6 +485,9 @@ def ensure_onboarding_magic_links_schema(conn) -> None:
         ("share_link_id", "BIGINT"),
         ("share_link_token", "VARCHAR"),
         ("user_id", "VARCHAR"),
+        ("autopilot_lead_id", "VARCHAR"),
+        ("purpose", "VARCHAR"),
+        ("landing", "VARCHAR"),
         ("language", "VARCHAR"),
         ("trial_days", "INTEGER"),
         ("expires_at", "TIMESTAMP"),
@@ -530,6 +536,15 @@ def ensure_onboarding_magic_links_schema(conn) -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_onboarding_magic_links_user_id
             ON onboarding_magic_links(user_id)
+            """
+        )
+    except Exception:
+        pass
+    try:
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_onboarding_magic_links_lead_purpose
+            ON onboarding_magic_links(autopilot_lead_id, purpose)
             """
         )
     except Exception:

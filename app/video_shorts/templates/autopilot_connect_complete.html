@@ -1,0 +1,25 @@
+{% extends "shorts_base.html" %}
+
+{% block title %}YouTube connection{% endblock %}
+
+{% block content %}
+  <main class="container py-5" style="max-width: 720px;">
+    <section class="card border-0 shadow-sm">
+      <div class="card-body p-4 p-md-5 text-center">
+        {% if connected and autopilot_active %}
+          <div class="display-5 text-success mb-3" aria-hidden="true">✓</div>
+          <h1 class="h3 mb-3">Your YouTube channel is connected.</h1>
+          <p class="text-muted mb-0">We'll schedule your Shorts and email you when new ones are ready. Your free month starts today.</p>
+        {% elif connected %}
+          <div class="display-5 text-success mb-3" aria-hidden="true">✓</div>
+          <h1 class="h3 mb-3">Your YouTube channel is connected.</h1>
+          <p class="text-muted mb-0">Your connection was saved successfully.</p>
+        {% else %}
+          <h1 class="h3 mb-3">Connection didn't finish</h1>
+          <p class="text-muted mb-4">Try again to connect your YouTube channel.</p>
+          <a class="btn btn-primary" href="{{ retry_url }}">Try again</a>
+        {% endif %}
+      </div>
+    </section>
+  </main>
+{% endblock %}

@@ -91,6 +91,8 @@ from app.video_shorts.services.billing import (
 )
 from app.video_shorts.services.onboarding_magic_links import (
     ONBOARDING_MAGIC_LINK_PLAN_ID,
+    YOUTUBE_CONNECT_TOKEN_LANDING,
+    YOUTUBE_CONNECT_TOKEN_PURPOSE,
     hash_onboarding_magic_token,
     normalize_outreach_language,
 )
@@ -421,6 +423,8 @@ def apply_service_mode(
     activation_source: str = "first_login_modal",
     initiated_by_admin: bool = False,
     send_customer_emails: bool = True,
+    youtube_already_connected: bool = False,
+    only_if_not_active: bool = False,
     current_user_context: Optional[dict] = None,
 ) -> dict[str, object]:
     normalized_mode = _normalize_service_intent(service_mode)
@@ -472,7 +476,7 @@ def apply_service_mode(
         user_name = str(account_row[3] or "").strip()
         pending_service_tier = _normalize_service_tier(account_row[4])
         service_tier = (pending_service_tier or 15) if normalized_mode == "autopilot" else None
-        conn.execute(
+        update_result = conn.execute(
             """
             UPDATE shorts_users
             SET service_mode = ?,
@@ -482,9 +486,26 @@ def apply_service_mode(
                 pending_service_tier = NULL,
                 updated_at = now()
             WHERE CAST(id AS VARCHAR) = ?
+              AND (? = FALSE OR lower(COALESCE(service_mode, '')) <> lower(?))
+            RETURNING CAST(id AS VARCHAR)
             """,
-            [normalized_mode, service_tier, clean_user_id],
+            [
+                normalized_mode,
+                service_tier,
+                clean_user_id,
+                bool(only_if_not_active),
+                normalized_mode,
+            ],
         )
+        updated_row = update_result.fetchone()
+        if only_if_not_active and not updated_row:
+            conn.commit()
+            return {
+                "ok": True,
+                "service_mode": normalized_mode,
+                "service_tier": service_tier,
+                "activation_applied": False,
+            }
         if normalized_mode == "autopilot" and autopilot_leads_table_ready(conn):
             if clean_onboarding_lead_id:
                 conn.execute(
@@ -548,6 +569,7 @@ def apply_service_mode(
                     recipient_name=user_name,
                     language=confirmation_language,
                     set_password_url=confirmation_set_password_url,
+                    youtube_connected=youtube_already_connected,
                 )
             except Exception:
                 logger.exception("Autopilot customer confirmation email failed for user_id=%s", clean_user_id)
@@ -556,6 +578,81 @@ def apply_service_mode(
         "ok": True,
         "service_mode": normalized_mode,
         "service_tier": service_tier,
+        "activation_applied": True,
+    }
+
+
+def _pending_yes_lead_for_youtube_activation(conn, *, user_id: str, brand_id: str = ""):
+    if getattr(conn, "backend_name", "") == "postgres":
+        share_link_expr = "COALESCE(ue.metadata->>'share_link_id', '')"
+        internal_expr = "lower(COALESCE(ue.metadata->>'is_internal', 'false'))"
+        bot_expr = "lower(COALESCE(ue.metadata->>'is_bot', 'false'))"
+    else:
+        share_link_expr = "COALESCE(json_extract_string(ue.metadata, '$.share_link_id'), '')"
+        internal_expr = "lower(COALESCE(json_extract_string(ue.metadata, '$.is_internal'), 'false'))"
+        bot_expr = "lower(COALESCE(json_extract_string(ue.metadata, '$.is_bot'), 'false'))"
+    brand_clause = "AND CAST(l.brand_id AS VARCHAR) = ?" if str(brand_id or "").strip() else ""
+    params = [str(user_id)]
+    if brand_clause:
+        params.append(str(brand_id).strip())
+    return conn.execute(
+        f"""
+        SELECT CAST(l.id AS VARCHAR), CAST(l.brand_id AS VARCHAR)
+        FROM shorts_users u
+        JOIN autopilot_leads l ON CAST(l.user_id AS VARCHAR) = CAST(u.id AS VARCHAR)
+        WHERE CAST(u.id AS VARCHAR) = ?
+          {brand_clause}
+          AND lower(COALESCE(u.pending_service_intent, '')) = 'autopilot'
+          AND lower(COALESCE(u.service_mode, '')) <> 'autopilot'
+          AND l.converted_at IS NULL
+          AND EXISTS (
+              SELECT 1
+              FROM short_share_links sl
+              JOIN user_events ue
+                ON ue.event_name = 'share_yes_intent'
+               AND {share_link_expr} = CAST(sl.id AS VARCHAR)
+              WHERE CAST(sl.autopilot_lead_id AS VARCHAR) = CAST(l.id AS VARCHAR)
+                AND {internal_expr} NOT IN ('true', '1', 'yes', 'on')
+                AND {bot_expr} NOT IN ('true', '1', 'yes', 'on')
+          )
+        ORDER BY l.created_at DESC NULLS LAST, l.id DESC
+        LIMIT 1
+        """,
+        params,
+    ).fetchone()
+
+
+def activate_pending_yes_lead_after_youtube_oauth(
+    *,
+    user_id: str,
+    brand_id: str,
+    current_user_context: Optional[dict] = None,
+) -> dict[str, object]:
+    """Activate a lead only after a qualifying external YES and YouTube grant."""
+    conn = get_db_readonly()
+    try:
+        lead_row = _pending_yes_lead_for_youtube_activation(
+            conn,
+            user_id=str(user_id),
+            brand_id=str(brand_id),
+        )
+    finally:
+        conn.close()
+    if not lead_row:
+        return {"activated": False, "reason": "not_pending_yes_lead"}
+    result = apply_service_mode(
+        str(user_id),
+        "autopilot",
+        onboarding_autopilot_lead_id=str(lead_row[0]),
+        activation_source="youtube_oauth",
+        youtube_already_connected=True,
+        only_if_not_active=True,
+        current_user_context=current_user_context,
+    )
+    return {
+        "activated": bool(result.get("activation_applied")),
+        "already_active": not bool(result.get("activation_applied")),
+        "lead_id": str(lead_row[0]),
     }
 
 
@@ -1846,6 +1943,7 @@ def _guard_video_shorts():
         "video_shorts_bp.public_short_watch_page",
         "video_shorts_bp.public_short_watch_event",
         "video_shorts_bp.redeem_onboarding_magic_link",
+        "video_shorts_bp.redeem_youtube_connect_token",
         "video_shorts_bp.customer_notification_click",
         "video_shorts_bp.monthly_report_click",
         "video_shorts_bp.stats_report_render",
@@ -2585,6 +2683,116 @@ def logout():
     return redirect(url_for("video_shorts_bp.login"))
 
 
+@video_shorts_bp.route("/autopilot-connect/<token>", methods=["GET"])
+def redeem_youtube_connect_token(token: str):
+    normalized_token = str(token or "").strip()
+    if not normalized_token:
+        return render_template("vs_youtube_connect_link_status.html"), 410
+    if is_internal_request():
+        current_app.logger.info("Blocked YouTube-connect token redemption during admin/internal preview")
+        abort(403)
+
+    token_hash = hash_onboarding_magic_token(normalized_token)
+    conn = get_db()
+    try:
+        ensure_onboarding_magic_links_schema(conn)
+        row = conn.execute(
+            """
+            SELECT
+                oml.id,
+                CAST(oml.user_id AS VARCHAR),
+                CAST(oml.autopilot_lead_id AS VARCHAR),
+                oml.expires_at,
+                oml.used_at,
+                COALESCE(oml.purpose, ''),
+                COALESCE(oml.landing, ''),
+                CAST(l.brand_id AS VARCHAR)
+            FROM onboarding_magic_links oml
+            LEFT JOIN autopilot_leads l
+              ON CAST(l.id AS VARCHAR) = CAST(oml.autopilot_lead_id AS VARCHAR)
+             AND CAST(l.user_id AS VARCHAR) = CAST(oml.user_id AS VARCHAR)
+            WHERE oml.token_hash = ?
+            LIMIT 1
+            """,
+            [token_hash],
+        ).fetchone()
+        now = datetime.now(timezone.utc)
+        expires_at = row[3] if row else None
+        if expires_at and getattr(expires_at, "tzinfo", None) is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        valid_binding = bool(row and row[1] and row[2] and row[7])
+        valid_contract = bool(
+            row
+            and str(row[5] or "") == YOUTUBE_CONNECT_TOKEN_PURPOSE
+            and str(row[6] or "") == YOUTUBE_CONNECT_TOKEN_LANDING
+        )
+        if (
+            not row
+            or not valid_binding
+            or not valid_contract
+            or row[4]
+            or not expires_at
+            or expires_at < now
+        ):
+            return render_template("vs_youtube_connect_link_status.html"), 410
+        updated = conn.execute(
+            """
+            UPDATE onboarding_magic_links
+            SET used_at = now(),
+                clicked_at = COALESCE(clicked_at, now()),
+                clicked_user_agent = COALESCE(clicked_user_agent, ?),
+                clicked_ip_hash = COALESCE(clicked_ip_hash, ?)
+            WHERE id = ?
+              AND used_at IS NULL
+              AND purpose = ?
+              AND landing = ?
+              AND expires_at >= now()
+            RETURNING id
+            """,
+            [
+                str(request.headers.get("User-Agent") or "").strip()[:1000] or None,
+                _registration_ip_hash(),
+                row[0],
+                YOUTUBE_CONNECT_TOKEN_PURPOSE,
+                YOUTUBE_CONNECT_TOKEN_LANDING,
+            ],
+        )
+        if not updated.fetchone():
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            return render_template("vs_youtube_connect_link_status.html"), 410
+        conn.commit()
+        user_id = str(row[1])
+        lead_id = str(row[2])
+        brand_id = str(row[7])
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        current_app.logger.exception("Failed to redeem YouTube-connect token")
+        return render_template("vs_youtube_connect_link_status.html"), 410
+    finally:
+        conn.close()
+
+    _establish_authenticated_session(user_id=user_id, brand_id=brand_id)
+    track_event(
+        user_id,
+        "magic_link_activated",
+        metadata={"method": "youtube_connect", "autopilot_lead_id": lead_id},
+    )
+    record_successful_login(user_id, "youtube_connect_magic_link")
+    completion_url = url_for("video_shorts_bp.autopilot_connect_complete")
+    return redirect(
+        url_for(
+            "video_shorts_bp.youtube_authorize",
+            next=completion_url,
+        )
+    )
+
+
 @video_shorts_bp.route("/onboard/<token>", methods=["GET"])
 def redeem_onboarding_magic_link(token: str):
     normalized_token = str(token or "").strip()
@@ -3003,6 +3211,18 @@ def google_login():
     return redirect(authorization_url)
 
 
+def _redirect_youtube_oauth_result(next_url: str, *, connected: bool):
+    next_path = urlparse(str(next_url or "")).path.rstrip("/")
+    if next_path.endswith("/autopilot-connect/complete"):
+        return redirect(
+            url_for(
+                "video_shorts_bp.autopilot_connect_complete",
+                status="connected" if connected else "failed",
+            )
+        )
+    return redirect(next_url)
+
+
 @video_shorts_bp.route("/login/google/callback")
 def google_oauth_callback():
     incoming_state = request.args.get("state")
@@ -3024,26 +3244,26 @@ def google_oauth_callback():
         error = request.args.get("error")
         if error:
             flash(f"YouTube OAuth hatası: {error}", "danger")
-            return redirect(next_url)
+            return _redirect_youtube_oauth_result(next_url, connected=False)
 
         flow = build_oauth_flow(state=incoming_state)
         saved_code_verifier = oauth_state.get("code_verifier")
         if not saved_code_verifier:
             flash("YouTube sign-in session expired. Please try again.", "warning")
-            return redirect(next_url)
+            return _redirect_youtube_oauth_result(next_url, connected=False)
         flow.code_verifier = saved_code_verifier
         try:
             flow.fetch_token(authorization_response=request.url)
         except Exception as exc:
             current_app.logger.warning("Failed to fetch YouTube OAuth token.")
             flash("YouTube OAuth sonucu alınamadı.", "danger")
-            return redirect(next_url)
+            return _redirect_youtube_oauth_result(next_url, connected=False)
 
         credentials = flow.credentials
         refresh_token = credentials.refresh_token
         if not refresh_token:
             flash("YouTube OAuth işleminden refresh token elde edilemedi.", "warning")
-            return redirect(next_url)
+            return _redirect_youtube_oauth_result(next_url, connected=False)
 
         try:
             channel_identity = get_channel_identity_from_credentials(credentials)
@@ -3057,14 +3277,36 @@ def google_oauth_callback():
             )
         except YouTubeTokenStoreError as exc:
             flash(str(exc), "danger")
-            return redirect(next_url)
+            return _redirect_youtube_oauth_result(next_url, connected=False)
         except Exception:
             current_app.logger.warning("Could not verify the authenticated YouTube channel.")
             flash("Could not verify the connected YouTube channel.", "danger")
-            return redirect(next_url)
+            return _redirect_youtube_oauth_result(next_url, connected=False)
+        try:
+            activation_result = activate_pending_yes_lead_after_youtube_oauth(
+                user_id=oauth_state["owner_user_id"],
+                brand_id=oauth_state["brand_id"],
+                current_user_context=(
+                    current_user
+                    if str(current_user.get("id") or "") == str(oauth_state["owner_user_id"])
+                    else None
+                ),
+            )
+            current_app.logger.info(
+                "Post-YouTube OAuth Autopilot activation user_id=%s brand_id=%s result=%s",
+                oauth_state["owner_user_id"],
+                oauth_state["brand_id"],
+                activation_result,
+            )
+        except Exception:
+            current_app.logger.exception(
+                "Post-YouTube OAuth Autopilot activation failed user_id=%s brand_id=%s",
+                oauth_state["owner_user_id"],
+                oauth_state["brand_id"],
+            )
         track_event(oauth_state["owner_user_id"], "channel_connected", platform="youtube")
         flash("YouTube connection saved; you can upload videos to YouTube later.", "success")
-        return redirect(next_url)
+        return _redirect_youtube_oauth_result(next_url, connected=True)
 
     if not _google_oauth_enabled():
         flash("Google sign-in is disabled.", "warning")
