@@ -307,6 +307,7 @@ NOISE_404_PATH_LIKE_PATTERNS = [
     "%/vendor/%",
 ]
 from app.video_shorts.services.user_events import prepare_transcript_completed_transition, track_event
+from app.video_shorts.services.short_visibility import ready_generated_short_predicate
 from app.video_shorts.services.billing import (
     STRIPE_PUBLISHABLE_KEY,
     autopilot_checkout_display_terms,
@@ -17008,8 +17009,9 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
         return None
 
     if _short_share_links_ready(conn):
+        ready_short_sql = ready_generated_short_predicate("gv", "render_asset")
         row = conn.execute(
-            """
+            f"""
             SELECT
               gv.id,
               gv.clip_filename,
@@ -17024,10 +17026,19 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
               COALESCE(sl.trial_days, ?) AS trial_days,
               sl.autopilot_lead_id,
               gv.brand_id,
-              'recipient' AS token_source
+              'recipient' AS token_source,
+              gv.source_video_id
             FROM short_share_links sl
+            JOIN shorts_generated_videos anchor_gv
+              ON CAST(anchor_gv.id AS BIGINT) = CAST(sl.generated_video_id AS BIGINT)
             JOIN shorts_generated_videos gv
-              ON CAST(gv.id AS BIGINT) = CAST(sl.generated_video_id AS BIGINT)
+              ON CAST(gv.user_id AS VARCHAR) = CAST(anchor_gv.user_id AS VARCHAR)
+             AND gv.brand_id IS NOT DISTINCT FROM anchor_gv.brand_id
+             AND CAST(gv.source_video_id AS VARCHAR) = CAST(anchor_gv.source_video_id AS VARCHAR)
+            JOIN shorts_storage_assets render_asset
+              ON render_asset.file_key = gv.storage_file_key
+             AND CAST(render_asset.user_id AS VARCHAR) = CAST(gv.user_id AS VARCHAR)
+             AND render_asset.brand_id IS NOT DISTINCT FROM gv.brand_id
             LEFT JOIN shorts_brands b
               ON CAST(b.id AS VARCHAR) = CAST(gv.brand_id AS VARCHAR)
             JOIN youtube_videos yv
@@ -17035,6 +17046,11 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
              AND yv.owner_user_id = gv.user_id AND yv.brand_id IS NOT DISTINCT FROM gv.brand_id
              AND yv.deleted_at IS NULL
             WHERE sl.token = ?
+              AND {ready_short_sql}
+            ORDER BY
+              CASE WHEN CAST(gv.id AS BIGINT) = CAST(sl.generated_video_id AS BIGINT) THEN 0 ELSE 1 END,
+              gv.created_at ASC NULLS LAST,
+              gv.id ASC
             LIMIT 1
             """,
             [DEFAULT_SHARE_TRIAL_DAYS, normalized_token],
@@ -17055,27 +17071,43 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
                 "autopilot_lead_id": str(row[11] or "").strip(),
                 "brand_id": str(row[12] or "").strip(),
                 "token_source": str(row[13] or "recipient").strip() or "recipient",
+                "source_video_id": str(row[14] or "").strip(),
             }
 
     generated_columns = table_columns(conn, "shorts_generated_videos")
     if "share_token" not in generated_columns:
         return None
+    ready_short_sql = ready_generated_short_predicate("gv", "render_asset")
     row = conn.execute(
-        """
+        f"""
         SELECT
           gv.id,
           gv.clip_filename,
           gv.generated_title,
           yv.title,
-          COALESCE(NULLIF(CAST(gv.user_id AS VARCHAR), ''), CAST(b.owner_user_id AS VARCHAR)) AS owner_user_id
-        FROM shorts_generated_videos gv
+          COALESCE(NULLIF(CAST(gv.user_id AS VARCHAR), ''), CAST(b.owner_user_id AS VARCHAR)) AS owner_user_id,
+          gv.source_video_id
+        FROM shorts_generated_videos anchor_gv
+        JOIN shorts_generated_videos gv
+          ON CAST(gv.user_id AS VARCHAR) = CAST(anchor_gv.user_id AS VARCHAR)
+         AND gv.brand_id IS NOT DISTINCT FROM anchor_gv.brand_id
+         AND CAST(gv.source_video_id AS VARCHAR) = CAST(anchor_gv.source_video_id AS VARCHAR)
+        JOIN shorts_storage_assets render_asset
+          ON render_asset.file_key = gv.storage_file_key
+         AND CAST(render_asset.user_id AS VARCHAR) = CAST(gv.user_id AS VARCHAR)
+         AND render_asset.brand_id IS NOT DISTINCT FROM gv.brand_id
         LEFT JOIN shorts_brands b
           ON CAST(b.id AS VARCHAR) = CAST(gv.brand_id AS VARCHAR)
         JOIN youtube_videos yv
           ON CAST(yv.video_id AS VARCHAR) = CAST(gv.source_video_id AS VARCHAR)
          AND yv.owner_user_id = gv.user_id AND yv.brand_id IS NOT DISTINCT FROM gv.brand_id
          AND yv.deleted_at IS NULL
-        WHERE gv.share_token = ?
+        WHERE anchor_gv.share_token = ?
+          AND {ready_short_sql}
+        ORDER BY
+          CASE WHEN CAST(gv.id AS VARCHAR) = CAST(anchor_gv.id AS VARCHAR) THEN 0 ELSE 1 END,
+          gv.created_at ASC NULLS LAST,
+          gv.id ASC
         LIMIT 1
         """,
         [normalized_token],
@@ -17088,6 +17120,7 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
         "clip_title": str(row[2] or row[3] or row[1] or "Short unavailable").strip() or "Short unavailable",
         "source_video_title": str(row[3] or row[2] or "").strip(),
         "owner_user_id": str(row[4] or "").strip(),
+        "source_video_id": str(row[5] or "").strip(),
         "share_link_id": None,
         "recipient_name": "",
         "recipient_email": "",
@@ -17104,22 +17137,29 @@ def _count_additional_lead_shorts(conn, *, shared_short: dict[str, Any]) -> int:
     generated_video_id = str(shared_short.get("generated_video_id") or "").strip()
     autopilot_lead_id = str(shared_short.get("autopilot_lead_id") or "").strip()
     brand_id = str(shared_short.get("brand_id") or "").strip()
-    if not generated_video_id or not autopilot_lead_id or not brand_id:
+    source_video_id = str(shared_short.get("source_video_id") or "").strip()
+    if not generated_video_id or not autopilot_lead_id or not brand_id or not source_video_id:
         return 0
 
+    ready_short_sql = ready_generated_short_predicate("gv", "render_asset")
     row = conn.execute(
-        """
+        f"""
         SELECT COUNT(*)
         FROM shorts_generated_videos gv
+        JOIN shorts_storage_assets render_asset
+          ON render_asset.file_key = gv.storage_file_key
+         AND CAST(render_asset.user_id AS VARCHAR) = CAST(gv.user_id AS VARCHAR)
+         AND render_asset.brand_id IS NOT DISTINCT FROM gv.brand_id
         JOIN autopilot_leads l
           ON CAST(l.id AS VARCHAR) = ?
          AND CAST(l.user_id AS VARCHAR) = CAST(gv.user_id AS VARCHAR)
          AND CAST(l.brand_id AS VARCHAR) = CAST(gv.brand_id AS VARCHAR)
         WHERE CAST(gv.brand_id AS VARCHAR) = ?
+          AND CAST(gv.source_video_id AS VARCHAR) = ?
           AND CAST(gv.id AS VARCHAR) <> ?
-          AND NULLIF(trim(coalesce(gv.clip_filename, '')), '') IS NOT NULL
+          AND {ready_short_sql}
         """,
-        [autopilot_lead_id, brand_id, generated_video_id],
+        [autopilot_lead_id, brand_id, source_video_id, generated_video_id],
     ).fetchone()
     return max(0, int(row[0] or 0)) if row else 0
 

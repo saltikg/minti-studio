@@ -29,6 +29,7 @@ from app.video_shorts.services.ingestion_progress import (
 from app.video_shorts.services.render_jobs import cancel_job, clear_done_job_cache_for_videos
 from app.video_shorts.services.storage import get_media_storage
 from app.video_shorts.services.user_events import track_event
+from app.video_shorts.services.short_visibility import ready_generated_short_predicate
 from app.video_shorts.services.free_tool_analytics import is_internal_request, is_obvious_bot_request
 from app.video_shorts.services.user_preferences import load_user_bool_preference, save_user_bool_preference
 from app.video_shorts.services.youtube_oauth import resolve_stored_token_owner_brand
@@ -643,6 +644,58 @@ def _normalize_lead_feed_item_index(value):
     return numeric if numeric >= 0 else None
 
 
+def _load_ready_lead_feed_rows(conn, *, user_id: str, brand_id: str, share_link_id: str = ""):
+    normalized_share_link_id = str(share_link_id or "").strip()
+    share_source_join = ""
+    share_source_where = ""
+    query_params = [user_id, brand_id]
+    if normalized_share_link_id:
+        share_source_join = """
+            JOIN short_share_links feed_share_link
+              ON CAST(feed_share_link.id AS VARCHAR) = ?
+            JOIN shorts_generated_videos feed_anchor
+              ON CAST(feed_anchor.id AS BIGINT) = CAST(feed_share_link.generated_video_id AS BIGINT)
+        """
+        share_source_where = """
+              AND CAST(gv.source_video_id AS VARCHAR) = CAST(feed_anchor.source_video_id AS VARCHAR)
+        """
+        query_params = [normalized_share_link_id, user_id, brand_id]
+    ready_short_sql = ready_generated_short_predicate("gv", "render_asset")
+    return conn.execute(
+        f"""
+        SELECT
+            gv.id,
+            gv.clip_filename,
+            gv.generated_title,
+            gv.created_at,
+            CASE
+                WHEN poster_asset.file_key IS NOT NULL
+                THEN NULLIF(trim(gv.raw_plan_entry_json->>'poster_filename'), '')
+                ELSE NULL
+            END
+        FROM shorts_generated_videos gv
+        {share_source_join}
+        JOIN shorts_storage_assets render_asset
+          ON render_asset.file_key = gv.storage_file_key
+         AND CAST(render_asset.user_id AS VARCHAR) = CAST(gv.user_id AS VARCHAR)
+         AND render_asset.brand_id IS NOT DISTINCT FROM gv.brand_id
+        LEFT JOIN shorts_storage_assets poster_asset
+          ON poster_asset.file_key = 'shorts/posters/' ||
+               NULLIF(trim(gv.raw_plan_entry_json->>'poster_filename'), '')
+         AND CAST(poster_asset.user_id AS VARCHAR) = CAST(gv.user_id AS VARCHAR)
+         AND poster_asset.brand_id IS NOT DISTINCT FROM gv.brand_id
+         AND lower(coalesce(poster_asset.status, 'active')) = 'active'
+         AND poster_asset.size_bytes > 0
+        WHERE CAST(gv.user_id AS VARCHAR) = ?
+          AND CAST(gv.brand_id AS VARCHAR) = ?
+          {share_source_where}
+          AND {ready_short_sql}
+        ORDER BY gv.created_at ASC, gv.id ASC
+        """,
+        query_params,
+    ).fetchall()
+
+
 @video_shorts_bp.route("/lead-feed", methods=["GET"])
 def lead_feed_page():
     current_user = getattr(g, "vs_current_user", None)
@@ -655,38 +708,18 @@ def lead_feed_page():
     tracking_context = _load_current_lead_feed_tracking_context(current_user, brand_id)
 
     yes_intent_confirmed = False
+    share_link_id = str(tracking_context.get("share_link_id") or "").strip()
     conn = get_db_readonly()
     try:
         yes_intent_confirmed = _lead_feed_yes_intent_exists(
             conn, tracking_context.get("share_link_id", "")
         )
-        rows = conn.execute(
-            """
-            SELECT
-                gv.id,
-                gv.clip_filename,
-                gv.generated_title,
-                gv.created_at,
-                CASE
-                    WHEN poster_asset.file_key IS NOT NULL
-                    THEN NULLIF(trim(gv.raw_plan_entry_json->>'poster_filename'), '')
-                    ELSE NULL
-                END
-            FROM shorts_generated_videos gv
-            LEFT JOIN shorts_storage_assets poster_asset
-              ON poster_asset.file_key = 'shorts/posters/' ||
-                   NULLIF(trim(gv.raw_plan_entry_json->>'poster_filename'), '')
-             AND CAST(poster_asset.user_id AS VARCHAR) = CAST(gv.user_id AS VARCHAR)
-             AND poster_asset.brand_id IS NOT DISTINCT FROM gv.brand_id
-             AND lower(coalesce(poster_asset.status, 'active')) = 'active'
-             AND poster_asset.size_bytes > 0
-            WHERE CAST(gv.user_id AS VARCHAR) = ?
-              AND CAST(gv.brand_id AS VARCHAR) = ?
-              AND NULLIF(trim(coalesce(gv.clip_filename, '')), '') IS NOT NULL
-            ORDER BY gv.created_at ASC, gv.id ASC
-            """,
-            [current_user["id"], brand_id],
-        ).fetchall()
+        rows = _load_ready_lead_feed_rows(
+            conn,
+            user_id=str(current_user["id"]),
+            brand_id=str(brand_id),
+            share_link_id=share_link_id,
+        )
     finally:
         conn.close()
 
