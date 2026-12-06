@@ -58,6 +58,15 @@ def test_auditor_rejects_an_unrequested_failed_check(monkeypatch):
         raise AssertionError("Unrequested failed checks must not be accepted")
 
 
+def test_creator_type_exclusions_are_removed_from_membership_identity():
+    membership, outreach = niche_auditor._audit_identity({
+        "exclusions": ["Pregnancy-focused content", "Clinics, brands, or supplement companies"],
+        "topics": [], "core_terms": [],
+    })
+    assert membership["exclusions"] == ["Pregnancy-focused content"]
+    assert outreach == ["Clinics, brands, or supplement companies"]
+
+
 def test_inactive_channel_fails_without_llm(monkeypatch):
     monkeypatch.setattr(niche_auditor, "_channel_input", lambda session, channel_id: _channel(recent=False))
     monkeypatch.setattr(

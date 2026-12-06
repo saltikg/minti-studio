@@ -34,6 +34,12 @@ _BRAND_OR_CLINIC_RE = re.compile(
     r"\b(clinic|center|centre|hospital|health system|medical group|wellness|network|media|podcast|team)\b",
     re.IGNORECASE,
 )
+_CREATOR_TYPE_EXCLUSION_RE = re.compile(
+    r"\b(individual|organization|organisation|clinic|hospital|brand|company|team|media|"
+    r"podcast|network|journalist|credential|clinician|non-clinician|doctor|physician|presenter|"
+    r"faceless|supplement compan(?:y|ies))\b",
+    re.IGNORECASE,
+)
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
 
 
@@ -70,6 +76,15 @@ def _audit_evidence(channel: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _audit_identity(identity: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Keep creator/entity restrictions out of niche membership evidence."""
+    prompt_identity = dict(_identity_for_prompt(identity))
+    exclusions = [str(item) for item in prompt_identity.get("exclusions") or []]
+    creator_exclusions = [item for item in exclusions if _CREATOR_TYPE_EXCLUSION_RE.search(item)]
+    prompt_identity["exclusions"] = [item for item in exclusions if item not in creator_exclusions]
+    return prompt_identity, creator_exclusions
+
+
 def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
     started = time.monotonic()
     session = requests.Session()
@@ -91,6 +106,7 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
                 "eligible": False, "reason": "Inactive in the last 60 days.",
             },
         }
+    membership_identity, creator_exclusions = _audit_identity(identity)
     payload, cost = _judge(
         AUDIT_MODEL,
         "You are the final, independent quality auditor for a generic YouTube content niche. Be stricter "
@@ -113,7 +129,8 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
         "\"outreach\":{\"individual_creator\":true|false|null,\"person_type_ok\":true|false|null,"
         "\"reason\":\"one concise line\"}}.",
         {
-            "niche_identity": _identity_for_prompt(identity),
+            "niche_identity": membership_identity,
+            "outreach_only_creator_exclusions": creator_exclusions,
             "channel": {
                 "name": channel.get("name"),
                 "description": channel.get("description"),
