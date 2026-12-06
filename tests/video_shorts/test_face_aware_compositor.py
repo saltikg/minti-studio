@@ -956,4 +956,34 @@ def test_all_customer_compose_commands_use_configured_low_memory_threads(
 
     assert result is command
     assert command[1:5] == ["-filter_threads", "1", "-filter_complex_threads", "1"]
+    input_index = command.index("-i")
+    assert command[input_index - 2 : input_index] == ["-threads", "3"]
     assert command[-3:] == ["-threads", "3", output_name]
+
+
+def test_layout_segments_map_to_edited_source_ranges_without_losing_modes() -> None:
+    segments = [
+        {"start": 0.0, "end": 4.0, "mode": "fill"},
+        {"start": 4.0, "end": 10.0, "mode": "split"},
+    ]
+    ranges = [
+        {"start": 100.0, "end": 103.0, "role": "hook"},
+        {"start": 20.0, "end": 27.0, "role": "body"},
+    ]
+
+    mapped = compositor._map_layout_segments_to_source_ranges(segments, ranges)
+
+    assert [
+        (
+            item["start"],
+            item["end"],
+            item["mode"],
+            item["_input_source_start"],
+            item["_input_source_end"],
+        )
+        for item in mapped
+    ] == [
+        (0.0, 3.0, "fill", 100.0, 103.0),
+        (3.0, 4.0, "fill", 20.0, 21.0),
+        (4.0, 10.0, "split", 21.0, 27.0),
+    ]

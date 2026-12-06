@@ -126,6 +126,13 @@ PILLOW_RAQM_AVAILABLE = bool(features.check("raqm"))
 def _apply_low_memory_ffmpeg_settings(command: list[str]) -> list[str]:
     """Bound ffmpeg filter and encoder concurrency on memory-limited hosts."""
     command[1:1] = ["-filter_threads", "1", "-filter_complex_threads", "1"]
+    # -threads is a per-file option. Bound every decoder as well as libx264;
+    # otherwise a command with several image/video inputs still creates a large
+    # decoder pool even though the output encoder is limited.
+    for input_index in reversed(
+        [index for index, argument in enumerate(command) if argument == "-i"]
+    ):
+        command[input_index:input_index] = ["-threads", str(FFMPEG_RENDER_THREADS)]
     output_index = len(command) - 1
     command[output_index:output_index] = ["-threads", str(FFMPEG_RENDER_THREADS)]
     return command
@@ -3098,6 +3105,44 @@ def _frame_aligned_layout_segments(
     return aligned
 
 
+def _map_layout_segments_to_source_ranges(
+    layout_segments: List[Dict[str, Any]],
+    source_ranges: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Split output-layout segments at edits and map them to source timestamps.
+
+    This lets each face-aware segment decode independently. Feeding a
+    multi-range concat into an N-way split makes ffmpeg retain later branches
+    until concat consumes them, which can exceed the host's physical RAM.
+    """
+    mapped: List[Dict[str, Any]] = []
+    output_cursor = 0.0
+    for source_range in source_ranges:
+        source_start = float(source_range["start"])
+        source_end = float(source_range["end"])
+        range_duration = max(0.0, source_end - source_start)
+        output_end = output_cursor + range_duration
+        for segment in layout_segments:
+            segment_start = float(segment.get("start") or 0.0)
+            segment_end = float(segment.get("end") or segment_start)
+            intersection_start = max(segment_start, output_cursor)
+            intersection_end = min(segment_end, output_end)
+            if intersection_end - intersection_start <= 1e-6:
+                continue
+            mapped.append(
+                {
+                    **segment,
+                    "start": intersection_start,
+                    "end": intersection_end,
+                    "_input_source_start": source_start + (intersection_start - output_cursor),
+                    "_input_source_end": source_start + (intersection_end - output_cursor),
+                }
+            )
+        output_cursor = output_end
+    mapped.sort(key=lambda item: float(item["start"]))
+    return mapped
+
+
 def _face_aware_segment_output_stage(segment: Dict[str, Any], *, output_fps: float) -> str:
     frame_count = max(1, int(segment.get("_output_frame_count") or 1))
     return (
@@ -5537,6 +5582,19 @@ def _compose_trimmed_with_background(
         layout_segments = [
             {"start": 0.0, "end": float(duration), "mode": "fill", "zoom": 1.0, "auto_layout": True}
         ]
+    elif direct_source_timeline and len(direct_source_ranges) > 1 and len(layout_segments) > 1:
+        mapped_layout_segments = _map_layout_segments_to_source_ranges(
+            layout_segments,
+            direct_source_ranges,
+        )
+        if mapped_layout_segments:
+            current_app.logger.info(
+                "Mapped face-aware layout to isolated edited source inputs segments=%s mapped=%s ranges=%s",
+                len(layout_segments),
+                len(mapped_layout_segments),
+                len(direct_source_ranges),
+            )
+            layout_segments = mapped_layout_segments
     if layout_segments:
         layout_segments = _frame_aligned_layout_segments(
             layout_segments,
@@ -5587,7 +5645,6 @@ def _compose_trimmed_with_background(
     isolated_face_segments = bool(
         face_aware_layout_active
         and len(layout_segments) > 1
-        and len(direct_source_ranges) == 1
         and not direct_visual_override
         and not direct_audio_source
         and not music_only
@@ -5693,7 +5750,7 @@ def _compose_trimmed_with_background(
                 index for index in range(len(relative_ranges))
                 if index != isolated_hook_index
             ]
-            if not direct_visual_override:
+            if not direct_visual_override and not isolated_face_segments:
                 if len(shared_range_indexes) > 1:
                     video_split_labels = "".join(
                         f"[clip_range_v_src_{index}]" for index in shared_range_indexes
@@ -5709,7 +5766,7 @@ def _compose_trimmed_with_background(
             audio_concat_inputs: list[str] = []
             for index, item in enumerate(relative_ranges):
                 isolated_hook = index == isolated_hook_index
-                if not direct_visual_override:
+                if not direct_visual_override and not isolated_face_segments:
                     video_source_label = (
                         "[isolated_hook_source:v]"
                         if isolated_hook
@@ -5755,7 +5812,7 @@ def _compose_trimmed_with_background(
                         f"asetpts=PTS-STARTPTS,aresample=async=0:first_pts=0{join_fades}[clip_range_a_{index}]"
                     )
                     audio_concat_inputs.append(f"[clip_range_a_{index}]")
-            if not direct_visual_override and timeline_source_has_audio:
+            if not direct_visual_override and timeline_source_has_audio and not isolated_face_segments:
                 concat_inputs = "".join(
                     video_label + audio_label
                     for video_label, audio_label in zip(video_concat_inputs, audio_concat_inputs)
@@ -5765,7 +5822,7 @@ def _compose_trimmed_with_background(
                     + f"concat=n={len(relative_ranges)}:v=1:a=1[clip_direct_v][clip_source_a]"
                 )
                 direct_timeline_audio_label = "[clip_source_a]"
-            elif not direct_visual_override:
+            elif not direct_visual_override and not isolated_face_segments:
                 filter_parts.append(
                     "".join(video_concat_inputs)
                     + f"concat=n={len(relative_ranges)}:v=1:a=0[clip_direct_v]"
@@ -6996,9 +7053,15 @@ def _compose_trimmed_with_background(
     if isolated_face_segments:
         next_input_index = sum(argument == "-i" for argument in cmd)
         for idx, segment in enumerate(layout_segments):
+            mapped_source_start = segment.get("_input_source_start")
+            mapped_source_end = segment.get("_input_source_end")
             segment_start = float(segment.get("_source_start", segment["start"]))
             segment_duration = float(segment.get("_source_end", segment["end"])) - segment_start
-            source_seek = (direct_source_seek if direct_source_timeline else 0.0) + segment_start
+            if mapped_source_start is not None and mapped_source_end is not None:
+                source_seek = float(mapped_source_start)
+                segment_duration = max(0.001, float(mapped_source_end) - source_seek)
+            else:
+                source_seek = (direct_source_seek if direct_source_timeline else 0.0) + segment_start
             cmd.extend([
                 "-threads", "1", "-ss", f"{source_seek:.6f}",
                 "-t", f"{segment_duration + 0.100:.6f}", "-i", str(clip_video_source),
