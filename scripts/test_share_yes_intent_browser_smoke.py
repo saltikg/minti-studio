@@ -163,12 +163,12 @@ def main() -> int:
                             page.locator("[data-trial-cta]").first.click()
                             page.wait_for_timeout(120)
                             page.screenshot(path=str(output_dir / f"{label}-02-loading.png"))
-                            page.get_by_text("Got it! We'll email your Shorts within 24 hours.").first.wait_for()
+                            page.get_by_text("Got it! We'll email your Shorts shortly.").first.wait_for()
                             page.screenshot(path=str(output_dir / f"{label}-03-confirmed.png"))
 
                             page.reload(wait_until="networkidle")
                             _show_card(page)
-                            page.get_by_text("Got it! We'll email your Shorts within 24 hours.").first.wait_for()
+                            page.get_by_text("Got it! We'll email your Shorts shortly.").first.wait_for()
                             page.screenshot(path=str(output_dir / f"{label}-04-reload-confirmed.png"))
 
                             page.goto(f"{base_url}/admin-preview", wait_until="networkidle")

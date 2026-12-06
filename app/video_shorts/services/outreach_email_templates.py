@@ -55,6 +55,9 @@ FIRST_OUTREACH_WHAT_BLOCKS = {
     "W2": "Shorts bring in viewers who'd never find your long videos. We turn your best moments into finished Shorts every month, so your channel keeps reaching new people.",
     "W3": "Not just an AI clipping tool. Our editors use AI to find the best moments, then finish each Short by hand: hook title, captions, clean cuts, and a final review before it goes out.",
 }
+FIRST_OUTREACH_NICHE_LINE = (
+    "We also track the channels in your niche and show you each week which Shorts are working for them."
+)
 FIRST_OUTREACH_CLOSE_BLOCKS = {
     "C1": 'Want the rest? Just reply "yes". The first month is free.',
     "C2": 'Reply "yes" and we\'ll send the others over. The first month is on us.',
@@ -465,6 +468,7 @@ def render_first_outreach_email_variant(
         FIRST_OUTREACH_OPEN_BLOCKS[open_id],
         FIRST_OUTREACH_LINK_BLOCKS[link_id].format(short_title=clean_short_title, link=clean_link),
         FIRST_OUTREACH_WHAT_BLOCKS[what_id],
+        FIRST_OUTREACH_NICHE_LINE,
         FIRST_OUTREACH_CLOSE_BLOCKS[close_id],
         "Gokhan Saltik\nMinti Studio",
     ]

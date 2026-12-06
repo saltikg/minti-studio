@@ -1,3 +1,5 @@
+from itertools import product
+
 from app.video_shorts.services.outreach_email_templates import (
     LONGFORM_NO_SHORTS_SIGNAL_EN,
     render_bucket_followup_outreach_email,
@@ -31,10 +33,37 @@ def test_first_en_variants_have_exactly_one_link_and_requested_copy():
     assert rendered["text"].startswith("Hi Alex,")
     assert "Minti Studio picked" in rendered["text"]
     assert "Not just an AI clipping tool" in rendered["text"]
+    niche_line = "We also track the channels in your niche and show you each week which Shorts are working for them."
+    assert rendered["text"].count(niche_line) == 1
+    assert rendered["text"].index("Not just an AI clipping tool") < rendered["text"].index(niche_line)
+    assert rendered["text"].index(niche_line) < rendered["text"].index("Want the rest?")
     assert rendered["text"].count("https://mintistudio.com/w/test") == 1
     assert rendered["html"].count('href="https://mintistudio.com/w/test"') == 1
     assert "mintistudio.com" not in rendered["text"].replace("https://mintistudio.com/w/test", "")
     assert "123 Test Street\n\nNot interested?" in rendered["text"]
+
+
+def test_every_first_en_variant_includes_niche_line_before_close():
+    niche_line = "We also track the channels in your niche and show you each week which Shorts are working for them."
+
+    for subject_id, open_id, link_id, what_id, close_id in product(
+        ("S1", "S2", "S3", "S4", "S5"),
+        ("O1", "O2", "O3"),
+        ("L1", "L2"),
+        ("W1", "W2", "W3"),
+        ("C1", "C2"),
+    ):
+        rendered = render_first_outreach_email_variant(
+            recipient_name="Alex",
+            share_url="https://mintistudio.com/w/test",
+            video_title="A useful webinar",
+            short_title="A useful Short",
+            variant_ids=f"{subject_id}/{open_id}/{link_id}/{what_id}/{close_id}",
+        )
+
+        assert rendered["text"].count(niche_line) == 1
+        close_text = "Want the rest?" if close_id == "C1" else 'Reply "yes"'
+        assert rendered["text"].index(niche_line) < rendered["text"].index(close_text)
 
 
 def test_first_en_missing_name_never_uses_subject_two():
