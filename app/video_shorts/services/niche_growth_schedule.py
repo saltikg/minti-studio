@@ -6,12 +6,16 @@ from typing import Any
 from app.video_shorts.services.db import get_db, get_db_readonly
 
 
-def _visible_member_count(conn: Any, niche_id: Any) -> int:
+def _growth_member_count(conn: Any, niche_id: Any) -> int:
+    """Count approved members plus audited channels awaiting admin approval."""
     row = conn.execute(
         """SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels
            WHERE niche_id=? AND snapshot_date=(SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?)
              AND COALESCE(admin_exclude,FALSE)=FALSE
-             AND COALESCE(approval_status,'approved')='approved'""",
+             AND (
+                 COALESCE(approval_status,'approved')='approved'
+                 OR (approval_status='pending' AND audit_status IN ('passed','unsure'))
+             )""",
         [niche_id, niche_id],
     ).fetchone()
     return int((row or [0])[0] or 0)
@@ -30,24 +34,25 @@ def finalize_growth_schedule(
         if not niche:
             return {"status": "disabled"}
         target, previous_streak = int(niche[0] or 100), int(niche[1] or 0)
-        visible = _visible_member_count(conn, niche_id)
+        member_count = _growth_member_count(conn, niche_id)
         audited_added = int((audit_report or {}).get("pass") or 0)
         units = int((growth_report or {}).get("youtube_units") or 0)
         streak = previous_streak + 1 if audited_added < 3 else 0
         inefficient = units > 0 and (audited_added * 1000 / units) < 1
-        complete = visible >= target or streak >= 2 or inefficient
+        complete = member_count >= target or streak >= 2 or inefficient
         next_build = datetime.now(timezone.utc) + (timedelta(days=30) if complete else timedelta(days=1))
         conn.execute(
             """UPDATE niches SET growth_status=?,growth_natural_size=?,growth_next_build_at=?,
                       growth_low_yield_streak=? WHERE id=?""",
-            ["complete" if complete else "growing", visible if complete else None,
+            ["complete" if complete else "growing", member_count if complete else None,
              next_build, streak, niche_id],
         )
         conn.commit()
         return {
-            "status": "complete" if complete else "growing", "visible_members": visible,
-            "natural_size": visible if complete else None, "next_build_at": next_build,
-            "audited_added": audited_added, "youtube_units": units, "low_yield_streak": streak,
+            "status": "complete" if complete else "growing", "member_count": member_count,
+            "visible_members": member_count, "natural_size": member_count if complete else None,
+            "next_build_at": next_build, "audited_added": audited_added,
+            "youtube_units": units, "low_yield_streak": streak,
         }
     except Exception:
         conn.rollback()
@@ -100,7 +105,11 @@ def enqueue_due_growth_builds(now: datetime | None = None) -> dict[str, int]:
                                                         FROM niche_channels nc2
                                                        WHERE nc2.niche_id=niches.id)
                                  AND COALESCE(nc.admin_exclude,FALSE)=FALSE
-                                 AND COALESCE(nc.approval_status,'approved')='approved'
+                                 AND (
+                                     COALESCE(nc.approval_status,'approved')='approved'
+                                     OR (nc.approval_status='pending'
+                                         AND nc.audit_status IN ('passed','unsure'))
+                                 )
                              ) < COALESCE(niches.target_size,100)
                      )
                  )

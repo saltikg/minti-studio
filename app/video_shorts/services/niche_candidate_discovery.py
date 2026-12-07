@@ -764,7 +764,10 @@ def _member_context(conn: Any, niche_id: Any) -> tuple[Any, list[str], int]:
     rows = conn.execute(
         """SELECT DISTINCT youtube_channel_id FROM niche_channels
            WHERE niche_id=? AND snapshot_date=? AND COALESCE(admin_exclude,FALSE)=FALSE
-             AND COALESCE(approval_status,'approved')='approved'
+             AND (
+                 COALESCE(approval_status,'approved')='approved'
+                 OR (approval_status='pending' AND audit_status IN ('passed','unsure'))
+             )
            ORDER BY youtube_channel_id""",
         [niche_id, snapshot],
     ).fetchall()

@@ -104,6 +104,37 @@ def test_failed_build_candidates_can_be_reused_after_search_quota_exhaustion():
     assert candidates["UCtwo"]["sources"] == ["snowball", "guests"]
 
 
+def test_target_member_context_includes_channels_awaiting_approval():
+    class Result:
+        def __init__(self, *, row=None, rows=None):
+            self.row = row
+            self.rows = rows or []
+
+        def fetchone(self):
+            return self.row
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def __init__(self):
+            self.sql = []
+
+        def execute(self, sql, _params):
+            self.sql.append(sql)
+            if "MAX(snapshot_date)" in sql:
+                return Result(row=("2026-12-06",))
+            return Result(rows=[("UCapproved",), ("UCawaiting",)])
+
+    connection = Connection()
+    _snapshot, member_ids, member_count = discovery._member_context(connection, 6)
+    member_sql = connection.sql[1]
+    assert member_ids == ["UCapproved", "UCawaiting"]
+    assert member_count == 2
+    assert "approval_status='pending'" in member_sql
+    assert "audit_status IN ('passed','unsure')" in member_sql
+
+
 def test_completed_revision_is_reused_without_spending_again(monkeypatch):
     class Result:
         def __init__(self, row=None):

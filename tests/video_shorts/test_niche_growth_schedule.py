@@ -62,6 +62,14 @@ def test_single_productive_build_stays_growing(monkeypatch):
     assert result["low_yield_streak"] == 0
 
 
+def test_growth_member_count_includes_audited_channels_awaiting_approval():
+    connection = _ScheduleConnection()
+    niche_growth_schedule._growth_member_count(connection, 5)
+    count_sql = connection.updates[0][0]
+    assert "approval_status='pending'" in count_sql
+    assert "audit_status IN ('passed','unsure')" in count_sql
+
+
 class _ScheduleConnection:
     def __init__(self, due_rows=None):
         self.due_rows = due_rows or []
@@ -97,7 +105,7 @@ def test_null_growth_schedule_is_initialized_for_tomorrow_without_enqueuing(monk
     assert initialization[0] == now + timedelta(days=1)
 
 
-def test_due_growing_niche_queues_despite_pending_admin_approval(monkeypatch):
+def test_due_growing_niche_target_count_includes_awaiting_approval(monkeypatch):
     connection = _ScheduleConnection(due_rows=[(6, "growing")])
     queued = []
     monkeypatch.setattr(niche_growth_schedule, "get_db", lambda: connection)
@@ -111,7 +119,8 @@ def test_due_growing_niche_queues_despite_pending_admin_approval(monkeypatch):
     assert result["queued"] == 1
     assert queued == [(6, True)]
     select_sql = next(sql for sql, _ in connection.updates if "SELECT id,growth_status FROM niches" in sql)
-    assert "approval_status='pending'" not in select_sql
+    assert "approval_status='pending'" in select_sql
+    assert "audit_status IN ('passed','unsure')" in select_sql
     assert "target_size" in select_sql
 
 
