@@ -449,12 +449,13 @@ def _load_recent_short_cards(conn, user_id: str, brand_id: str | None, user_tz: 
         metric_values = [row[7], row[8], row[9]]
         has_real_metrics = is_published and bool(youtube_video_id) and any(value is not None for value in metric_values)
         poster_filename = stored_posters.get(clip_filename, "")
+        physical_storage_key = tenant_media.storage_location(row[12])["storage_key"]
         video_url, poster_url = _short_card_media_urls(
             clip_filename,
             str(user_id),
             brand_id,
             poster_filename,
-            storage_file_key=str(row[11] or "").strip(),
+            storage_file_key=physical_storage_key,
         )
         if has_real_metrics:
             meta_label = "Published " + _format_video_timestamp(published_at, user_tz)

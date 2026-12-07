@@ -2,6 +2,7 @@ import json
 
 import duckdb
 
+from app.video_shorts.routes import channels
 from app.video_shorts.routes.channels import _my_videos_lead_source_visibility_clause
 
 
@@ -100,3 +101,57 @@ def test_converted_lead_is_visible_without_yes():
     with _visibility_db() as conn:
         conn.execute("UPDATE autopilot_leads SET converted_at = CURRENT_TIMESTAMP")
         assert _visible_video_ids(conn) == [7959]
+
+
+def test_recent_short_card_signs_physical_storage_key(monkeypatch):
+    visible_row = (
+        "1_source_v8212.mp4",
+        "Rendered Short",
+        "created",
+        "not_ready",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        8212,
+        "short:1_source_v8212.mp4",
+        "/srv/app/video_shorts/static/shorts/1_source_v8212.mp4",
+    )
+    captured = {}
+
+    class _EmptyRows:
+        @staticmethod
+        def fetchall():
+            return []
+
+    class _Connection:
+        @staticmethod
+        def execute(*_args, **_kwargs):
+            return _EmptyRows()
+
+    def _storage_location(reference):
+        assert reference == visible_row[12]
+        return {"storage_key": "shorts/1_source_v8212.mp4"}
+
+    def _media_urls(*_args, storage_file_key="", **_kwargs):
+        captured["storage_file_key"] = storage_file_key
+        return "https://media.example/short.mp4", ""
+
+    monkeypatch.setattr(channels, "_visible_short_rows", lambda *_args: [visible_row])
+    monkeypatch.setattr(channels.tenant_media, "storage_location", _storage_location)
+    monkeypatch.setattr(channels, "_short_card_media_urls", _media_urls)
+    monkeypatch.setattr(channels, "url_for", lambda *_args, **_kwargs: "/editor/8212")
+
+    cards, has_more = channels._load_recent_short_cards(
+        _Connection(),
+        "user-1",
+        "brand-1",
+        "America/Los_Angeles",
+        limit=20,
+    )
+
+    assert has_more is False
+    assert cards[0]["video_url"] == "https://media.example/short.mp4"
+    assert captured["storage_file_key"] == "shorts/1_source_v8212.mp4"
