@@ -149,8 +149,12 @@ def _maintenance_loop(app, stop_event: threading.Event) -> None:
             app.logger.exception("Weekly niche outlier refresh failed")
         try:
             growth = niche_growth_schedule.enqueue_due_growth_builds()
-            if growth.get("queued"):
-                app.logger.info("Scheduled niche growth builds due=%s queued=%s", growth["due"], growth["queued"])
+            if growth.get("queued") or growth.get("initialized"):
+                app.logger.info(
+                    "Scheduled niche growth builds due=%s queued=%s initialized=%s quota=%s/%s",
+                    growth["due"], growth["queued"], growth.get("initialized", 0),
+                    growth.get("quota_used", 0), growth.get("quota_cap", 0),
+                )
         except Exception:
             app.logger.exception("Scheduled niche growth enqueue failed")
         stop_event.wait(MAINTENANCE_INTERVAL_SECONDS)

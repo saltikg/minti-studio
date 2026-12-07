@@ -59,14 +59,50 @@ def finalize_growth_schedule(
 def enqueue_due_growth_builds(now: datetime | None = None) -> dict[str, int]:
     """Queue at most one due build per niche; completed niches naturally recheck monthly."""
     now = now or datetime.now(timezone.utc)
+    from app.video_shorts.services.niche_candidate_discovery import (
+        niche_daily_youtube_cap,
+        niche_daily_youtube_used,
+    )
+
     conn = get_db()
     try:
+        # A growth-enabled niche created before scheduling was introduced may have no
+        # date at all. Give it a future daily slot instead of immediately launching a
+        # surprise build when a deploy or scheduler restart occurs.
+        first_build_at = now + timedelta(days=1)
+        initialized = conn.execute(
+            """UPDATE niches SET growth_next_build_at=?
+                 WHERE owner_type='brand' AND COALESCE(growth_enabled,FALSE)=TRUE
+                   AND COALESCE(growth_status,'growing')<>'complete'
+                   AND growth_next_build_at IS NULL""",
+            [first_build_at],
+        ).rowcount
+        daily_cap = niche_daily_youtube_cap()
+        daily_used = niche_daily_youtube_used()
+        if daily_cap <= 0 or daily_used >= daily_cap:
+            conn.commit()
+            return {
+                "due": 0, "queued": 0, "initialized": max(0, int(initialized or 0)),
+                "quota_used": daily_used, "quota_cap": daily_cap,
+            }
         rows = conn.execute(
-            """SELECT id,growth_status FROM niches WHERE owner_type='brand' AND COALESCE(growth_enabled,FALSE)=TRUE
+            """SELECT id,growth_status FROM niches
+               WHERE owner_type='brand' AND COALESCE(growth_enabled,FALSE)=TRUE
                  AND growth_next_build_at IS NOT NULL AND growth_next_build_at<=?
-                 AND NOT EXISTS (
-                     SELECT 1 FROM niche_channels nc WHERE nc.niche_id=niches.id
-                       AND nc.approval_status='pending' AND nc.audit_status IN ('passed','unsure')
+                 AND (
+                     COALESCE(growth_status,'growing')='complete'
+                     OR (
+                         COALESCE(growth_status,'growing')<>'complete'
+                         AND (SELECT COUNT(DISTINCT nc.youtube_channel_id)
+                                FROM niche_channels nc
+                               WHERE nc.niche_id=niches.id
+                                 AND nc.snapshot_date=(SELECT MAX(nc2.snapshot_date)
+                                                        FROM niche_channels nc2
+                                                       WHERE nc2.niche_id=niches.id)
+                                 AND COALESCE(nc.admin_exclude,FALSE)=FALSE
+                                 AND COALESCE(nc.approval_status,'approved')='approved'
+                             ) < COALESCE(niches.target_size,100)
+                     )
                  )
                ORDER BY growth_next_build_at LIMIT 10""",
             [now],
@@ -81,11 +117,17 @@ def enqueue_due_growth_builds(now: datetime | None = None) -> dict[str, int]:
     finally:
         conn.close()
     if not rows:
-        return {"due": 0, "queued": 0}
+        return {
+            "due": 0, "queued": 0, "initialized": max(0, int(initialized or 0)),
+            "quota_used": daily_used, "quota_cap": daily_cap,
+        }
     from app.video_shorts.services.brand_owned_niches import enqueue_niche_build
 
     queued = 0
     for row in rows:
         result = enqueue_niche_build(row[0], mark_change=True)
         queued += int(result.get("kind") in {"queued", "existing"})
-    return {"due": len(rows), "queued": queued}
+    return {
+        "due": len(rows), "queued": queued, "initialized": max(0, int(initialized or 0)),
+        "quota_used": daily_used, "quota_cap": daily_cap,
+    }

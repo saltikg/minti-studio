@@ -127,11 +127,13 @@ def test_build_history_overview_averages_real_flow_metrics(monkeypatch):
         def execute(self, sql, _params=None):
             class Result:
                 def fetchall(self_inner):
+                    if "JOIN niche_channel_judgments" in sql:
+                        return [("1", 1, .6, 50, 2)]
+                    if "FROM niche_audit_runs" in sql:
+                        return [(.5, 40)]
                     return [
-                        ({"flow": {"judges": {"youtube_units": 2, "llm_cost_usd": .4,
-                                                "duration_seconds": 10}}}, datetime.now()),
-                        ({"flow": {"judges": {"youtube_units": 4, "llm_cost_usd": .8,
-                                                "duration_seconds": 20}}}, datetime.now()),
+                        (1, 1, {"sources": {}}, datetime.now(), 2, .4, 10),
+                        (1, 1, {"sources": {}}, datetime.now(), 4, .8, 20),
                     ]
 
                 def fetchone(self_inner):
@@ -152,10 +154,12 @@ def test_build_history_overview_averages_real_flow_metrics(monkeypatch):
     monkeypatch.setattr(admin_niches, "niche_daily_youtube_cap", lambda: 4000)
     result = admin_niches._niche_build_history_overview(HistoryConnection())
     judges = result["stages"]["judges"]
-    assert judges["samples"] == 2
-    assert judges["youtube_units"] == 3.0
+    assert judges["samples"] == 1
+    assert judges["youtube_units"] == 0.0
     assert round(judges["llm_cost_usd"], 4) == .6
-    assert judges["duration_seconds"] == 15.0
+    assert judges["duration_seconds"] == 10.0
+    assert result["stages"]["prefilter"]["youtube_units"] == 6.0
+    assert result["stages"]["audit"]["llm_cost_usd"] == .5
     assert round(result["month_ai_cost"], 4) == 1.2
     assert result["awaiting_approval"] == 7
     assert result["daily_used"] == 321

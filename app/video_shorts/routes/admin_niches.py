@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -120,23 +121,101 @@ def _niche_build_history_overview(conn) -> dict:
     }
     month_start = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     rows = conn.execute(
-        """SELECT report_json,created_at FROM niche_growth_runs
+        """SELECT niche_id,revision,report_json,created_at,youtube_units,llm_cost_usd,duration_seconds
+             FROM niche_growth_runs
            WHERE status IN ('completed','failed') AND report_json IS NOT NULL"""
     ).fetchall() if table_columns(conn, "niche_growth_runs") else []
-    for raw_report, created_at in rows:
+    logical_builds: dict[tuple[str, int], dict] = {}
+    for niche_id, revision, raw_report, created_at, youtube_units, llm_cost, duration in rows:
         try:
             report = json.loads(raw_report) if isinstance(raw_report, str) else (raw_report or {})
         except (TypeError, ValueError, json.JSONDecodeError):
             report = {}
+        build = logical_builds.setdefault((str(niche_id), int(revision)), {
+            "youtube_units": 0.0, "llm_cost_usd": 0.0, "duration_seconds": 0.0,
+            "search_units": 0.0,
+        })
+        build["youtube_units"] += float(youtube_units or 0)
+        build["llm_cost_usd"] += float(llm_cost or 0)
+        build["duration_seconds"] += float(duration or 0)
+        query_count = len(report.get("queries") or []) + len(report.get("guest_searches") or [])
+        if not query_count:
+            keyword_found = int(((report.get("sources") or {}).get("keywords") or {}).get("found") or 0)
+            query_count = math.ceil(keyword_found / 50) if keyword_found else 0
+        build["search_units"] += min(float(youtube_units or 0), query_count * 100.0)
         flow = report.get("flow") or {}
         for stage in stages:
+            if stage in {"keywords", "search", "prefilter", "judges", "audit"}:
+                continue
             metric = flow.get(stage)
             if not isinstance(metric, dict):
+                continue
+            if not any(float(metric.get(field) or 0) for field in (
+                "youtube_units", "llm_cost_usd", "duration_seconds",
+            )):
                 continue
             bucket = totals[stage]
             bucket["samples"] += 1
             for field in ("youtube_units", "llm_cost_usd", "duration_seconds"):
                 bucket[field] += float(metric.get(field) or 0)
+
+    judge_by_build: dict[tuple[str, int], dict] = {}
+    if table_columns(conn, "niche_channel_judgments") and table_columns(conn, "niche_growth_runs"):
+        judge_rows = conn.execute(
+            """SELECT CAST(g.niche_id AS VARCHAR),g.revision,
+                      COALESCE(SUM(j.cost_usd),0),COALESCE(SUM(j.latency_seconds),0),COUNT(*)
+                 FROM niche_growth_runs g
+                 JOIN niche_channel_judgments j ON j.run_id=g.judge_run_id
+                WHERE g.status IN ('completed','failed')
+                GROUP BY g.niche_id,g.revision"""
+        ).fetchall()
+        for niche_id, revision, cost, latency, count in judge_rows:
+            key = (str(niche_id), int(revision))
+            judge_by_build[key] = {
+                "cost": float(cost or 0),
+                # Stored channel latency is real measured work; divide by the configured
+                # concurrency to approximate the elapsed judge stage wall time.
+                "duration": float(latency or 0) / 5.0,
+                "count": int(count or 0),
+            }
+
+    # Older builds predate flow instrumentation. Reconstruct their stage averages from
+    # canonical run, judgment, and query records, grouped by logical build revision.
+    for key, build in logical_builds.items():
+        units = float(build["youtube_units"])
+        if units <= 0 and float(build["llm_cost_usd"]) <= 0:
+            continue
+        search_units = min(units, float(build["search_units"]))
+        prefilter_units = max(0.0, units - search_units)
+        judge = judge_by_build.get(key, {"cost": 0.0, "duration": 0.0, "count": 0})
+        judge_duration = min(float(build["duration_seconds"]), float(judge["duration"]))
+        api_duration = max(0.0, float(build["duration_seconds"]) - judge_duration)
+        api_units = search_units + prefilter_units
+        search_duration = api_duration * search_units / api_units if api_units else 0.0
+        prefilter_duration = api_duration - search_duration
+        reconstructed = [
+            ("search", search_units, 0.0, search_duration),
+            ("prefilter", prefilter_units, 0.0, prefilter_duration),
+            ("keywords", 0.0, max(0.0, float(build["llm_cost_usd"]) - float(judge["cost"])), 0.0),
+        ]
+        if int(judge["count"]):
+            reconstructed.append(("judges", 0.0, float(judge["cost"]), judge_duration))
+        for stage, stage_units, stage_cost, stage_duration in reconstructed:
+            bucket = totals[stage]
+            bucket["samples"] += 1
+            bucket["youtube_units"] += stage_units
+            bucket["llm_cost_usd"] += stage_cost
+            bucket["duration_seconds"] += stage_duration
+
+    if table_columns(conn, "niche_audit_runs"):
+        audit_rows = conn.execute(
+            """SELECT total_cost_usd,duration_seconds FROM niche_audit_runs
+                WHERE scope='members' AND status='completed'"""
+        ).fetchall()
+        for cost, duration in audit_rows:
+            totals["audit"]["samples"] += 1
+            totals["audit"]["llm_cost_usd"] += float(cost or 0)
+            totals["audit"]["duration_seconds"] += float(duration or 0)
     month_ai_cost = 0.0
     monthly_cost_sources = (
         ("niche_growth_runs", "llm_cost_usd", ""),
