@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 from flask import Flask, g
@@ -108,6 +109,56 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert 'name="growth_llm_budget_usd"' in template
     assert "Last build report" in template
     assert "Needs decision" in template
+    assert "Awaiting approval" in template
+
+
+def test_niche_list_has_build_guide_and_admin_scoped_persistence():
+    template = Path("app/video_shorts/templates/shorts_admin_niches_list.html").read_text()
+    assert "How niche building works" in template
+    assert "Learning loop: Judges → Keyword generation, up to 3 rounds" in template
+    assert "Target size is a ceiling" in template
+    assert "More than 10% niche-check audit failures" in template
+    assert "build_guide_storage_key" in template
+    assert "This month’s niche AI cost" in template
+
+
+def test_build_history_overview_averages_real_flow_metrics(monkeypatch):
+    class HistoryConnection:
+        def execute(self, sql, _params=None):
+            class Result:
+                def fetchall(self_inner):
+                    return [
+                        ({"flow": {"judges": {"youtube_units": 2, "llm_cost_usd": .4,
+                                                "duration_seconds": 10}}}, datetime.now()),
+                        ({"flow": {"judges": {"youtube_units": 4, "llm_cost_usd": .8,
+                                                "duration_seconds": 20}}}, datetime.now()),
+                    ]
+
+                def fetchone(self_inner):
+                    if "SUM(" in sql:
+                        return (.3,)
+                    return (7,)
+
+            return Result()
+
+    monkeypatch.setattr(
+        admin_niches, "table_columns",
+        lambda _conn, table: (
+            {"report_json"} if table == "niche_growth_runs" else
+            ({"approval_status"} if table == "niche_channels" else {"cost"})
+        ),
+    )
+    monkeypatch.setattr(admin_niches, "niche_daily_youtube_used", lambda: 321)
+    monkeypatch.setattr(admin_niches, "niche_daily_youtube_cap", lambda: 4000)
+    result = admin_niches._niche_build_history_overview(HistoryConnection())
+    judges = result["stages"]["judges"]
+    assert judges["samples"] == 2
+    assert judges["youtube_units"] == 3.0
+    assert round(judges["llm_cost_usd"], 4) == .6
+    assert judges["duration_seconds"] == 15.0
+    assert round(result["month_ai_cost"], 4) == 1.2
+    assert result["awaiting_approval"] == 7
+    assert result["daily_used"] == 321
 
 
 def test_brand_channels_have_growth_origin_filters_and_fit_details():

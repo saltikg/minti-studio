@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -63,7 +64,11 @@ from app.video_shorts.services.niche_judges import (
     enqueue_judge_test,
     load_judge_dashboard,
 )
-from app.video_shorts.services.niche_candidate_discovery import latest_growth_report
+from app.video_shorts.services.niche_candidate_discovery import (
+    latest_growth_report,
+    niche_daily_youtube_cap,
+    niche_daily_youtube_used,
+)
 from app.video_shorts.services.niche_auditor import (
     NicheAuditError, decide_approval,
     enqueue_audit,
@@ -106,6 +111,73 @@ def inject_admin_niche_navigation():
     return {"admin_niche_suggestion_pending_count": count}
 
 
+def _niche_build_history_overview(conn) -> dict:
+    """Read-only rollup for the admin niche-building explainer."""
+    stages = ("input", "identity", "keywords", "search", "prefilter", "judges", "audit", "weekly")
+    totals = {
+        stage: {"samples": 0, "youtube_units": 0.0, "llm_cost_usd": 0.0, "duration_seconds": 0.0}
+        for stage in stages
+    }
+    month_start = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    rows = conn.execute(
+        """SELECT report_json,created_at FROM niche_growth_runs
+           WHERE status IN ('completed','failed') AND report_json IS NOT NULL"""
+    ).fetchall() if table_columns(conn, "niche_growth_runs") else []
+    for raw_report, created_at in rows:
+        try:
+            report = json.loads(raw_report) if isinstance(raw_report, str) else (raw_report or {})
+        except (TypeError, ValueError, json.JSONDecodeError):
+            report = {}
+        flow = report.get("flow") or {}
+        for stage in stages:
+            metric = flow.get(stage)
+            if not isinstance(metric, dict):
+                continue
+            bucket = totals[stage]
+            bucket["samples"] += 1
+            for field in ("youtube_units", "llm_cost_usd", "duration_seconds"):
+                bucket[field] += float(metric.get(field) or 0)
+    month_ai_cost = 0.0
+    monthly_cost_sources = (
+        ("niche_growth_runs", "llm_cost_usd", ""),
+        ("niche_identity", "cost_usd", ""),
+        ("niche_audit_runs", "total_cost_usd", ""),
+        ("niche_judge_runs", "total_cost_usd", "AND run_type='test'"),
+    )
+    for table, cost_column, extra_where in monthly_cost_sources:
+        if not table_columns(conn, table):
+            continue
+        row = conn.execute(
+            f"""SELECT COALESCE(SUM({cost_column}),0) FROM {table}
+                WHERE created_at>=? {extra_where}""",
+            [month_start],
+        ).fetchone()
+        month_ai_cost += float((row or [0])[0] or 0)
+    averages = {}
+    for stage, bucket in totals.items():
+        samples = int(bucket["samples"])
+        averages[stage] = {
+            "samples": samples,
+            "youtube_units": bucket["youtube_units"] / samples if samples else None,
+            "llm_cost_usd": bucket["llm_cost_usd"] / samples if samples else None,
+            "duration_seconds": bucket["duration_seconds"] / samples if samples else None,
+        }
+    awaiting = 0
+    if "approval_status" in table_columns(conn, "niche_channels"):
+        awaiting = int((conn.execute(
+            """SELECT COUNT(DISTINCT CAST(niche_id AS VARCHAR) || ':' || youtube_channel_id)
+               FROM niche_channels
+               WHERE approval_status='pending' AND audit_status IN ('passed','unsure')"""
+        ).fetchone() or [0])[0] or 0)
+    return {
+        "stages": averages,
+        "daily_used": niche_daily_youtube_used(),
+        "daily_cap": niche_daily_youtube_cap(),
+        "month_ai_cost": month_ai_cost,
+        "awaiting_approval": awaiting,
+    }
+
+
 @video_shorts_bp.route("/admin/niches", methods=["GET"])
 @require_admin
 def admin_niches():
@@ -126,6 +198,7 @@ def admin_niches():
     conn = get_db_readonly()
     try:
         niches = list_niches(conn)
+        build_history = _niche_build_history_overview(conn)
         brand_rows = conn.execute(
             """SELECT CAST(niche_id AS VARCHAR),name FROM shorts_brands
                WHERE niche_id IS NOT NULL ORDER BY lower(name)"""
@@ -166,6 +239,8 @@ def admin_niches():
                 latest_build[0] if latest_build and latest_build[0] else
                 (latest_channel[0] if latest_channel else None)
             )
+        if str(request.args.get("awaiting") or "").strip() == "1":
+            niches = [niche for niche in niches if niche["awaiting_approval_count"] > 0]
         pending = conn.execute(
             "SELECT COUNT(*) FROM niche_channel_suggestions WHERE status='pending'"
         ).fetchone() if table_columns(conn, "niche_channel_suggestions") else (0,)
@@ -176,6 +251,11 @@ def admin_niches():
     return render_template(
         "shorts_admin_niches_list.html", admin_title="Niches", niches=niches,
         pending_count=pending_count, customer_brands=customer_brands,
+        build_history=build_history,
+        build_guide_storage_key=(
+            "minti:niche-build-guide:" +
+            str((getattr(g, "vs_current_user", None) or {}).get("id") or "admin")
+        ),
     )
 
 
