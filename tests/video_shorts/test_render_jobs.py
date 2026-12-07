@@ -1487,14 +1487,91 @@ def test_regenerate_without_a_trusted_hash_forces_a_fresh_render_instead_of_bloc
     assert "This Short needs one fresh render before it can be regenerated." not in route_source
 
 
-def test_regenerate_loads_custom_caption_render_fields():
-    route_source = inspect.getsource(generation.regenerate_clip_video)
+def test_new_and_regenerate_use_the_same_scoped_video_design_loader():
+    new_clip_source = inspect.getsource(generation.autoclip_video)
+    regenerate_source = inspect.getsource(generation.regenerate_clip_video)
 
-    assert route_source.count(
-        'for caption_column in ("subtitle_highlight_color", "subtitle_effect")'
-    ) == 2
-    assert 'video_sql += f", {caption_column}"' in route_source
-    assert "video_cols.append(caption_column)" in route_source
+    for route_source in (new_clip_source, regenerate_source):
+        assert "_load_video_design_mapping_for_render(" in route_source
+        assert "_render_settings_options_for_plan_entry(" in route_source
+    assert "owner_user_id=str(target_owner_user_id)" in regenerate_source
+    assert "brand_id=brand_id" in regenerate_source
+    assert "video_sql" not in regenerate_source
+    assert "video_cols" not in regenerate_source
+
+
+@pytest.mark.parametrize(
+    ("caption_anchor", "subtitle_margin", "subtitle_margin_custom"),
+    [
+        ("top", 878, True),
+        ("bottom", 310, True),
+        ("bottom", 310, False),
+    ],
+)
+def test_shared_video_design_snapshot_preserves_caption_fonts_layout_and_logo(
+    monkeypatch,
+    caption_anchor,
+    subtitle_margin,
+    subtitle_margin_custom,
+):
+    brand_id = str(uuid4())
+    owner_id = str(uuid4())
+    logo_asset_id = str(uuid4())
+    video = {
+        "id": 8212,
+        "video_id": "target-lead-video",
+        "owner_user_id": owner_id,
+        "brand_id": brand_id,
+        "title": "Target lead",
+        "crop_aspect": "portrait",
+        "layout_mode": "auto",
+        "caption_anchor": caption_anchor,
+        "subtitle_margin": subtitle_margin,
+        "subtitle_margin_custom": subtitle_margin_custom,
+        "title_font_key": "montserrat_black",
+        "title_font_size": 72,
+        "subtitle_font_key": "poppins_bold",
+        "subtitle_font_size": 45,
+        "overlay_shapes": [
+            {
+                "id": "target-logo",
+                "type": "image",
+                "asset_id": logo_asset_id,
+                "x": 40,
+                "y": 1000,
+                "w": 240,
+                "h": 120,
+                "alpha": 100,
+                "aspect_locked": True,
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        generation,
+        "resolve_export_resolution",
+        lambda *args: SimpleNamespace(resolution="720"),
+    )
+    monkeypatch.setattr(generation, "_load_subscribe_overlay_key", lambda *args, **kwargs: None)
+    monkeypatch.setattr(generation, "choose_deterministic_system_subscribe", lambda *args, **kwargs: None)
+    monkeypatch.setattr(generation, "load_background_preference", lambda *args, **kwargs: None)
+
+    options = generation._render_settings_options_for_plan_entry(
+        video_pk=8212,
+        video=video,
+        plan_entry={"plan_index": 1, "start": 0.0, "end": 30.0, "title": "Clip"},
+        segments=[],
+        brand_id=brand_id,
+        fallback_title="Target lead",
+    )
+
+    assert options["brand_id"] == brand_id
+    assert options["caption_anchor"] == caption_anchor
+    assert options["subtitle_margin"] == subtitle_margin
+    assert options["subtitle_margin_custom"] is subtitle_margin_custom
+    assert options["layout_mode"] == "auto"
+    assert options["title_font_key"] == "montserrat_black"
+    assert options["subtitle_font_key"] == "poppins_bold"
+    assert options["overlay_shapes"][0]["asset_id"] == logo_asset_id
 
 
 def test_job_status_endpoint_is_owner_scoped(monkeypatch, tmp_path):
@@ -1909,20 +1986,17 @@ def test_admin_lead_design_save_updates_only_target_video_and_render_settings(mo
         lambda *args, **kwargs: SimpleNamespace(resolution="720"),
     )
     monkeypatch.setattr(generation, "_effective_layout_mode_for_owner", lambda *args, **kwargs: "manual")
+    persisted_target_design = generation._load_video_design_mapping_for_render(
+        video_pk=target_video_pk,
+        owner_user_id=target_owner_id,
+        brand_id=target_brand_id,
+    )
+    assert persisted_target_design is not None
+    assert persisted_target_design["owner_user_id"] == target_owner_id
+    assert persisted_target_design["brand_id"] == target_brand_id
     render_options = generation._render_settings_options_for_plan_entry(
         video_pk=target_video_pk,
-        video={
-            "id": target_video_pk,
-            "video_id": "target-lead-video",
-            "owner_user_id": target_owner_id,
-            "brand_id": target_brand_id,
-            "title": "Target lead",
-            "duration_seconds": 180,
-            "caption_anchor": target[2],
-            "subtitle_margin": target[3],
-            "subtitle_margin_custom": target[4],
-            "overlay_shapes": target[5],
-        },
+        video=persisted_target_design,
         plan_entry={"plan_index": 1, "start": 0.0, "end": 30.0, "title": "Clip"},
         segments=[],
         brand_id=target_brand_id,

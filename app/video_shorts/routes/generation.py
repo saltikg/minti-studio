@@ -38469,86 +38469,13 @@ def regenerate_clip_video(video_pk: int, plan_index: int):
     if not video_info:
         return jsonify(success=False, message="Video not found."), 404
     source_video_id, video_title, duration_seconds, _, segments = video_info
-    conn = get_db_readonly()
-    try:
-        video_columns = table_columns(conn, "youtube_videos")
-        video_sql = """
-            id, video_id, title, split_enabled, crop_x_ratio, crop_y_ratio, crop_w_ratio, crop_h_ratio,
-            crop2_x_ratio, crop2_y_ratio, crop2_w_ratio, crop2_h_ratio, crop_aspect,
-            title_font_key, title_font_size, subtitle_font_key, subtitle_font_size, subtitle_margin,
-            subtitle_style, title_margin, title_line_spacing, title_bg_color, title_bg_alpha,
-            title_text_color, subtitle_text_color, subtitle_bg_color, subtitle_bg_alpha,
-            subtitle_text_alpha, video_date_text, video_date_top, show_title, show_subtitle,
-            subscribe_overlay_enabled, is_music_only, static_visual_key, background_visual_key,
-            video_overlay_offset, podcast_audio_filename, visual_mode, podcast_overlay_short_ids,
-            owner_user_id
-        """
-        if "subtitle_preset" in video_columns:
-            video_sql += ", subtitle_preset"
-        if "crop_locked" in video_columns:
-            video_sql += ", crop_locked"
-        if "subtitle_margin_custom" in video_columns:
-            video_sql += ", subtitle_margin_custom"
-        if "original_zoom_rect" in video_columns:
-            video_sql += ", original_zoom_rect"
-        if "layout_mode" in video_columns:
-            video_sql += ", layout_mode"
-        if "overlay_shapes" in video_columns:
-            video_sql += ", overlay_shapes"
-        if "title_display_seconds" in video_columns:
-            video_sql += ", title_display_seconds"
-        if "title_uppercase" in video_columns:
-            video_sql += ", title_uppercase"
-        if "subtitle_uppercase" in video_columns:
-            video_sql += ", subtitle_uppercase"
-        for caption_column in ("subtitle_highlight_color", "subtitle_effect"):
-            if caption_column in video_columns:
-                video_sql += f", {caption_column}"
-        for music_column in ("music_audio_id", "music_level", "music_start_seconds", "music_duck", "music_fade_out"):
-            if music_column in video_columns:
-                video_sql += f", {music_column}"
-        video_row = _fetch_scoped_video_row(conn, video_pk, video_sql)
-    finally:
-        conn.close()
-    if not video_row:
+    video = _load_video_design_mapping_for_render(
+        video_pk=int(video_pk),
+        owner_user_id=str(target_owner_user_id),
+        brand_id=brand_id,
+    )
+    if not video:
         return jsonify(success=False, message="Video not found."), 404
-    video_cols = [
-        "id", "video_id", "title", "split_enabled", "crop_x_ratio", "crop_y_ratio", "crop_w_ratio", "crop_h_ratio",
-        "crop2_x_ratio", "crop2_y_ratio", "crop2_w_ratio", "crop2_h_ratio", "crop_aspect",
-        "title_font_key", "title_font_size", "subtitle_font_key", "subtitle_font_size", "subtitle_margin",
-        "subtitle_style", "title_margin", "title_line_spacing", "title_bg_color", "title_bg_alpha",
-        "title_text_color", "subtitle_text_color", "subtitle_bg_color", "subtitle_bg_alpha",
-        "subtitle_text_alpha", "video_date_text", "video_date_top", "show_title", "show_subtitle",
-        "subscribe_overlay_enabled", "is_music_only", "static_visual_key", "background_visual_key",
-        "video_overlay_offset", "podcast_audio_filename", "visual_mode", "podcast_overlay_short_ids",
-        "owner_user_id",
-    ]
-    if "subtitle_preset" in video_columns:
-        video_cols.append("subtitle_preset")
-    if "crop_locked" in video_columns:
-        video_cols.append("crop_locked")
-    if "subtitle_margin_custom" in video_columns:
-        video_cols.append("subtitle_margin_custom")
-    if "original_zoom_rect" in video_columns:
-        video_cols.append("original_zoom_rect")
-    if "layout_mode" in video_columns:
-        video_cols.append("layout_mode")
-    if "overlay_shapes" in video_columns:
-        video_cols.append("overlay_shapes")
-    if "title_display_seconds" in video_columns:
-        video_cols.append("title_display_seconds")
-    if "title_uppercase" in video_columns:
-        video_cols.append("title_uppercase")
-    if "subtitle_uppercase" in video_columns:
-        video_cols.append("subtitle_uppercase")
-    for caption_column in ("subtitle_highlight_color", "subtitle_effect"):
-        if caption_column in video_columns:
-            video_cols.append(caption_column)
-    for music_column in ("music_audio_id", "music_level", "music_start_seconds", "music_duck", "music_fade_out"):
-        if music_column in video_columns:
-            video_cols.append(music_column)
-    video = dict(zip(video_cols, video_row))
-    video["layout_mode"] = _effective_layout_mode_for_owner(video.get("owner_user_id"), video.get("layout_mode"))
     plan_entries = _load_plan_entries(source_video_id, video_pk=video_pk)
     plan_entry = None
     for entry in plan_entries:
