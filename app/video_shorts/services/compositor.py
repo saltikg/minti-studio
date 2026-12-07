@@ -2816,6 +2816,13 @@ def _face_aware_caption_top_for_block(
             block_height=safe_block_height,
             target_height=target_height,
         )
+    if mode == "fill" and custom_position:
+        return caption_block_top(
+            subtitle_margin,
+            caption_anchor,
+            safe_block_height,
+            target_height,
+        )
     # Auto-layout's caption_top is the exact visual-box top shown in the
     # editor. Recomputing it here from the rendered glyph height changes that
     # top into an implicit center/bottom placement whenever the measured text
@@ -2849,13 +2856,6 @@ def _face_aware_caption_top_for_block(
         if overlay_top is not None:
             caption_top = min(caption_top, overlay_top - fit_gap - safe_block_height)
         return max(0.0, min(float(target_height) - safe_block_height, caption_top))
-    if custom_position and not bool(segment.get("auto_layout")):
-        return caption_block_top(
-            subtitle_margin,
-            caption_anchor,
-            safe_block_height,
-            target_height,
-        )
     return _face_aware_fill_caption_top(
         face_bottom=segment.get("caption_face_bottom"),
         block_height=safe_block_height,

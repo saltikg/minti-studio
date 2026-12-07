@@ -501,6 +501,7 @@ def test_auto_layout_preview_preserves_manual_caption_position_and_scales_segmen
     assert 'const coordinateScale = activeRenderHeight / coordinateHeight;' in template
     assert '["caption_top", "caption_block_height", "subscribe_top"]' in template
     assert '"coordinate_height": int(render_target_height)' in generation_source
+    assert "if outreach_render:\n        video_overlay_shapes = []" not in generation_source
 
 
 def test_background_resolver_prefers_video_design_then_brand_default():

@@ -1795,6 +1795,185 @@ def test_admin_save_editor_default_is_video_tenant_scoped(monkeypatch, tmp_path)
     assert dropped_scope_response.status_code == 403
 
 
+def test_admin_lead_design_save_updates_only_target_video_and_render_settings(monkeypatch, tmp_path):
+    _configure_duckdb(monkeypatch, tmp_path, "admin_lead_design_scope.duckdb")
+    admin_id = str(uuid4())
+    target_owner_id = str(uuid4())
+    target_brand_id = str(uuid4())
+    admin_brand_id = str(uuid4())
+    target_video_pk = 8212
+    admin_video_pk = 8213
+    target_asset_id = str(uuid4())
+
+    _insert_user(admin_id, "plan_10gb")
+    _insert_user(target_owner_id, "plan_10gb")
+    _insert_video(target_video_pk, "target-lead-video", target_owner_id, brand_id=target_brand_id)
+    _insert_video(admin_video_pk, "admin-video", admin_id, brand_id=admin_brand_id)
+
+    conn = db_service.get_db()
+    try:
+        db_service.ensure_auth_user_schema(conn)
+        db_service.ensure_user_preferences_schema(conn)
+        conn.execute("UPDATE shorts_users SET role = 'admin' WHERE id = ?", [admin_id])
+        db_service.ensure_static_images_schema(conn)
+        conn.execute(
+            """
+            INSERT INTO shorts_static_images
+              (id, user_id, brand_id, asset_kind, filename, is_active, updated_at)
+            VALUES (?, ?, ?, 'overlay', ?, true, now())
+            """,
+            [
+                target_asset_id,
+                target_owner_id,
+                target_brand_id,
+                f"overlay_{target_asset_id}.png",
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        generation,
+        "resolve_admin_operation_request_scope",
+        lambda *args, **kwargs: {
+            "owner_user_id": target_owner_id,
+            "brand_id": target_brand_id,
+            "workspace_kind": "lead",
+            "acting_admin_id": admin_id,
+        },
+    )
+    monkeypatch.setattr(generation, "_persist_current_clip_saved_settings", lambda **kwargs: [])
+    monkeypatch.setattr(generation, "_load_plan_entries", lambda *args, **kwargs: [])
+
+    app = create_app()
+    app.secret_key = "test-secret"
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["vs_user_id"] = admin_id
+
+    shapes = [
+        {
+            "id": "target-logo",
+            "type": "image",
+            "asset_id": target_asset_id,
+            "x": 37,
+            "y": 1492,
+            "w": 491,
+            "h": 275,
+            "alpha": 100,
+        }
+    ]
+    scope_query = f"admin_operation_brand={target_brand_id}&admin_operation_kind=lead"
+    response = client.post(
+        f"/video_shorts/generate/{target_video_pk}/save_short_settings?{scope_query}",
+        data={
+            "caption_anchor": "top",
+            "sub_margin": "886",
+            "subtitle_margin_custom": "1",
+            "overlay_shapes": json.dumps(shapes),
+        },
+    )
+    assert response.status_code == 200
+
+    conn = db_service.get_db_readonly()
+    try:
+        target = conn.execute(
+            """
+            SELECT owner_user_id, brand_id, caption_anchor, subtitle_margin,
+                   subtitle_margin_custom, overlay_shapes
+            FROM youtube_videos WHERE id = ?
+            """,
+            [target_video_pk],
+        ).fetchone()
+        admin_video = conn.execute(
+            """
+            SELECT caption_anchor, subtitle_margin, subtitle_margin_custom, overlay_shapes
+            FROM youtube_videos WHERE id = ?
+            """,
+            [admin_video_pk],
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert target[:5] == (target_owner_id, target_brand_id, "top", 886, True)
+    assert json.loads(target[5])[0]["asset_id"] == target_asset_id
+    assert admin_video == ("top", 520, False, None)
+
+    monkeypatch.setattr(generation, "_load_subscribe_overlay_key", lambda *args, **kwargs: None)
+    monkeypatch.setattr(generation, "choose_deterministic_system_subscribe", lambda *args, **kwargs: None)
+    monkeypatch.setattr(generation, "load_background_preference", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        generation,
+        "resolve_export_resolution",
+        lambda *args, **kwargs: SimpleNamespace(resolution="720"),
+    )
+    monkeypatch.setattr(generation, "_effective_layout_mode_for_owner", lambda *args, **kwargs: "manual")
+    render_options = generation._render_settings_options_for_plan_entry(
+        video_pk=target_video_pk,
+        video={
+            "id": target_video_pk,
+            "video_id": "target-lead-video",
+            "owner_user_id": target_owner_id,
+            "brand_id": target_brand_id,
+            "title": "Target lead",
+            "duration_seconds": 180,
+            "caption_anchor": target[2],
+            "subtitle_margin": target[3],
+            "subtitle_margin_custom": target[4],
+            "overlay_shapes": target[5],
+        },
+        plan_entry={"plan_index": 1, "start": 0.0, "end": 30.0, "title": "Clip"},
+        segments=[],
+        brand_id=target_brand_id,
+        fallback_title="Target lead",
+    )
+    assert render_options["brand_id"] == target_brand_id
+    assert render_options["caption_anchor"] == "top"
+    assert render_options["subtitle_margin"] == 886
+    assert render_options["subtitle_margin_custom"] is True
+    assert render_options["overlay_shapes"][0]["asset_id"] == target_asset_id
+
+    # The ordinary customer path keeps using the signed-in customer's own
+    # video/brand when no admin-operation scope is present.
+    with client.session_transaction() as session:
+        session["vs_user_id"] = target_owner_id
+        session["vs_brand_id"] = target_brand_id
+    customer_response = client.post(
+        f"/video_shorts/generate/{target_video_pk}/save_short_settings",
+        data={
+            "caption_anchor": "top",
+            "sub_margin": "842",
+            "subtitle_margin_custom": "1",
+            "overlay_shapes": json.dumps(shapes),
+        },
+    )
+    assert customer_response.status_code == 200
+
+    conn = db_service.get_db_readonly()
+    try:
+        customer_video = conn.execute(
+            """
+            SELECT owner_user_id, brand_id, caption_anchor, subtitle_margin,
+                   subtitle_margin_custom
+            FROM youtube_videos WHERE id = ?
+            """,
+            [target_video_pk],
+        ).fetchone()
+        admin_video_after_customer_save = conn.execute(
+            """
+            SELECT caption_anchor, subtitle_margin, subtitle_margin_custom, overlay_shapes
+            FROM youtube_videos WHERE id = ?
+            """,
+            [admin_video_pk],
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert customer_video == (target_owner_id, target_brand_id, "top", 842, True)
+    assert admin_video_after_customer_save == ("top", 520, False, None)
+
+
 def test_admin_customer_delete_uses_shared_target_owned_flow(monkeypatch):
     admin_id = str(uuid4())
     owner_id = str(uuid4())

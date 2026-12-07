@@ -20,8 +20,8 @@ FFPROBE = shutil.which("ffprobe")
 @pytest.mark.parametrize(
     ("target_width", "target_height", "custom_position", "expected_split_top", "expected_fill_top"),
     [
-        (720, 1280, 857, 503.2, 832.0),
-        (1080, 1920, 1286, 816.8, 1248.0),
+        (720, 1280, 857, 503.2, 857.0),
+        (1080, 1920, 1286, 816.8, 1286.0),
     ],
 )
 def test_auto_caption_policy_is_mode_specific_with_custom_position(
@@ -702,7 +702,7 @@ def test_manual_fill_custom_caption_position_is_unchanged() -> None:
 
 
 @pytest.mark.parametrize("caption_anchor", ["top", "center", "bottom"])
-def test_auto_layout_uses_preview_caption_box_top_for_every_anchor(caption_anchor: str) -> None:
+def test_auto_layout_uses_saved_custom_caption_position_for_every_anchor(caption_anchor: str) -> None:
     caption_top = compositor._face_aware_caption_top_for_block(
         {"mode": "fill", "auto_layout": True, "caption_top": 884.0},
         block_height=58.0,
@@ -713,7 +713,8 @@ def test_auto_layout_uses_preview_caption_box_top_for_every_anchor(caption_ancho
         caption_anchor=caption_anchor,
     )
 
-    assert caption_top == 884.0
+    expected_top = compositor.caption_block_top(884, caption_anchor, 58.0, 1280)
+    assert caption_top == expected_top
 
 
 def test_pillow_overlay_specs_receive_fill_caption_offset() -> None:

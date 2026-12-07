@@ -36559,8 +36559,6 @@ def autoclip_video(video_pk):
         brand_id,
         int(video_pk),
     )
-    if outreach_render:
-        video_overlay_shapes = []
     if not plan_entries:
         return _respond(
             "Clip plan not found. Please create the plan first.",
