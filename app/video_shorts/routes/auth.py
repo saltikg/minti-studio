@@ -2575,11 +2575,11 @@ def resend_verification_email():
 
 @video_shorts_bp.route("/forgot-password", methods=["GET", "POST"])
 def forgot_password():
-    if request.method == "GET":
-        clean_email_redirect = _remember_legacy_email_query_and_redirect("video_shorts_bp.forgot_password")
-        if clean_email_redirect is not None:
-            return clean_email_redirect
     prefill_email = _normalize_auth_email(session.get(AUTH_EMAIL_SESSION_KEY) or "")
+    if request.method == "GET":
+        query_email = _normalize_auth_email(request.args.get("email") or "")
+        if query_email:
+            prefill_email = _remember_auth_email(query_email)
     sent = False
     if request.method == "POST":
         email = _normalize_auth_email(request.form.get("email") or "")

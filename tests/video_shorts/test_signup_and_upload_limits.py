@@ -6,6 +6,7 @@ import sys
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from uuid import uuid4
 
@@ -125,6 +126,33 @@ def _insert_user(user_id: str, *, email: str, plan_id: str = "plan_free", google
         conn.commit()
     finally:
         conn.close()
+
+
+def test_forgot_password_email_query_prefills_without_redirect_and_escapes_html():
+    app = create_app()
+    app.secret_key = "test-secret"
+    client = app.test_client()
+
+    response = client.get("/video_shorts/forgot-password?email=Test%40Example.com")
+
+    assert response.status_code == 200
+    assert b'value="test@example.com"' in response.data
+
+    injection_response = client.get("/video_shorts/forgot-password?email=%22%3E%3Cscript%3E")
+
+    assert injection_response.status_code == 200
+    assert b'value=""><script>' not in injection_response.data
+    assert b'value="&#34;&gt;&lt;script&gt;"' in injection_response.data
+
+
+def test_forgot_password_subtitle_uses_auth_secondary_text_color():
+    template = (
+        Path(__file__).resolve().parents[2]
+        / "app/video_shorts/templates/vs_forgot_password.html"
+    ).read_text(encoding="utf-8")
+
+    subtitle = "Enter your email and we'll send you a reset link if an account exists."
+    assert f'<p class="text-center mb-4">{subtitle}</p>' in template
 
 
 def test_register_page_and_post_are_blocked_when_signups_disabled(monkeypatch, tmp_path):
