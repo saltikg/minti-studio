@@ -1,6 +1,15 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from app.video_shorts.services import niche_identity
+
+
+def test_identity_generation_defines_audience_from_anchor_first():
+    source = Path("app/video_shorts/services/niche_identity.py").read_text()
+    assert '"anchor_channel"' in source
+    assert '"seed_channels"' in source
+    assert "primarily from the ANCHOR channel's audience" in source
 
 
 class _Result:

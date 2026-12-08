@@ -208,7 +208,14 @@ def ensure_niche_identity(niche_id: Any) -> dict[str, Any]:
         raise NicheIdentityError("OpenAI is not configured.")
     prompt = {
         "niche_name": niche["name"], "anchor_channel_id": niche["anchor_channel_id"],
-        "requested_language": niche["language"], "channels": collected,
+        "requested_language": niche["language"],
+        "anchor_channel": next(
+            (row for row in collected if row["channel_id"] == niche["anchor_channel_id"]),
+            collected[0],
+        ),
+        "seed_channels": [
+            row for row in collected if row["channel_id"] != niche["anchor_channel_id"]
+        ],
     }
     response = _openai_client.chat.completions.create(
         model=MODEL, temperature=0, max_tokens=1800,
@@ -216,6 +223,11 @@ def ensure_niche_identity(niche_id: Any) -> dict[str, Any]:
         messages=[
             {"role": "system", "content": (
                 "Build a precise YouTube creator niche identity from one anchor and its seed channels. "
+                "Derive the niche audience primarily from the ANCHOR channel's audience; use seeds to refine "
+                "that definition, not to replace or broaden it into a different audience. The identity must let "
+                "reviewers answer this generic question: Does a candidate channel regularly speak to the "
+                "anchor's audience about the niche's core topics? Content aimed mainly at a different age, life "
+                "stage, or need is outside the niche even when some topics overlap. "
                 "Use the supplied recent long-form (>180 seconds) titles and descriptions. Return JSON only with: "
                 "summary (one readable paragraph), topics (array of {name,weight}, weights total 1), core_terms "
                 "(concise viewer search terms; every future search keyword must contain at least one), exclusions "
@@ -281,7 +293,7 @@ def ensure_niche_identity(niche_id: Any) -> dict[str, Any]:
 
 def edit_niche_identity(
     niche_id: Any, *, core_terms: list[str] | None = None, exclusions: list[str] | None = None, user_id: str,
-    person_types: list[str] | None = None, audience: str | None = None,
+    person_types: list[str] | None = None, audience: str | None = None, summary: str | None = None,
 ) -> dict[str, Any]:
     conn = get_db()
     try:
@@ -299,6 +311,10 @@ def edit_niche_identity(
             payload["audience"] = " ".join(str(audience or "").split())[:1200]
             if not payload["audience"]:
                 raise NicheIdentityError("Keep a niche audience description.")
+        if summary is not None:
+            payload["summary"] = " ".join(str(summary or "").split())[:3000]
+            if not payload["summary"]:
+                raise NicheIdentityError("Keep a niche summary.")
         if not payload["core_terms"]:
             raise NicheIdentityError("Keep at least one core term.")
         version = latest["version"] + 1

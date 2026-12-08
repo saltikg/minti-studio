@@ -338,6 +338,7 @@ def test_judge_implementation_and_prompts_are_niche_generic():
     assert "classify by meaning, not literal keyword matching" in source
     assert "shorts-only creators may belong as niche peers" in source
     assert "max_workers=judge_concurrency" in source
+    assert "anchor's audience" in source
 
 
 def test_migration_contains_run_and_channel_judgment_storage():

@@ -307,7 +307,10 @@ def _run_judges(
         ][:12] if human_review else []),
     }
     human_rule = (
-        " Decide IN only when: (a) the channel audience matches the identity audience, (b) identity topics are "
+        " Use the anchor-derived audience in the identity as the primary audience definition. Ask: Does this "
+        "channel regularly speak to the anchor's audience about the niche's core topics? Content aimed mainly "
+        "at a different age, life stage, or need is OUT even when some topics overlap. Decide IN only when: "
+        "(a) the channel audience matches the identity audience, (b) identity topics are "
         "a recurring central theme rather than occasional mentions, (c) it is not primarily product or brand "
         "marketing, and (d) no identity exclusion applies. Topic share is only one signal: low share cannot force "
         "OUT when the description, banner, visuals, and content meaning clearly establish audience and centrality; "

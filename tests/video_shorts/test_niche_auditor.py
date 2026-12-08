@@ -68,16 +68,20 @@ def test_creator_type_exclusions_are_removed_from_membership_identity():
     assert outreach == ["Clinics, brands, or supplement companies"]
 
 
-def test_inactive_channel_fails_without_llm(monkeypatch):
+def test_inactive_channel_is_judged_for_topic_but_activity_is_separate(monkeypatch):
     monkeypatch.setattr(niche_auditor, "_channel_input", lambda session, channel_id: _channel(recent=False))
     monkeypatch.setattr(
         niche_auditor, "_judge",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("LLM must not run")),
+        lambda *args, **kwargs: (
+            {"verdict": "PASS", "failed_check": "none", "reason": "Topic and audience fit.",
+             "outreach": {"individual_creator": True, "person_type_ok": True,
+                          "reason": "Creator fit."}}, .01
+        ),
     )
     result = niche_auditor._audit_channel("UCtest", {})
-    assert result["verdict"] == "FAIL"
-    assert result["failed_check"] == "activity"
-    assert result["cost_usd"] == 0
+    assert result["verdict"] == "PASS"
+    assert result["activity_ok"] is False
+    assert result["outreach"]["eligible"] is False
 
 
 def test_human_auditor_uses_visuals_audience_and_same_niche_examples(monkeypatch):
@@ -109,6 +113,7 @@ def test_human_auditor_uses_visuals_audience_and_same_niche_examples(monkeypatch
     assert seen["user"]["channel"]["visual_evidence"]["commercial_intensity"] == "heavy"
     assert seen["user"]["recent_admin_decisions_for_this_niche"][0]["decision"] == "OUT"
     assert "audience matches" in seen["system"].lower()
+    assert "anchor's audience" in seen["system"].lower()
     assert "product or brand marketing channels must fail" in seen["system"].lower()
 
 
@@ -199,3 +204,12 @@ def test_human_review_migration_and_prompts_are_generic():
     assert "product or brand marketing" in audit_source
     assert "women's hormones" not in judge_source + audit_source
     assert "menopause" not in judge_source + audit_source
+
+
+def test_approved_channels_are_protected_from_automatic_audit_removal():
+    source = Path("app/video_shorts/services/niche_auditor.py").read_text()
+    assert "Review: new auditor disagrees" in source
+    assert 'str(approval[0]) == "approved"' in source
+    assert "already_approved" in source
+    migration = Path("scripts/add_niche_anchor_audience_20261208.sql").read_text()
+    assert "activity_ok" in migration
