@@ -224,6 +224,45 @@ def _save_result(run_id: str, niche_id: Any, expected_label: str | None, result:
         conn.close()
 
 
+def _member_audit_rows(
+    conn: Any, niche_id: Any, identity_version: int,
+    growth_revision: int | None,
+) -> list[tuple[Any, Any]]:
+    if growth_revision is None:
+        return conn.execute(
+            """SELECT DISTINCT youtube_channel_id,NULL FROM niche_channels
+               WHERE niche_id=? AND COALESCE(pending_audit,FALSE)=TRUE
+                 AND COALESCE(audit_override,FALSE)=FALSE ORDER BY youtube_channel_id""",
+            [niche_id],
+        ).fetchall()
+    return conn.execute(
+        """SELECT DISTINCT nc.youtube_channel_id,NULL
+             FROM niche_channels nc
+             LEFT JOIN niche_audit_runs prior ON prior.id=nc.audit_run_id
+            WHERE nc.niche_id=? AND COALESCE(nc.pending_audit,FALSE)=TRUE
+              AND COALESCE(nc.audit_override,FALSE)=FALSE
+              AND (
+                  (
+                      (nc.audit_run_id IS NULL OR nc.audit_status='pending')
+                      AND EXISTS (
+                          SELECT 1 FROM niche_growth_runs growth
+                          JOIN niche_channel_judgments judgment
+                            ON judgment.run_id=growth.judge_run_id
+                          WHERE growth.niche_id=nc.niche_id
+                            AND judgment.youtube_channel_id=nc.youtube_channel_id
+                            AND COALESCE(judgment.niche_member,
+                                         judgment.final_verdict='IN')=TRUE
+                            AND growth.revision=?
+                      )
+                  )
+                  OR (nc.audit_run_id IS NOT NULL
+                      AND COALESCE(prior.identity_version,0)<>?)
+              )
+            ORDER BY nc.youtube_channel_id""",
+        [niche_id, growth_revision, identity_version],
+    ).fetchall()
+
+
 def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None = None) -> dict[str, Any]:
     started = time.monotonic()
     conn = get_db()
@@ -248,12 +287,7 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
                 [niche_id],
             ).fetchall()
         else:
-            rows = conn.execute(
-                """SELECT DISTINCT youtube_channel_id,NULL FROM niche_channels
-                   WHERE niche_id=? AND COALESCE(pending_audit,FALSE)=TRUE
-                     AND COALESCE(audit_override,FALSE)=FALSE ORDER BY youtube_channel_id""",
-                [niche_id],
-            ).fetchall()
+            rows = _member_audit_rows(conn, niche_id, identity_version, growth_revision)
         conn.execute(
             """UPDATE niche_audit_runs SET status='running',total_count=?,current_count=0,
                       message='Auditing channel evidence.',last_error=NULL WHERE id=?""",
@@ -363,6 +397,24 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
                        WHERE niche_id=? AND revision=?""",
                     [quality_alert, run_id, niche_id, growth_revision],
                 )
+        newly_passed = passed
+        if scope == "members" and growth_revision is not None:
+            newly_passed = int((conn.execute(
+                """SELECT COUNT(DISTINCT audited.youtube_channel_id)
+                     FROM niche_channel_audits audited
+                    WHERE audited.run_id=? AND audited.verdict='PASS'
+                      AND EXISTS (
+                          SELECT 1 FROM niche_growth_runs growth
+                          JOIN niche_channel_judgments judgment
+                            ON judgment.run_id=growth.judge_run_id
+                          WHERE growth.niche_id=audited.niche_id
+                            AND judgment.youtube_channel_id=audited.youtube_channel_id
+                            AND COALESCE(judgment.niche_member,
+                                         judgment.final_verdict='IN')=TRUE
+                            AND growth.revision=?
+                      )""",
+                [run_id, growth_revision],
+            ).fetchone() or [0])[0] or 0)
         duration = time.monotonic() - started
         total_cost = float((conn.execute(
             "SELECT COALESCE(SUM(cost_usd),0) FROM niche_channel_audits WHERE run_id=?", [run_id]
@@ -381,6 +433,7 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
         conn.close()
     return {
         "run_id": run_id, "scope": scope, "pass": passed, "fail": failed, "unsure": unsure,
+        "new_pass": newly_passed,
         "quality_alert": quality_alert, "publish_blocked": quality_alert,
         "cost_usd": total_cost, "duration_seconds": duration, "evidence_errors": failures,
     }
@@ -390,11 +443,9 @@ def run_pending_audit(niche_id: Any, *, growth_revision: int | None = None) -> d
     conn = get_db_readonly()
     try:
         identity = latest_niche_identity(conn, niche_id)
-        total = int((conn.execute(
-            """SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels
-               WHERE niche_id=? AND COALESCE(pending_audit,FALSE)=TRUE
-                 AND COALESCE(audit_override,FALSE)=FALSE""", [niche_id]
-        ).fetchone() or [0])[0] or 0)
+        total = len(_member_audit_rows(
+            conn, niche_id, int(identity["version"]), growth_revision,
+        )) if identity else 0
     finally:
         conn.close()
     if not identity:

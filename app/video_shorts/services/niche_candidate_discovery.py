@@ -1176,19 +1176,12 @@ def _run_candidate_discovery_stage4(
                         evaluated_channel, result, size_ok, active_ok = future.result()
                         cost = float(result.get("cost_usd") or 0)
                         budget.add_llm(cost)
-                        _save_judgment(
+                        judgment_id, inserted = _save_judgment(
                             niche_id, judge_run_id, identity_version, None,
                             evaluated_channel, result, size_ok, active_ok,
                         )
-                        conn = get_db_readonly()
-                        try:
-                            judgment = conn.execute(
-                                "SELECT id FROM niche_channel_judgments WHERE run_id=? AND youtube_channel_id=?",
-                                [judge_run_id, channel["channel_id"]],
-                            ).fetchone()
-                        finally:
-                            conn.close()
-                        judgment_id = judgment[0] if judgment else None
+                        if not inserted:
+                            continue
                         source = _primary_source(candidate)
                         report["sources"][source]["judged"] += 1
                         judged += 1
@@ -1404,8 +1397,13 @@ def run_candidate_discovery(
                 )
                 cost = float(result.get("cost_usd") or 0)
                 budget.add_llm(cost)
-                _save_judgment(niche_id, judge_run_id, identity_version, None,
-                               evaluated_channel, result, size_ok, active_ok)
+                _judgment_id, inserted = _save_judgment(
+                    niche_id, judge_run_id, identity_version, None,
+                    evaluated_channel, result, size_ok, active_ok,
+                )
+                if not inserted:
+                    excluded.add(channel["channel_id"])
+                    continue
                 report["reevaluation"]["judged"] += 1
                 report["sources"]["reevaluation"]["judged"] += 1
                 # A candidate judged during the size-only pass must not be judged again
@@ -1614,17 +1612,13 @@ def run_candidate_discovery(
                         cost = float(result.get("cost_usd") or 0)
                         budget.add_llm(cost)
                         _credit_candidate(performance, candidate, "llm_cost_usd", cost)
-                        _save_judgment(niche_id, judge_run_id, identity_version, None,
-                                       evaluated_channel, result, size_ok, active_ok)
-                        read = get_db_readonly()
-                        try:
-                            judgment = read.execute(
-                                "SELECT id FROM niche_channel_judgments WHERE run_id=? AND youtube_channel_id=?",
-                                [judge_run_id, channel["channel_id"]],
-                            ).fetchone()
-                        finally:
-                            read.close()
-                        judgment_id = judgment[0] if judgment else None
+                        judgment_id, inserted = _save_judgment(
+                            niche_id, judge_run_id, identity_version, None,
+                            evaluated_channel, result, size_ok, active_ok,
+                        )
+                        if not inserted:
+                            excluded.add(channel["channel_id"])
+                            continue
                         source = _primary_source(candidate)
                         report["sources"][source]["judged"] += 1
                         _credit_candidate(performance, candidate, "judged")

@@ -45,7 +45,7 @@ def test_two_consecutive_low_yield_builds_complete_natural_size(monkeypatch):
     connection = _Connection(visible=44, streak=1)
     monkeypatch.setattr(niche_growth_schedule, "get_db", lambda: connection)
     result = niche_growth_schedule.finalize_growth_schedule(
-        5, {"youtube_units": 2000}, {"pass": 2},
+        5, {"youtube_units": 2000}, {"pass": 73, "new_pass": 2},
     )
     assert result["status"] == "complete"
     assert result["natural_size"] == 44
@@ -56,9 +56,10 @@ def test_single_productive_build_stays_growing(monkeypatch):
     connection = _Connection(visible=44, streak=1)
     monkeypatch.setattr(niche_growth_schedule, "get_db", lambda: connection)
     result = niche_growth_schedule.finalize_growth_schedule(
-        5, {"youtube_units": 2000}, {"pass": 4},
+        5, {"youtube_units": 2000}, {"pass": 73, "new_pass": 6},
     )
     assert result["status"] == "growing"
+    assert result["audited_added"] == 6
     assert result["low_yield_streak"] == 0
 
 

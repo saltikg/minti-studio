@@ -721,6 +721,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
                 "passed": int(audit_report.get("pass", 0)) if audit_report else 0,
                 "failed": int(audit_report.get("fail", 0)) if audit_report else 0,
                 "unsure": int(audit_report.get("unsure", 0)) if audit_report else 0,
+                "new_pass": int(audit_report.get("new_pass", 0)) if audit_report else 0,
                 "youtube_units": 0,
                 "llm_cost_usd": float(audit_report.get("cost_usd", 0)) if audit_report else 0,
                 "duration_seconds": float(audit_report.get("duration_seconds", 0)) if audit_report else 0,

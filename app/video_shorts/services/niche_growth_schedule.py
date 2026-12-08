@@ -35,7 +35,7 @@ def finalize_growth_schedule(
             return {"status": "disabled"}
         target, previous_streak = int(niche[0] or 100), int(niche[1] or 0)
         member_count = _growth_member_count(conn, niche_id)
-        audited_added = int((audit_report or {}).get("pass") or 0)
+        audited_added = int((audit_report or {}).get("new_pass") or 0)
         units = int((growth_report or {}).get("youtube_units") or 0)
         streak = previous_streak + 1 if audited_added < 3 else 0
         inefficient = units > 0 and (audited_added * 1000 / units) < 1

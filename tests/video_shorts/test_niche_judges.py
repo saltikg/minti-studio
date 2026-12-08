@@ -32,6 +32,48 @@ def _channel():
     return channel
 
 
+def test_duplicate_judgment_write_is_idempotent(monkeypatch):
+    state = {"inserted": False, "insert_sql": ""}
+
+    class Result:
+        def __init__(self, row=None):
+            self.row = row
+
+        def fetchone(self):
+            return self.row
+
+    class Connection:
+        backend_name = "postgres"
+
+        def execute(self, sql, _params):
+            if "INSERT INTO niche_channel_judgments" in sql:
+                state["insert_sql"] = sql
+                if state["inserted"]:
+                    return Result(None)
+                state["inserted"] = True
+                return Result((42,))
+            if "SELECT id FROM niche_channel_judgments" in sql:
+                return Result((42,))
+            raise AssertionError(sql)
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(niche_judges, "get_db", Connection)
+    result = {"final_verdict": "IN", "niche_member": True}
+    first = niche_judges._save_judgment(6, "run-1", 3, None, _channel(), result, True, True)
+    second = niche_judges._save_judgment(6, "run-1", 3, None, _channel(), result, True, True)
+    assert first == (42, True)
+    assert second == (42, False)
+    assert "ON CONFLICT(run_id,youtube_channel_id) DO NOTHING" in state["insert_sql"]
+
+
 def test_agreeing_judges_skip_tiebreaker_and_compute_rubric(monkeypatch):
     calls = []
 

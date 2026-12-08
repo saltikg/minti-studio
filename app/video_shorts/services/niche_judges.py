@@ -498,11 +498,15 @@ def enqueue_judge_test(niche_id: Any, user_id: str) -> dict[str, Any]:
     return {"kind": job.get("kind"), "run_id": run_id, "job": job.get("job")}
 
 
-def _save_judgment(niche_id: Any, run_id: str, identity_version: int, expected_label: str | None, channel: dict[str, Any], result: dict[str, Any], size_ok: bool, active_ok: bool) -> None:
+def _save_judgment(
+    niche_id: Any, run_id: str, identity_version: int, expected_label: str | None,
+    channel: dict[str, Any], result: dict[str, Any], size_ok: bool, active_ok: bool,
+) -> tuple[int | None, bool]:
+    """Persist one result once per run/channel and report whether this call inserted it."""
     conn = get_db()
     try:
         json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
-        conn.execute(
+        inserted = conn.execute(
             f"""INSERT INTO niche_channel_judgments
                 (niche_id,youtube_channel_id,channel_name,expected_label,identity_version,run_id,
                  judge_a_score,judge_a_verdict,judge_a_reason,
@@ -512,7 +516,8 @@ def _save_judgment(niche_id: Any, run_id: str, identity_version: int, expected_l
                  model_a,model_b,model_c,cost_usd,title_topic_results_json,on_topic_share,
                  topic_model,topic_cost_usd,decision_reason,niche_member,outreach_eligible,
                  evidence_format,has_long_form_last_60,latency_seconds)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(run_id,youtube_channel_id) DO NOTHING RETURNING id""",
             [niche_id, channel["channel_id"], channel["name"], expected_label, identity_version, run_id,
              result.get("judge_a_score"), result.get("judge_a_verdict"), result.get("judge_a_reason"),
              result.get("judge_b_topic_score"), result.get("judge_b_format_score"),
@@ -526,8 +531,17 @@ def _save_judgment(niche_id: Any, run_id: str, identity_version: int, expected_l
              result.get("decision_reason"), result.get("niche_member"),
              bool(result.get("outreach_eligible")), result.get("evidence_format"),
              bool(result.get("has_long_form_last_60")), result.get("latency_seconds")],
-        )
+        ).fetchone()
+        created = bool(inserted)
+        judgment_id = int(inserted[0]) if inserted else None
+        if judgment_id is None:
+            existing = conn.execute(
+                "SELECT id FROM niche_channel_judgments WHERE run_id=? AND youtube_channel_id=?",
+                [run_id, channel["channel_id"]],
+            ).fetchone()
+            judgment_id = int(existing[0]) if existing else None
         conn.commit()
+        return judgment_id, created
     except Exception:
         conn.rollback()
         raise

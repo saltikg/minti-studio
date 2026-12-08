@@ -92,6 +92,49 @@ def test_short_only_evidence_uses_thirty_short_titles():
     assert len(evidence["titles"]) == 30
 
 
+def test_scheduled_audit_scopes_to_new_acceptances_or_changed_identity():
+    class Result:
+        def fetchall(self):
+            return [("UCnew", None)]
+
+    class Connection:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, sql, params):
+            self.calls.append((sql, params))
+            return Result()
+
+    connection = Connection()
+    rows = niche_auditor._member_audit_rows(connection, 6, 4, 9)
+    sql, params = connection.calls[0]
+    assert rows == [("UCnew", None)]
+    assert "JOIN niche_channel_judgments" in sql
+    assert "growth.revision=?" in sql
+    assert "prior.identity_version" in sql
+    assert params == [6, 9, 4]
+
+
+def test_manual_audit_still_checks_all_pending_channels():
+    class Result:
+        def fetchall(self):
+            return [("UCpending", None)]
+
+    class Connection:
+        def __init__(self):
+            self.sql = ""
+
+        def execute(self, sql, params):
+            self.sql = sql
+            assert params == [6]
+            return Result()
+
+    connection = Connection()
+    rows = niche_auditor._member_audit_rows(connection, 6, 4, None)
+    assert rows == [("UCpending", None)]
+    assert "niche_growth_runs" not in connection.sql
+
+
 def test_auditor_migration_and_build_hook_exist():
     migration = Path("scripts/add_niche_auditor_20261205.sql").read_text()
     build = Path("app/video_shorts/services/brand_owned_niches.py").read_text()
