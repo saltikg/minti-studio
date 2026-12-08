@@ -101,6 +101,9 @@ IMAGE_VISUAL_TYPES = {"screenshot", "generate"}
 FLOW_BLOCK_RE = re.compile(r"(?ms)^:::flow(?:\s+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
 COMPARE_BLOCK_RE = re.compile(r"(?ms)^:::compare(?:\s+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
 CARDS_BLOCK_RE = re.compile(r"(?ms)^:::cards(?:[ \t]+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
+STRUCTURED_LIST_BLOCK_RE = re.compile(
+    r"(?ms)^:::(?P<type>steps|checklist)(?:[ \t]+[^\n]+)?\n(?P<body>.*?)\n:::\s*$"
+)
 IMAGE_COMMENT_RE = re.compile(r"<!--\s*IMAGE_([123])\s*-->")
 MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\([^\)\n]+\)")
 PROTECTED_TOKEN_RE = re.compile(r"\[\[BLOCK_(\d+)\]\]")
@@ -1969,6 +1972,53 @@ def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[
     return issues
 
 
+def _structured_list_component_issues(content: str) -> list[str]:
+    issues: list[str] = []
+    source = content or ""
+    for component_type in ("steps", "checklist"):
+        openings = re.findall(rf"(?m)^:::{component_type}(?:[ \t]+[^\n]*)?$", source)
+        blocks = [
+            match
+            for match in STRUCTURED_LIST_BLOCK_RE.finditer(source)
+            if match.group("type") == component_type
+        ]
+        if len(openings) != len(blocks):
+            issues.append(f"malformed or unclosed :::{component_type} block")
+        for block_index, block in enumerate(blocks, start=1):
+            body = block.group("body")
+            lines = body.splitlines()
+            headings = [
+                index
+                for index, line in enumerate(lines)
+                if re.fullmatch(r"###\s+\S(?:.*\S)?", line)
+            ]
+            label = f":::{component_type} block {block_index}"
+            if not headings:
+                issues.append(f'{label} must use "### label" items followed by body lines')
+                continue
+            if any(line.strip() for line in lines[: headings[0]]):
+                issues.append(f'{label} must start with a "### label" item')
+            malformed_heading = next(
+                (
+                    line.strip()
+                    for line in lines
+                    if re.match(r"^#{1,6}(?:\s|$)", line)
+                    and not re.fullmatch(r"###\s+\S(?:.*\S)?", line)
+                ),
+                None,
+            )
+            if malformed_heading:
+                issues.append(f"{label} contains malformed item heading: {malformed_heading}")
+            for item_index, heading_index in enumerate(headings, start=1):
+                end = headings[item_index] if item_index < len(headings) else len(lines)
+                body_lines = [line.strip() for line in lines[heading_index + 1 : end] if line.strip()]
+                if not body_lines:
+                    issues.append(f"{label} item {item_index} must include body lines")
+                elif any(re.match(r"^\d+[.)]\s+", line) for line in body_lines):
+                    issues.append(f"{label} item {item_index} must use body lines, not a numbered list")
+    return issues
+
+
 def _code_checks(
     article: dict[str, Any],
     screenshots: list[dict[str, Any]],
@@ -1987,6 +2037,7 @@ def _code_checks(
         article["slug"] = slug
     content = str(article.get("content_md") or "")
     blocking_issues.extend(_semrush_content_issues(content, topic))
+    blocking_issues.extend(_structured_list_component_issues(content))
     internal_term_fields = _internal_term_fields(article)
     if internal_term_fields:
         blocking_issues.append(

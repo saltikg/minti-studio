@@ -278,6 +278,39 @@ Choose the topic yourself in Minti.
     assert blog_pipeline._semrush_content_issues(clean, topic) == []
 
 
+def test_steps_and_checklist_require_labeled_items_with_body_lines():
+    valid = """:::steps
+### Upload the Short
+Open YouTube Studio and choose the file.
+### Schedule it
+Choose the date, time and time zone.
+:::
+
+:::checklist
+### Same slot
+Post at the same time each day you publish.
+### Enough data
+Compare several Shorts, not one.
+:::
+"""
+    malformed = """:::steps
+1. Upload the Short.
+2. Choose Schedule.
+:::
+
+:::checklist
+### Same slot
+### Enough data
+Compare several Shorts, not one.
+:::
+"""
+
+    assert blog_pipeline._structured_list_component_issues(valid) == []
+    issues = blog_pipeline._structured_list_component_issues(malformed)
+    assert ':::steps block 1 must use "### label" items followed by body lines' in issues
+    assert ":::checklist block 1 item 1 must include body lines" in issues
+
+
 def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
     writer = blog_pipeline._writer_prompt()
     designer = blog_pipeline._designer_prompt()
