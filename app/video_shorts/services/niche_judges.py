@@ -134,7 +134,9 @@ def recent_admin_decisions(conn: Any, niche_id: Any, *, limit: int = 12) -> list
                              WHERE nc.niche_id=l.niche_id AND nc.youtube_channel_id=l.youtube_channel_id
                              ORDER BY nc.snapshot_date DESC LIMIT 1),l.youtube_channel_id)
              FROM niche_labels l
-            WHERE l.niche_id=? AND (l.source IN ('admin_review','admin_approval') OR l.source LIKE 'gokhan_%')
+            WHERE l.niche_id=? AND l.source IN (
+                  'admin_review','admin_approval','gokhan_dec3','gokhan_review_dec4','gokhan_dec8'
+            )
             ORDER BY l.updated_at DESC LIMIT ?""",
         [niche_id, max(1, int(limit))],
     ).fetchall()
