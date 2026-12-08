@@ -11,12 +11,14 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 from urllib import request
 from urllib.error import HTTPError
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -42,12 +44,14 @@ from app.video_shorts.services.blog_images import (  # noqa: E402
     render_markdown_image,
 )
 from app.video_shorts.services.blog_articles import update_blog_article_status  # noqa: E402
-from app.video_shorts.services.blog_notifications import BLOG_NOTIFY_EMAIL, send_blog_run_notification  # noqa: E402
+from app.video_shorts.services.blog_notifications import (  # noqa: E402
+    BLOG_NOTIFY_EMAIL,
+    send_blog_keyword_pool_empty_notification,
+    send_blog_run_notification,
+)
 from app.video_shorts.services.blog_pipeline import (  # noqa: E402
     current_month_spend,
     json_dumps_compact,
-    list_blog_clusters,
-    rank_clusters_by_deficit,
 )
 from app.video_shorts.services.blog_pipeline_runs import (  # noqa: E402
     create_run,
@@ -63,11 +67,6 @@ from app.video_shorts.services.db import get_db, get_db_readonly, table_columns 
 BLOG_REVIEW_PASS = int(os.getenv("BLOG_REVIEW_PASS", "85") or "85")
 BLOG_RUN_MAX_USD = Decimal(os.getenv("BLOG_RUN_MAX_USD", "1.50") or "1.50")
 BLOG_AUTO_PUBLISH = str(os.getenv("BLOG_AUTO_PUBLISH", "true")).strip().lower() not in {"0", "false", "no", "off"}
-BLOG_AUTO_CATEGORIES = tuple(
-    item.strip().lower()
-    for item in os.getenv("BLOG_AUTO_CATEGORIES", "persona,craft,workflow,monetization,news").split(",")
-    if item.strip()
-)
 STATIC_ROOT = ROOT / "app" / "video_shorts" / "static"
 STATIC_BLOG_ROOT = STATIC_ROOT / "img" / "blog"
 LIBRARY_ROOT = STATIC_BLOG_ROOT / "library"
@@ -95,6 +94,8 @@ DESIGNER_WRAPPER_TYPES = frozenset({
 })
 IMAGE_MARKERS = ("IMAGE_1", "IMAGE_2", "IMAGE_3")
 BLOG_MAX_VISUAL_ITEMS = 4
+BLOG_EMPTY_POOL_NOTICE_DIR = Path(os.getenv("BLOG_EMPTY_POOL_NOTICE_DIR") or ROOT / "logs")
+PACIFIC_ZONE = ZoneInfo("America/Los_Angeles")
 logger = logging.getLogger(__name__)
 VISUAL_TYPES = {"screenshot", "flow", "compare", "generate"}
 IMAGE_VISUAL_TYPES = {"screenshot", "generate"}
@@ -1427,30 +1428,6 @@ def _writer_schema_violations(article: dict[str, Any], screenshots: list[dict[st
     return violations
 
 
-def _recent_generated_cluster_slugs(conn) -> list[str]:
-    if not table_columns(conn, "blog_pipeline_runs"):
-        return []
-    rows = conn.execute(
-        """
-        SELECT COALESCE(recent.cluster_slug, 'general')
-        FROM (
-            SELECT DISTINCT ON (r.topic_id)
-                   r.topic_id,
-                   COALESCE(t.cluster_slug, 'general') AS cluster_slug,
-                   r.finished_at
-            FROM blog_pipeline_runs r
-            JOIN blog_topics t ON t.id = r.topic_id
-            WHERE r.article_id IS NOT NULL
-              AND r.status IN ('draft_ready', 'needs_you', 'published')
-            ORDER BY r.topic_id, r.finished_at DESC NULLS LAST
-        ) recent
-        ORDER BY recent.finished_at DESC NULLS LAST
-        LIMIT 10
-        """
-    ).fetchall()
-    return [str(row[0] or "general") for row in rows]
-
-
 def _pop_topic(conn, topic_id: int | None, *, dry_run: bool = False) -> dict[str, Any] | None:
     columns = table_columns(conn, "blog_topics")
     source_summary_sql = "source_summary" if "source_summary" in columns else "NULL AS source_summary"
@@ -1467,6 +1444,7 @@ def _pop_topic(conn, topic_id: int | None, *, dry_run: bool = False) -> dict[str
             FROM blog_topics
             WHERE id = ?
               AND status = 'queued'
+              AND source_type = 'semrush'
             FOR UPDATE SKIP LOCKED
             LIMIT 1
             """,
@@ -1486,54 +1464,6 @@ def _pop_topic(conn, topic_id: int | None, *, dry_run: bool = False) -> dict[str
         ).fetchone()
         if row:
             logger.info("BLOG_TOPIC_PICK source_type=semrush")
-        else:
-            row = None
-        auto_categories = BLOG_AUTO_CATEGORIES or ("persona", "craft", "workflow", "monetization", "news")
-        placeholders = ", ".join(["?"] * len(auto_categories))
-        if row is None:
-            clusters = list_blog_clusters(conn, active_only=True)
-            recent = _recent_generated_cluster_slugs(conn)
-            ranked = rank_clusters_by_deficit(clusters, recent)
-            for cluster_row in ranked:
-                cluster = cluster_row["cluster"]
-                row = conn.execute(
-                    f"""
-                    SELECT {select_columns}
-                    FROM blog_topics
-                    WHERE status = 'queued'
-                      AND created_at >= CURRENT_TIMESTAMP - INTERVAL '45 days'
-                      AND COALESCE(cluster_slug, 'general') = ?
-                    ORDER BY fit_score DESC NULLS LAST, created_at ASC
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                    """,
-                    [cluster.slug],
-                ).fetchone()
-                logger.info(
-                    "BLOG_CLUSTER_PICK cluster=%s deficit=%.3f target=%.3f actual=%.3f recent=%s queued_found=%s",
-                    cluster.slug,
-                    cluster_row["deficit"],
-                    cluster_row["target_share"],
-                    cluster_row["actual_share"],
-                    recent,
-                    bool(row),
-                )
-                if row:
-                    break
-            if row is None and not ranked:
-                row = conn.execute(
-                    f"""
-                    SELECT {select_columns}
-                    FROM blog_topics
-                    WHERE status = 'queued'
-                      AND created_at >= CURRENT_TIMESTAMP - INTERVAL '45 days'
-                      AND LOWER(COALESCE(category, '')) IN ({placeholders})
-                    ORDER BY fit_score DESC NULLS LAST, created_at ASC
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT 1
-                    """,
-                    list(auto_categories),
-                ).fetchone()
     if not row:
         return None
     topic = _row_to_dict(conn.description, row)
@@ -3231,10 +3161,32 @@ Never add internal production labels as headings, including "Final CTA", "CTA", 
 Allowed wrappers include :::steps, :::checklist, :::cards, :::key, :::action, :::tip, :::info, and :::warning. Use :::checklist for a non-sequential set of checks with existing ### item labels. Use :::cards for exactly two or three existing options. Each card body must be one short line of about 12 words maximum. Card headings may add presentation attributes in this format: {featured, badge: Done for you, icon: user-check, meta: Short fact, button: Start now -> /path}. Include an in-card button for each card. Never put a separate :::action CTA directly after a :::cards block. When topic.source_type is "semrush", preserve the writer's single "Where Minti Studio helps" :::cards block exactly: two topic-specific cards with the fixed badges, icons, meta lines, and button destinations supplied by the writer. Never create a second cards block or another Minti promo block. Keep the final section to its existing one closing line and CTA link. Use :::steps for any sequential workflow, at least one :::key, and :::tip or :::warning where useful. If the writer already included :::flow or :::compare, preserve it exactly. Keep the preservation guard passing by preserving approved prose exactly."""
 
 
+def _pacific_today() -> date:
+    return datetime.now(PACIFIC_ZONE).date()
+
+
+def _notify_empty_semrush_pool_once(*, day: date | None = None) -> dict[str, Any]:
+    notice_day = day or _pacific_today()
+    BLOG_EMPTY_POOL_NOTICE_DIR.mkdir(parents=True, exist_ok=True)
+    marker = BLOG_EMPTY_POOL_NOTICE_DIR / f"blog-keyword-pool-empty-{notice_day.isoformat()}.sent"
+    try:
+        marker_fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return {"status": "skipped", "notes": "already notified today"}
+    os.close(marker_fd)
+    try:
+        email = send_blog_keyword_pool_empty_notification(
+            date_text=notice_day.isoformat(),
+            to_email=BLOG_NOTIFY_EMAIL,
+        )
+    except Exception as exc:
+        marker.unlink(missing_ok=True)
+        logger.exception("BLOG_EMPTY_SEMRUSH_POOL_NOTIFICATION_FAILED")
+        return {"status": "failed", "notes": str(exc)[:1000]}
+    return {"status": "done", "notes": "SMTP accepted", "payload": {"email": email}}
+
+
 def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:
-    prefix = _stable_prefix()
-    published = _published_articles()
-    screenshots = prefix["screenshots"]
     conn = get_db()
     state: PipelineState | None = None
     article: dict[str, Any] | None = None
@@ -3243,7 +3195,13 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         if not topic:
             conn.rollback()
             print("BLOG_PIPELINE_NO_TOPIC")
-            return {"status": "no_topic"}
+            if dry_run:
+                notification = {"status": "skipped", "notes": "dry run"}
+            elif topic_id is not None:
+                notification = {"status": "skipped", "notes": "requested Semrush topic is not queued"}
+            else:
+                notification = _notify_empty_semrush_pool_once()
+            return {"status": "no_topic", "notification": notification}
         run_id = create_run(conn, topic_id=int(topic["id"]), dry_run=dry_run)
         state = PipelineState(topic=topic, run_id=run_id, dry_run=dry_run)
         conn.rollback() if dry_run else conn.commit()
@@ -3253,6 +3211,9 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
     finally:
         conn.close()
 
+    prefix = _stable_prefix()
+    published = _published_articles()
+    screenshots = prefix["screenshots"]
     try:
         user_base = {
             "stable_context": prefix,

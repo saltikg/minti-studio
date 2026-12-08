@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
-from types import SimpleNamespace
+from datetime import date, datetime
 
 from flask import Flask
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes import blog as blog_routes
+from app.video_shorts.services import blog_notifications
 from scripts import blog_pipeline
 
 
@@ -57,6 +57,12 @@ class _TopicConnection:
             return _Result()
         raise AssertionError(f"Unexpected SQL: {normalized}")
 
+    def rollback(self):
+        return None
+
+    def close(self):
+        return None
+
 
 def _topic_row(topic_id: int, *, source_type: str, keyword: str):
     return (
@@ -92,26 +98,72 @@ def test_pop_topic_prioritizes_semrush_without_age_cutoff(monkeypatch):
     assert "fit_score DESC NULLS LAST, created_at ASC" in semrush_sql
 
 
-def test_pop_topic_falls_back_to_existing_cluster_selection(monkeypatch):
+def test_pop_topic_does_not_fall_back_to_non_semrush_topics(monkeypatch):
     fallback = _topic_row(22, source_type="cluster_scout", keyword="youtube shorts workflow")
     conn = _TopicConnection(fallback_row=fallback)
-    cluster = SimpleNamespace(slug="general")
     monkeypatch.setattr(blog_pipeline, "table_columns", lambda conn, table: set(SELECT_NAMES))
-    monkeypatch.setattr(blog_pipeline, "list_blog_clusters", lambda conn, active_only: [cluster])
-    monkeypatch.setattr(blog_pipeline, "_recent_generated_cluster_slugs", lambda conn: [])
-    monkeypatch.setattr(
-        blog_pipeline,
-        "rank_clusters_by_deficit",
-        lambda clusters, recent: [
-            {"cluster": cluster, "deficit": 1.0, "target_share": 1.0, "actual_share": 0.0}
-        ],
-    )
 
     topic = blog_pipeline._pop_topic(conn, None, dry_run=True)
 
-    assert topic["id"] == 22
-    assert topic["source_type"] == "cluster_scout"
-    assert any("INTERVAL '45 days'" in sql for sql in conn.sql)
+    assert topic is None
+    assert len(conn.sql) == 1
+    assert "source_type = 'semrush'" in conn.sql[0]
+    assert "INTERVAL '45 days'" not in conn.sql[0]
+
+
+def test_requested_topic_must_also_be_queued_semrush(monkeypatch):
+    conn = _TopicConnection()
+    monkeypatch.setattr(blog_pipeline, "table_columns", lambda conn, table: set(SELECT_NAMES))
+
+    assert blog_pipeline._pop_topic(conn, 22, dry_run=True) is None
+    assert "id = ?" in conn.sql[0]
+    assert "status = 'queued'" in conn.sql[0]
+    assert "source_type = 'semrush'" in conn.sql[0]
+
+
+def test_empty_semrush_pool_sends_one_daily_notice_and_writes_no_article(monkeypatch, tmp_path):
+    sent: list[dict[str, str]] = []
+    monkeypatch.setattr(blog_pipeline, "table_columns", lambda conn, table: set(SELECT_NAMES))
+    monkeypatch.setattr(blog_pipeline, "get_db", lambda: _TopicConnection())
+    monkeypatch.setattr(blog_pipeline, "BLOG_EMPTY_POOL_NOTICE_DIR", tmp_path)
+    monkeypatch.setattr(blog_pipeline, "_pacific_today", lambda: date(2026, 12, 7))
+    monkeypatch.setattr(
+        blog_pipeline,
+        "send_blog_keyword_pool_empty_notification",
+        lambda **kwargs: sent.append(kwargs) or {"status": "accepted", "message_id": "notice-1"},
+    )
+    monkeypatch.setattr(
+        blog_pipeline,
+        "_stable_prefix",
+        lambda: (_ for _ in ()).throw(AssertionError("writer path must not run")),
+    )
+
+    first = blog_pipeline.run_pipeline()
+    second = blog_pipeline.run_pipeline()
+
+    assert first["status"] == second["status"] == "no_topic"
+    assert first["notification"]["status"] == "done"
+    assert second["notification"] == {"status": "skipped", "notes": "already notified today"}
+    assert sent == [{"date_text": "2026-12-07", "to_email": blog_pipeline.BLOG_NOTIFY_EMAIL}]
+
+
+def test_empty_pool_notice_uses_exact_subject_and_body(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(
+        blog_notifications,
+        "send_zoho_email",
+        lambda **kwargs: sent.update(kwargs) or {"message_id": "notice-1"},
+    )
+
+    blog_notifications.send_blog_keyword_pool_empty_notification(
+        date_text="2026-12-07", to_email="owner@example.com"
+    )
+
+    assert sent == {
+        "to_email": "owner@example.com",
+        "subject": "[Minti Blog] Keyword pool empty — no post today",
+        "text": "2026-12-07\nAdd new Semrush keywords to the pool.",
+    }
 
 
 def test_keyword_and_faq_validation_is_deterministic():

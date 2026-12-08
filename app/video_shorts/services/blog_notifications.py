@@ -70,3 +70,20 @@ def send_blog_run_notification(
         "transport": "zoho",
         "to": recipient,
     }
+
+
+def send_blog_keyword_pool_empty_notification(*, date_text: str, to_email: str | None = None) -> dict[str, object]:
+    recipient = str(to_email or BLOG_NOTIFY_EMAIL or "").strip()
+    if not recipient or "@" not in recipient:
+        raise RuntimeError("Blog notification recipient email is missing")
+    result = send_zoho_email(
+        to_email=recipient,
+        subject="[Minti Blog] Keyword pool empty — no post today",
+        text=f"{date_text}\nAdd new Semrush keywords to the pool.",
+    )
+    return {
+        "status": "accepted",
+        "message_id": result["message_id"],
+        "transport": "zoho",
+        "to": recipient,
+    }
