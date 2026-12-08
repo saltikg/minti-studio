@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from app.video_shorts.services import niche_auditor
+from app.video_shorts.services import niche_auditor, niche_visual_evidence
 
 
 def _channel(*, recent=True):
@@ -28,6 +28,7 @@ def test_auditor_uses_strict_independent_prompt(monkeypatch):
     monkeypatch.setattr(niche_auditor, "_judge", fake_judge)
     result = niche_auditor._audit_channel("UCtest", {
         "summary": "Test niche", "topics": [], "core_terms": [], "exclusions": ["pregnancy"],
+        "audience": "Adults with a focused recurring need.",
         "person_types": ["educator"], "language": "English", "format": {"individual": True},
     })
     assert result["verdict"] == "PASS"
@@ -77,6 +78,38 @@ def test_inactive_channel_fails_without_llm(monkeypatch):
     assert result["verdict"] == "FAIL"
     assert result["failed_check"] == "activity"
     assert result["cost_usd"] == 0
+
+
+def test_human_auditor_uses_visuals_audience_and_same_niche_examples(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(niche_auditor, "_channel_input", lambda *_args: _channel())
+    monkeypatch.setattr(
+        niche_visual_evidence, "visual_evidence",
+        lambda _channel: {"summary": {"commercial_intensity": "heavy"}, "model": "vision",
+                          "cost_usd": .004},
+    )
+
+    def fake_judge(model, system, user, max_tokens=500):
+        seen.update(system=system, user=user)
+        return {"verdict": "FAIL", "failed_check": "primary_focus",
+                "reason": "Primarily product marketing.",
+                "outreach": {"individual_creator": False, "person_type_ok": False,
+                             "reason": "Brand channel."}}, .02
+
+    monkeypatch.setattr(niche_auditor, "_judge", fake_judge)
+    result = niche_auditor._audit_channel(
+        "UCtest", {"audience": "Adults with the need", "topics": [], "core_terms": [],
+                   "exclusions": [], "person_types": [], "language": "English", "format": {}},
+        policy_version="human_v2",
+        admin_examples=[{"channel_id": "UCpeer", "channel_name": "Peer", "decision": "OUT",
+                         "reason": "Product marketing."}],
+    )
+    assert result["verdict"] == "FAIL"
+    assert result["cost_usd"] == .024
+    assert seen["user"]["channel"]["visual_evidence"]["commercial_intensity"] == "heavy"
+    assert seen["user"]["recent_admin_decisions_for_this_niche"][0]["decision"] == "OUT"
+    assert "audience matches" in seen["system"].lower()
+    assert "product or brand marketing channels must fail" in seen["system"].lower()
 
 
 def test_short_only_evidence_uses_thirty_short_titles():
@@ -153,3 +186,16 @@ def test_approval_and_outreach_scope_migration_is_generic():
     assert "outreach_eligible" in migration
     assert "organizations, clinics, brands, teams, journalists, podcasts" in source
     assert "menopause" not in source
+
+
+def test_human_review_migration_and_prompts_are_generic():
+    migration = Path("scripts/add_niche_human_review_20261208.sql").read_text()
+    judge_source = Path("app/video_shorts/services/niche_judges.py").read_text().lower()
+    audit_source = Path("app/video_shorts/services/niche_auditor.py").read_text().lower()
+    assert "review_policy_version" in migration
+    assert "niche_channel_visual_evidence" in migration
+    assert "visual_evidence_json" in migration
+    assert "commercial_marketing" in judge_source
+    assert "product or brand marketing" in audit_source
+    assert "women's hormones" not in judge_source + audit_source
+    assert "menopause" not in judge_source + audit_source

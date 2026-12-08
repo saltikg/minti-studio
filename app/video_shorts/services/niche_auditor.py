@@ -21,6 +21,7 @@ from app.video_shorts.services.niche_judges import (
     _identity_for_prompt,
     _is_recent,
     _judge,
+    recent_admin_decisions,
 )
 from app.video_shorts.services.render_jobs import JOB_TYPE_NICHE_AUDIT, enqueue_worker_job
 
@@ -85,7 +86,10 @@ def _audit_identity(identity: dict[str, Any]) -> tuple[dict[str, Any], list[str]
     return prompt_identity, creator_exclusions
 
 
-def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
+def _audit_channel(
+    channel_id: str, identity: dict[str, Any], *, policy_version: str = "text_v1",
+    admin_examples: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     started = time.monotonic()
     session = requests.Session()
     try:
@@ -98,6 +102,7 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
             "channel": channel, "verdict": "FAIL", "failed_check": "activity",
             "reason": "No upload was found in the last 60 days.", "evidence": evidence,
             "model": "deterministic", "cost_usd": 0.0,
+            "visual_evidence": {}, "visual_model": None, "visual_cost_usd": 0.0,
             "latency_seconds": time.monotonic() - started,
             "outreach": {
                 "individual_creator": None, "person_type_ok": None,
@@ -107,6 +112,22 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
             },
         }
     membership_identity, creator_exclusions = _audit_identity(identity)
+    human_review = str(policy_version or "text_v1") == "human_v2"
+    visual = {"summary": {}, "model": None, "cost_usd": 0.0, "cached": True}
+    if human_review:
+        from app.video_shorts.services.niche_visual_evidence import visual_evidence
+        visual = visual_evidence(channel)
+    human_rule = (
+        " Membership requires all four conditions: the channel's audience matches the identity audience; "
+        "the identity topics are a recurring central theme rather than occasional mentions; the channel is "
+        "not primarily product or brand marketing; and no content exclusion applies. Topic frequency is only "
+        "one signal: low explicit frequency cannot force FAIL when description, banner, visuals, and content "
+        "meaning clearly establish audience and centrality, while high frequency cannot force PASS when the "
+        "audience mismatches or the channel primarily markets products. Product or brand marketing channels "
+        "must FAIL membership even when their content is topically relevant. Use the supplied same-niche admin "
+        "decisions only as calibration examples, never as evidence about this channel."
+        if human_review else ""
+    )
     payload, cost = _judge(
         AUDIT_MODEL,
         "You are the final, independent quality auditor for a generic YouTube content niche. Be stricter "
@@ -122,7 +143,7 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
         "Shorts-only channels are valid peer "
         "members and must not fail merely because they lack long-form videos; use the supplied Shorts as the "
         "content evidence in that case. Do not create additional checks from the identity format field. "
-        "Use PASS only when all checks pass, "
+        + human_rule + " Use PASS only when all checks pass, "
         "FAIL when a check clearly fails, and UNSURE when the evidence is genuinely insufficient or mixed. "
         "Return JSON only: {\"verdict\":\"PASS|FAIL|UNSURE\",\"failed_check\":"
         "\"primary_focus|exclusion|language|evidence|none\",\"reason\":\"one concise line\","
@@ -140,7 +161,12 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
                 "last_upload_at": evidence["last_upload_at"].isoformat() if evidence["last_upload_at"] else None,
                 "last_30_titles": evidence["titles"],
                 "last_5_video_descriptions": evidence["last_five_descriptions"],
+                "visual_evidence": visual.get("summary") or {},
             },
+            "recent_admin_decisions_for_this_niche": ([
+                item for item in (admin_examples or [])
+                if str(item.get("channel_id") or "") != str(channel_id)
+            ][:12] if human_review else []),
         },
         max_tokens=550,
     )
@@ -164,7 +190,10 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
     return {
         "channel": channel, "verdict": verdict, "failed_check": failed_check,
         "reason": _clean_reason(payload.get("reason")), "evidence": evidence,
-        "model": AUDIT_MODEL, "cost_usd": cost,
+        "model": AUDIT_MODEL, "cost_usd": cost + float(visual.get("cost_usd") or 0),
+        "visual_evidence": visual.get("summary") or {},
+        "visual_model": visual.get("model"),
+        "visual_cost_usd": float(visual.get("cost_usd") or 0),
         "latency_seconds": time.monotonic() - started,
         "outreach": {
             "individual_creator": individual_creator if isinstance(individual_creator, bool) else None,
@@ -179,16 +208,23 @@ def _audit_channel(channel_id: str, identity: dict[str, Any]) -> dict[str, Any]:
 def _new_run(
     niche_id: Any, identity_version: int, scope: str, total: int,
     *, growth_revision: int | None = None, user_id: str | None = None, status: str = "running",
+    policy_override: str | None = None,
 ) -> str:
     run_id = str(uuid4())
     conn = get_db()
     try:
+        policy_row = conn.execute(
+            "SELECT COALESCE(review_policy_version,'text_v1') FROM niches WHERE id=?", [niche_id]
+        ).fetchone()
+        policy_version = str(policy_override or (policy_row[0] if policy_row else "text_v1") or "text_v1")
         conn.execute(
             """INSERT INTO niche_audit_runs
-               (id,niche_id,identity_version,growth_revision,scope,status,total_count,model,message,created_by_user_id)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+               (id,niche_id,identity_version,growth_revision,scope,status,total_count,model,message,
+                created_by_user_id,policy_version)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             [run_id, niche_id, identity_version, growth_revision, scope, status, total,
-             AUDIT_MODEL, "Waiting for the audit worker." if status == "queued" else "Auditing channels.", user_id],
+             AUDIT_MODEL, "Waiting for the audit worker." if status == "queued" else "Auditing channels.",
+             user_id, policy_version],
         )
         conn.commit()
     finally:
@@ -202,19 +238,23 @@ def _save_result(run_id: str, niche_id: Any, expected_label: str | None, result:
     conn = get_db()
     try:
         outreach = result.get("outreach") or {}
+        json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
         conn.execute(
-            """INSERT INTO niche_channel_audits
+            f"""INSERT INTO niche_channel_audits
                (run_id,niche_id,youtube_channel_id,channel_name,expected_label,verdict,failed_check,
                 reason,evidence_format,subscriber_count,last_upload_at,model,cost_usd,latency_seconds,
                 outreach_individual_creator,outreach_person_type_ok,outreach_size_ok,
-                outreach_brand_or_clinic,outreach_eligible,outreach_reason)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                outreach_brand_or_clinic,outreach_eligible,outreach_reason,
+                visual_evidence_json,visual_model,visual_cost_usd)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?)""",
             [run_id, niche_id, channel["channel_id"], channel["name"], expected_label,
              result["verdict"], result["failed_check"], result["reason"], evidence["format"],
              channel.get("subscribers"), evidence.get("last_upload_at"), result["model"],
              float(result.get("cost_usd") or 0), float(result.get("latency_seconds") or 0),
              outreach.get("individual_creator"), outreach.get("person_type_ok"), outreach.get("size_ok"),
-             outreach.get("brand_or_clinic"), outreach.get("eligible"), outreach.get("reason")],
+             outreach.get("brand_or_clinic"), outreach.get("eligible"), outreach.get("reason"),
+             json.dumps(result.get("visual_evidence") or {}), result.get("visual_model"),
+             float(result.get("visual_cost_usd") or 0)],
         )
         conn.commit()
     except Exception:
@@ -268,12 +308,13 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
     conn = get_db()
     try:
         run = conn.execute(
-            "SELECT identity_version FROM niche_audit_runs WHERE id=? AND niche_id=? AND scope=?",
+            "SELECT identity_version,COALESCE(policy_version,'text_v1') FROM niche_audit_runs WHERE id=? AND niche_id=? AND scope=?",
             [run_id, niche_id, scope],
         ).fetchone()
         if not run:
             raise NicheAuditError("Audit run not found.")
         identity_version = int(run[0])
+        policy_version = str(run[1] or "text_v1")
         identity_row = conn.execute(
             "SELECT payload_json FROM niche_identity WHERE niche_id=? AND version=?",
             [niche_id, identity_version],
@@ -288,6 +329,7 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
             ).fetchall()
         else:
             rows = _member_audit_rows(conn, niche_id, identity_version, growth_revision)
+        admin_examples = recent_admin_decisions(conn, niche_id, limit=20)
         conn.execute(
             """UPDATE niche_audit_runs SET status='running',total_count=?,current_count=0,
                       message='Auditing channel evidence.',last_error=NULL WHERE id=?""",
@@ -303,7 +345,13 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
     labels = {str(row[0]): (str(row[1]) if row[1] is not None else None) for row in rows}
     failures: list[dict[str, str]] = []
     with ThreadPoolExecutor(max_workers=AUDIT_CONCURRENCY, thread_name_prefix="niche-audit") as executor:
-        futures = {executor.submit(_audit_channel, channel_id, identity): channel_id for channel_id in labels}
+        futures = {
+            executor.submit(
+                _audit_channel, channel_id, identity, policy_version=policy_version,
+                admin_examples=admin_examples,
+            ): channel_id
+            for channel_id in labels
+        }
         for current, future in enumerate(as_completed(futures), start=1):
             channel_id = futures[future]
             try:
@@ -315,6 +363,7 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
                     "reason": _clean_reason(exc),
                     "evidence": {"format": "unknown", "last_upload_at": None},
                     "model": AUDIT_MODEL, "cost_usd": 0.0, "latency_seconds": 0.0,
+                    "visual_evidence": {}, "visual_model": None, "visual_cost_usd": 0.0,
                     "outreach": {"individual_creator": None, "person_type_ok": None, "size_ok": False,
                                  "brand_or_clinic": False, "eligible": False, "reason": "Evidence error."},
                 }
@@ -454,7 +503,7 @@ def run_pending_audit(niche_id: Any, *, growth_revision: int | None = None) -> d
     return _execute(niche_id, run_id, "members", growth_revision)
 
 
-def run_label_audit(niche_id: Any) -> dict[str, Any]:
+def run_label_audit(niche_id: Any, *, policy_override: str | None = None) -> dict[str, Any]:
     conn = get_db_readonly()
     try:
         identity = latest_niche_identity(conn, niche_id)
@@ -465,7 +514,9 @@ def run_label_audit(niche_id: Any) -> dict[str, Any]:
         conn.close()
     if not identity or not total:
         raise NicheAuditError("Identity and test labels are required for an auditor test.")
-    run_id = _new_run(niche_id, int(identity["version"]), "test", total)
+    run_id = _new_run(
+        niche_id, int(identity["version"]), "test", total, policy_override=policy_override,
+    )
     return _execute(niche_id, run_id, "test")
 
 
@@ -588,7 +639,7 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
 
 
 def decide_approval(
-    niche_id: Any, channel_ids: list[str], decision: str, user_id: str,
+    niche_id: Any, channel_ids: list[str], decision: str, user_id: str, *, reason: str = "",
 ) -> int:
     if decision not in {"approve", "reject"}:
         raise NicheAuditError("Unknown approval decision.")
@@ -616,18 +667,66 @@ def decide_approval(
                 ["approved" if approved else "rejected", user_id, not approved, approved,
                  approved, niche_id, channel_id],
             )
+            review_reason = _clean_reason(reason) or (
+                "Approved by admin" if approved else "Rejected by admin"
+            )
             conn.execute(
                 """INSERT INTO niche_labels
                     (niche_id,youtube_channel_id,label,source,note,created_at,updated_at)
                    VALUES (?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                    ON CONFLICT(niche_id,youtube_channel_id) DO UPDATE SET label=EXCLUDED.label,
                      source=EXCLUDED.source,note=EXCLUDED.note,updated_at=CURRENT_TIMESTAMP""",
-                [niche_id, channel_id, "IN" if approved else "OUT", "admin_approval",
-                 "Approved by admin" if approved else "Rejected by admin"],
+                [niche_id, channel_id, "IN" if approved else "OUT", "admin_review", review_reason],
             )
             count += 1
         conn.commit()
         return count
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def apply_admin_review(
+    niche_id: Any, channel_id: str, decision: str, reason: str, user_id: str,
+    *, source: str = "admin_review",
+) -> bool:
+    """Record an explicit admin decision even when the channel is no longer pending."""
+    if decision not in {"approve", "reject"}:
+        raise NicheAuditError("Unknown approval decision.")
+    channel_id = str(channel_id or "").strip()
+    if not channel_id:
+        return False
+    conn = get_db()
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM niche_channels WHERE niche_id=? AND youtube_channel_id=? LIMIT 1",
+            [niche_id, channel_id],
+        ).fetchone()
+        if not exists:
+            return False
+        approved = decision == "approve"
+        conn.execute(
+            """UPDATE niche_channels SET approval_status=?,approval_decided_at=CURRENT_TIMESTAMP,
+                      approval_decided_by_user_id=?,pending_audit=FALSE,admin_exclude=?,admin_include=?,
+                      exclude_reason=CASE WHEN ? THEN '' ELSE 'Rejected in niche approval' END,
+                      updated_at=CURRENT_TIMESTAMP
+               WHERE niche_id=? AND youtube_channel_id=?""",
+            ["approved" if approved else "rejected", user_id, not approved, approved,
+             approved, niche_id, channel_id],
+        )
+        conn.execute(
+            """INSERT INTO niche_labels
+                (niche_id,youtube_channel_id,label,source,note,created_at,updated_at)
+               VALUES (?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+               ON CONFLICT(niche_id,youtube_channel_id) DO UPDATE SET label=EXCLUDED.label,
+                 source=EXCLUDED.source,note=EXCLUDED.note,updated_at=CURRENT_TIMESTAMP""",
+            [niche_id, channel_id, "IN" if approved else "OUT", source,
+             _clean_reason(reason) or ("Approved by admin" if approved else "Rejected by admin")],
+        )
+        conn.commit()
+        return True
     except Exception:
         conn.rollback()
         raise

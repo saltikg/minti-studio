@@ -910,6 +910,7 @@ def admin_niche_identity_edit():
                 [line.strip() for line in str(request.form.get("person_types") or "").splitlines() if line.strip()]
                 if "person_types" in request.form else None
             ),
+            audience=(str(request.form.get("audience") or "").strip() if "audience" in request.form else None),
             user_id=str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
         )
         flash("Niche identity saved as a new version.", "success")
@@ -1082,6 +1083,7 @@ def admin_niche_approval_decide():
         count = decide_approval(
             row[0], channel_ids, decision,
             str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
+            reason=str(request.form.get("reason") or "").strip(),
         )
         verb = "approved" if decision == "approve" else "rejected"
         flash(f"{count} channel{'s' if count != 1 else ''} {verb}.", "success")

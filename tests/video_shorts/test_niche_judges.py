@@ -10,6 +10,7 @@ from app.video_shorts.services import niche_judges
 def _identity():
     return {
         "summary": "Credentialed experts discussing a focused subject.",
+        "audience": "Adults navigating the focused life-stage need.",
         "topics": [{"name": "subject", "weight": 1.0}],
         "core_terms": ["subject"], "exclusions": ["unrelated"],
         "person_types": ["expert"], "language": "en",
@@ -264,6 +265,52 @@ def test_agreed_low_confidence_in_uses_c(monkeypatch):
     monkeypatch.setattr(niche_judges, "_judge", lambda *args, **kwargs: next(outputs))
     result = niche_judges._run_judges(_channel(), _identity(), on_topic_share=.60)
     assert result["judge_c_verdict"] == "UNSURE"
+
+
+def test_human_policy_uses_visual_audience_and_does_not_force_low_share_out(monkeypatch):
+    calls = []
+    outputs = iter([
+        ({"score": 88, "verdict": "IN", "reason": "Audience and recurring focus match."}, .01),
+        ({"topic_match": 30, "audience_match": 28, "person_format_match": 8,
+          "exclusion_hit": 0, "commercial_marketing": 0, "language": 20,
+          "verdict": "IN", "reason": "Strong audience fit."}, .02),
+        ({"score": 86, "verdict": "IN", "reason": "Visual and content evidence establish centrality."}, .03),
+    ])
+
+    def judge(*args, **kwargs):
+        calls.append((args, kwargs))
+        return next(outputs)
+
+    monkeypatch.setattr(niche_judges, "_judge", judge)
+    visual = {"summary": {"presenter_type": "individual", "apparent_target_audience": "matching adults"}}
+    examples = [{"channel_id": "UCother", "channel_name": "Reviewed", "decision": "IN",
+                 "reason": "Audience match."}]
+    result = niche_judges._run_judges(
+        _channel(), _identity(), on_topic_share=.10, visual=visual, admin_examples=examples,
+        settings={"review_policy_version": "human_v2"},
+    )
+    assert result["final_verdict"] == "IN"
+    assert result["judge_c_verdict"] == "IN"
+    assert calls[0][0][2]["channel"]["visual_evidence"]["presenter_type"] == "individual"
+    assert calls[0][0][2]["recent_admin_decisions_for_this_niche"][0]["decision"] == "IN"
+    assert "low share cannot force" in calls[0][0][1].lower()
+
+
+def test_text_policy_does_not_receive_admin_calibration_examples(monkeypatch):
+    seen = []
+
+    def judge(_model, _system, user, max_tokens=500):
+        seen.append(user)
+        if len(seen) == 1:
+            return {"score": 90, "verdict": "IN", "reason": "Fit."}, 0
+        return {"topic_match": 50, "person_format_match": 30, "exclusion_hit": 0,
+                "language": 20, "reason": "Fit."}, 0
+
+    monkeypatch.setattr(niche_judges, "_judge", judge)
+    niche_judges._run_judges(
+        _channel(), _identity(), admin_examples=[{"channel_id": "UCx", "decision": "OUT"}],
+    )
+    assert seen[0]["recent_admin_decisions_for_this_niche"] == []
 
 
 def test_size_and_activity_are_deterministic_and_separate():

@@ -55,7 +55,7 @@ def _youtube_get(session: requests.Session, method: str, endpoint: str, params: 
 def _channel_input(session: requests.Session, channel_id: str) -> dict[str, Any]:
     payload = _youtube_get(
         session, "channels.list", "channels",
-        {"part": "snippet,statistics,contentDetails", "id": channel_id, "maxResults": 1},
+        {"part": "snippet,statistics,contentDetails,brandingSettings", "id": channel_id, "maxResults": 1},
     )
     channel = (payload.get("items") or [None])[0]
     if not channel:
@@ -92,6 +92,9 @@ def _channel_input(session: requests.Session, channel_id: str) -> dict[str, Any]
                     "published_at": str(video_snippet.get("publishedAt") or ""),
                     "description": " ".join(str(video_snippet.get("description") or "").split())[:1000],
                     "duration_s": duration,
+                    "thumbnail_url": str(((video_snippet.get("thumbnails") or {}).get("high") or
+                                           (video_snippet.get("thumbnails") or {}).get("medium") or
+                                           (video_snippet.get("thumbnails") or {}).get("default") or {}).get("url") or ""),
                 }
                 uploads_seen.append(evidence)
                 if duration > 180:
@@ -104,20 +107,39 @@ def _channel_input(session: requests.Session, channel_id: str) -> dict[str, Any]
         page_token = str(page.get("nextPageToken") or "")
         if not page_token:
             break
+    thumbnails = snippet.get("thumbnails") or {}
+    avatar = thumbnails.get("high") or thumbnails.get("medium") or thumbnails.get("default") or {}
     return {
         "channel_id": channel_id,
         "name": str(snippet.get("title") or channel_id),
         "description": " ".join(str(snippet.get("description") or "").split())[:3000],
         "subscribers": int(statistics.get("subscriberCount") or 0),
         "videos": videos, "shorts": shorts, "uploads": uploads_seen,
+        "avatar_url": str(avatar.get("url") or ""),
+        "banner_url": str((((channel.get("brandingSettings") or {}).get("image") or {}).get("bannerExternalUrl") or "")),
     }
 
 
 def _identity_for_prompt(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         key: payload.get(key)
-        for key in ("summary", "topics", "core_terms", "exclusions", "person_types", "language", "format")
+        for key in ("summary", "audience", "topics", "core_terms", "exclusions", "person_types", "language", "format")
     }
+
+
+def recent_admin_decisions(conn: Any, niche_id: Any, *, limit: int = 12) -> list[dict[str, str]]:
+    rows = conn.execute(
+        """SELECT l.youtube_channel_id,l.label,COALESCE(l.note,''),
+                  COALESCE((SELECT nc.title FROM niche_channels nc
+                             WHERE nc.niche_id=l.niche_id AND nc.youtube_channel_id=l.youtube_channel_id
+                             ORDER BY nc.snapshot_date DESC LIMIT 1),l.youtube_channel_id)
+             FROM niche_labels l
+            WHERE l.niche_id=? AND (l.source IN ('admin_review','admin_approval') OR l.source LIKE 'gokhan_%')
+            ORDER BY l.updated_at DESC LIMIT ?""",
+        [niche_id, max(1, int(limit))],
+    ).fetchall()
+    return [{"channel_id": str(row[0]), "decision": str(row[1]),
+             "reason": str(row[2] or ""), "channel_name": str(row[3] or row[0])} for row in rows]
 
 
 def _usage_cost(response: Any, model: str) -> float:
@@ -257,12 +279,14 @@ def _run_judges(
     channel: dict[str, Any], identity: dict[str, Any], *, on_topic_share: float | None = 1.0,
     topic_results: list[dict[str, Any]] | None = None,
     evidence_videos: list[dict[str, Any]] | None = None, channel_format: str = "long_form",
-    settings: dict[str, Any] | None = None,
+    settings: dict[str, Any] | None = None, visual: dict[str, Any] | None = None,
+    admin_examples: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     settings = settings or {}
     out_threshold = float(settings.get("topic_out_threshold", .25))
     c_threshold = float(settings.get("topic_c_threshold", .40))
     low_confidence_max = int(settings.get("low_confidence_max", 75))
+    human_review = str(settings.get("review_policy_version") or "text_v1") == "human_v2"
     evidence_videos = list(evidence_videos if evidence_videos is not None else channel.get("videos") or [])
     shared = {
         "niche_identity": _identity_for_prompt(identity),
@@ -273,8 +297,22 @@ def _run_judges(
                 {"title": item["title"], "published_at": item["published_at"]}
                 for item in evidence_videos[:15]
             ],
+            "visual_evidence": (visual or {}).get("summary") or {},
         },
+        "recent_admin_decisions_for_this_niche": ([
+            item for item in (admin_examples or [])
+            if str(item.get("channel_id") or "") != str(channel.get("channel_id") or "")
+        ][:12] if human_review else []),
     }
+    human_rule = (
+        " Decide IN only when: (a) the channel audience matches the identity audience, (b) identity topics are "
+        "a recurring central theme rather than occasional mentions, (c) it is not primarily product or brand "
+        "marketing, and (d) no identity exclusion applies. Topic share is only one signal: low share cannot force "
+        "OUT when the description, banner, visuals, and content meaning clearly establish audience and centrality; "
+        "high share cannot force IN when audience mismatch or product/brand marketing is evident. Use the supplied "
+        "same-niche admin decisions as examples of judgment, never as rules or evidence about this channel."
+        if human_review else ""
+    )
     a, cost_a = _judge(
         MODEL_A,
         "You are the holistic peer-fit judge for a generic YouTube niche. Decide whether the creator's "
@@ -282,7 +320,7 @@ def _run_judges(
         "Use only the supplied niche identity and channel evidence. Incidental topic overlap is insufficient. "
         "Shorts-only creators may belong as niche peers; do not reject a channel solely for lacking long-form. "
         "Treat person_types exactly as supplied; do not require credentials, professional roles, or expertise "
-        "unless the identity explicitly lists them. "
+        "unless the identity explicitly lists them. " + human_rule +
         "Do not judge subscriber size or posting recency. Return JSON only: "
         '{"score":0-100,"verdict":"IN|OUT","reason":"one concise line"}.',
         shared,
@@ -297,19 +335,33 @@ def _run_judges(
         "Return JSON only with topic_match, person_format_match, exclusion_hit, language, verdict IN or OUT, "
         "and a one-line reason. Treat a computed total of 60 or more as IN, otherwise OUT."
     )
+    if human_review:
+        topic_prompt = (
+            "You are an independent evidence-rubric judge for a generic YouTube niche. Apply this membership rule: "
+            "IN requires audience match, recurring central topic fit, no primarily product/brand marketing purpose, "
+            "and no identity exclusion. Topic share is a signal, never a hard gate in either direction. Score and "
+            "return JSON only with topic_match 0-40, audience_match 0-30, person_format_match 0-10, "
+            "exclusion_hit -40 to 0, commercial_marketing -40 to 0, language exactly 0 or 20, verdict IN or OUT, "
+            "and a one-line reason. Total 60+ is IN only when audience_match is at least 15 and "
+            "commercial_marketing is greater than -30; otherwise OUT. Use same-niche admin examples only as "
+            "calibration. Do not consider subscriber size or activity."
+        )
     b, cost_b = _judge(MODEL_B, topic_prompt, shared)
     a_score = _bounded(a.get("score"), 0, 100)
     a_verdict = _verdict(a.get("verdict"))
-    topic_score = _bounded(b.get("topic_match"), 0, 50)
-    format_score = _bounded(b.get("person_format_match"), 0, 30)
-    exclusion_score = _bounded(b.get("exclusion_hit"), -50, 0)
+    topic_score = _bounded(b.get("topic_match"), 0, 40 if human_review else 50)
+    audience_score = _bounded(b.get("audience_match"), 0, 30) if human_review else 0
+    format_score = _bounded(b.get("person_format_match"), 0, 10 if human_review else 30)
+    exclusion_score = _bounded(b.get("exclusion_hit"), -40 if human_review else -50, 0)
+    commercial_score = _bounded(b.get("commercial_marketing"), -40, 0) if human_review else 0
     language_score = 20 if _bounded(b.get("language"), 0, 20) >= 20 else 0
-    b_score = max(0, min(100, topic_score + format_score + exclusion_score + language_score))
-    b_verdict = "IN" if b_score >= 60 else "OUT"
+    b_score = max(0, min(100, topic_score + audience_score + format_score + exclusion_score + commercial_score + language_score))
+    b_verdict = "IN" if b_score >= 60 and (not human_review or (audience_score >= 15 and commercial_score > -30)) else "OUT"
     result = {
         "judge_a_score": a_score, "judge_a_verdict": a_verdict,
         "judge_a_reason": _clean_reason(a.get("reason")),
         "judge_b_topic_score": topic_score, "judge_b_format_score": format_score,
+        "judge_b_audience_score": audience_score, "judge_b_commercial_score": commercial_score,
         "judge_b_exclusion_score": exclusion_score, "judge_b_language_score": language_score,
         "judge_b_score": b_score, "judge_b_verdict": b_verdict,
         "judge_b_reason": _clean_reason(b.get("reason")),
@@ -318,11 +370,13 @@ def _run_judges(
         "on_topic_share": on_topic_share, "title_topic_results": topic_results or [],
         "decision_reason": "", "cost_usd": cost_a + cost_b,
     }
-    if on_topic_share is not None and on_topic_share < out_threshold:
+    if not human_review and on_topic_share is not None and on_topic_share < out_threshold:
         result["final_verdict"] = "OUT"
         result["decision_reason"] = f"Forced OUT: on-topic share {on_topic_share:.0%} is below {out_threshold:.0%}."
         return result
-    in_review_band = on_topic_share is not None and out_threshold <= on_topic_share < c_threshold
+    in_review_band = on_topic_share is not None and (
+        on_topic_share < c_threshold if human_review else out_threshold <= on_topic_share < c_threshold
+    )
     low_confidence_in = (
         a_verdict == b_verdict == "IN"
         and (60 <= a_score <= low_confidence_max or 60 <= b_score <= low_confidence_max)
@@ -349,6 +403,8 @@ def _run_judges(
             "judge_b": {"score": b_score, "verdict": b_verdict, "reason": result["judge_b_reason"]},
         },
         "topic_share": {"share": on_topic_share, "title_results": topic_results or []},
+        "visual_evidence": (visual or {}).get("summary") or {},
+        "recent_admin_decisions_for_this_niche": shared["recent_admin_decisions_for_this_niche"],
     }
     c, cost_c = _judge(
         MODEL_C,
@@ -356,7 +412,7 @@ def _run_judges(
         "Use the richer evidence and niche identity to decide whether the channel's primary recurring content "
         "and creator format belong. Treat person_types exactly as supplied; do not require credentials, "
         "professional roles, or expertise unless the identity explicitly lists them. Shorts-only creators "
-        "may belong as niche peers; do not reject them solely for lacking long-form. Treat outreach suitability "
+        "may belong as niche peers; do not reject them solely for lacking long-form. " + human_rule + " Treat outreach suitability "
         "as a separate deterministic decision. Do not consider subscriber "
         "size or activity. Use UNSURE when evidence is "
         "genuinely mixed or insufficient. Return JSON only: "
@@ -395,7 +451,7 @@ def _deterministic_checks(
 
 def _evaluate_channel(
     channel_id: str, identity: dict[str, Any], decision_settings: dict[str, Any],
-    channel: dict[str, Any] | None = None,
+    channel: dict[str, Any] | None = None, admin_examples: list[dict[str, str]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], bool, bool]:
     started = time.monotonic()
     session = requests.Session()
@@ -408,17 +464,25 @@ def _evaluate_channel(
             topic = _classify_topic_share(evidence["videos"], identity)
         else:
             topic = {"results": [], "share": None, "model": None, "cost_usd": 0.0}
+        visual = {"summary": {}, "model": None, "cost_usd": 0.0, "cached": True}
+        if str(decision_settings.get("review_policy_version") or "text_v1") == "human_v2":
+            from app.video_shorts.services.niche_visual_evidence import visual_evidence
+            visual = visual_evidence(channel)
         result = _run_judges(
             channel, identity, on_topic_share=topic["share"], topic_results=topic["results"],
             evidence_videos=evidence["videos"], channel_format=evidence["format"],
             settings=decision_settings,
+            visual=visual, admin_examples=admin_examples,
         )
         niche_member = True if result["final_verdict"] == "IN" else (
             False if result["final_verdict"] == "OUT" else None
         )
         result.update({
             "topic_model": topic["model"], "topic_cost_usd": topic["cost_usd"],
-            "cost_usd": float(result.get("cost_usd") or 0) + float(topic["cost_usd"]),
+            "cost_usd": (float(result.get("cost_usd") or 0) + float(topic["cost_usd"])
+                         + float(visual.get("cost_usd") or 0)),
+            "visual_evidence": visual.get("summary") or {},
+            "visual_model": visual.get("model"), "visual_cost_usd": float(visual.get("cost_usd") or 0),
             "evidence_format": evidence["format"],
             "has_long_form_last_60": bool(evidence["has_long_form_last_60"]),
             "niche_member": niche_member,
@@ -433,7 +497,9 @@ def _evaluate_channel(
             result["latency_seconds"] = time.monotonic() - started
 
 
-def enqueue_judge_test(niche_id: Any, user_id: str) -> dict[str, Any]:
+def enqueue_judge_test(
+    niche_id: Any, user_id: str, *, review_policy_override: str | None = None,
+) -> dict[str, Any]:
     conn = get_db()
     try:
         identity = conn.execute(
@@ -457,7 +523,8 @@ def enqueue_judge_test(niche_id: Any, user_id: str) -> dict[str, Any]:
         niche_settings = conn.execute(
             """SELECT COALESCE(judge_topic_out_threshold,.25),
                       COALESCE(judge_topic_c_threshold,.40),COALESCE(judge_low_confidence_max,75),
-                      growth_subscriber_min,growth_subscriber_max
+                      growth_subscriber_min,growth_subscriber_max,
+                      COALESCE(review_policy_version,'text_v1')
                FROM niches WHERE id=?""", [niche_id],
         ).fetchone()
         decision_settings = {
@@ -466,6 +533,7 @@ def enqueue_judge_test(niche_id: Any, user_id: str) -> dict[str, Any]:
             "low_confidence_max": int(niche_settings[2]),
             "subscriber_min": niche_settings[3],
             "subscriber_max": niche_settings[4],
+            "review_policy_version": str(review_policy_override or niche_settings[5] or "text_v1"),
         }
         json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
         conn.execute(
@@ -512,17 +580,20 @@ def _save_judgment(
                  judge_a_score,judge_a_verdict,judge_a_reason,
                  judge_b_topic_score,judge_b_format_score,judge_b_exclusion_score,
                  judge_b_language_score,judge_b_score,judge_b_verdict,judge_b_reason,
+                 judge_b_audience_score,judge_b_commercial_score,
                  judge_c_score,judge_c_verdict,judge_c_reason,final_verdict,size_ok,active_ok,
                  model_a,model_b,model_c,cost_usd,title_topic_results_json,on_topic_share,
                  topic_model,topic_cost_usd,decision_reason,niche_member,outreach_eligible,
-                 evidence_format,has_long_form_last_60,latency_seconds)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?,?,?,?,?,?)
+                 evidence_format,has_long_form_last_60,latency_seconds,
+                 visual_evidence_json,visual_model,visual_cost_usd)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?,?,?,?,?,?,{json_sql},?,?)
                ON CONFLICT(run_id,youtube_channel_id) DO NOTHING RETURNING id""",
             [niche_id, channel["channel_id"], channel["name"], expected_label, identity_version, run_id,
              result.get("judge_a_score"), result.get("judge_a_verdict"), result.get("judge_a_reason"),
              result.get("judge_b_topic_score"), result.get("judge_b_format_score"),
              result.get("judge_b_exclusion_score"), result.get("judge_b_language_score"),
              result.get("judge_b_score"), result.get("judge_b_verdict"), result.get("judge_b_reason"),
+             result.get("judge_b_audience_score"), result.get("judge_b_commercial_score"),
              result.get("judge_c_score"), result.get("judge_c_verdict"), result.get("judge_c_reason"),
              result["final_verdict"], size_ok, active_ok, result.get("model_a") or MODEL_A,
              result.get("model_b") or MODEL_B, result.get("model_c"), float(result.get("cost_usd") or 0),
@@ -530,7 +601,9 @@ def _save_judgment(
              result.get("topic_model"), float(result.get("topic_cost_usd") or 0),
              result.get("decision_reason"), result.get("niche_member"),
              bool(result.get("outreach_eligible")), result.get("evidence_format"),
-             bool(result.get("has_long_form_last_60")), result.get("latency_seconds")],
+             bool(result.get("has_long_form_last_60")), result.get("latency_seconds"),
+             json.dumps(result.get("visual_evidence") or {}), result.get("visual_model"),
+             float(result.get("visual_cost_usd") or 0)],
         ).fetchone()
         created = bool(inserted)
         judgment_id = int(inserted[0]) if inserted else None
@@ -571,6 +644,7 @@ def execute_judge_test(niche_id: Any, run_id: str) -> dict[str, Any]:
             "SELECT youtube_channel_id,label FROM niche_labels WHERE niche_id=? ORDER BY youtube_channel_id",
             [niche_id],
         ).fetchall()
+        admin_examples = recent_admin_decisions(conn, niche_id, limit=20)
         conn.execute(
             """UPDATE niche_judge_runs SET status='running',started_at=CURRENT_TIMESTAMP,
                       current_count=0,total_count=?,message='Fetching channel evidence and running judges.',
@@ -585,7 +659,7 @@ def execute_judge_test(niche_id: Any, run_id: str) -> dict[str, Any]:
     label_by_channel = {str(row[0]): str(row[1]) for row in labels}
     with ThreadPoolExecutor(max_workers=JUDGE_CONCURRENCY, thread_name_prefix="niche-judge") as executor:
         futures = {
-            executor.submit(_evaluate_channel, channel_id, identity, decision_settings): channel_id
+            executor.submit(_evaluate_channel, channel_id, identity, decision_settings, None, admin_examples): channel_id
             for channel_id in label_by_channel
         }
         for index, future in enumerate(as_completed(futures), start=1):

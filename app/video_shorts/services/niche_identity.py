@@ -219,7 +219,9 @@ def ensure_niche_identity(niche_id: Any) -> dict[str, Any]:
                 "Use the supplied recent long-form (>180 seconds) titles and descriptions. Return JSON only with: "
                 "summary (one readable paragraph), topics (array of {name,weight}, weights total 1), core_terms "
                 "(concise viewer search terms; every future search keyword must contain at least one), exclusions "
-                "(array), language, format {individual,on_camera,long_form}, person_types (array), subscriber_range "
+                "(array), audience (one concise description of who watches: age or generation when supported, "
+                "gender or identity when supported, life stage, and the needs that bring them to this content), "
+                "language, format {individual,on_camera,long_form}, person_types (array), subscriber_range "
                 "{min,max,rationale} based on seeds but widened sensibly, activity_rule {long_form_days:60,description}, "
                 "and role_rule {peer,inspiration}. Be specific to the shared main focus, not incidental topics."
             )},
@@ -236,6 +238,9 @@ def ensure_niche_identity(niche_id: Any) -> dict[str, Any]:
         raise NicheIdentityError("Identity model omitted required topics or core terms.")
     payload["core_terms"] = list(dict.fromkeys(item for item in core_terms if item))[:40]
     payload["exclusions"] = list(dict.fromkeys(item for item in exclusions if item))[:40]
+    payload["audience"] = " ".join(str(payload.get("audience") or "").split())[:1200]
+    if not payload["audience"]:
+        raise NicheIdentityError("Identity model omitted the niche audience.")
     usage = response.usage
     input_tokens = int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
     output_tokens = int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
@@ -276,7 +281,7 @@ def ensure_niche_identity(niche_id: Any) -> dict[str, Any]:
 
 def edit_niche_identity(
     niche_id: Any, *, core_terms: list[str] | None = None, exclusions: list[str] | None = None, user_id: str,
-    person_types: list[str] | None = None,
+    person_types: list[str] | None = None, audience: str | None = None,
 ) -> dict[str, Any]:
     conn = get_db()
     try:
@@ -290,6 +295,10 @@ def edit_niche_identity(
             payload["exclusions"] = list(dict.fromkeys(item for item in exclusions if item))[:40]
         if person_types is not None:
             payload["person_types"] = list(dict.fromkeys(item for item in person_types if item))[:40]
+        if audience is not None:
+            payload["audience"] = " ".join(str(audience or "").split())[:1200]
+            if not payload["audience"]:
+                raise NicheIdentityError("Keep a niche audience description.")
         if not payload["core_terms"]:
             raise NicheIdentityError("Keep at least one core term.")
         version = latest["version"] + 1

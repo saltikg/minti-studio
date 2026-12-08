@@ -101,6 +101,8 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert 'data-judge-filter="WRONG"' in template
     assert "A/B agreement" in template
     assert 'name="person_types"' in template
+    assert 'name="audience"' in template
+    assert 'placeholder="Optional review reason"' in template
     assert 'name="judge_topic_out_threshold"' in template
     assert "Topic share" in template
     assert "Niche member" in template

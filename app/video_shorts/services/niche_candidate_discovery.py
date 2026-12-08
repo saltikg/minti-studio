@@ -20,6 +20,7 @@ from app.video_shorts.services.niche_judges import (
     _evaluate_channel,
     _judge,
     _save_judgment,
+    recent_admin_decisions,
 )
 from app.video_shorts.services.youtube_quota import (
     YoutubeQuotaCapExceeded,
@@ -1008,7 +1009,7 @@ def _run_candidate_discovery_stage4(
             """SELECT target_size,growth_subscriber_min,growth_subscriber_max,growth_language,
                       growth_youtube_units_budget,growth_llm_budget_usd,
                       judge_topic_out_threshold,judge_topic_c_threshold,judge_low_confidence_max,
-                      growth_large_channel_percent
+                      growth_large_channel_percent,COALESCE(review_policy_version,'text_v1')
                FROM niches WHERE id=? AND COALESCE(growth_enabled,FALSE)=TRUE""",
             [niche_id],
         ).fetchone()
@@ -1023,6 +1024,9 @@ def _run_candidate_discovery_stage4(
             "topic_c_threshold": float(settings_row[7] or .40),
             "low_confidence_max": int(settings_row[8] or 75),
             "large_percent": int(settings_row[9] if settings_row[9] is not None else 20),
+            "review_policy_version": str(
+                settings_row[10] if len(settings_row) > 10 and settings_row[10] else "text_v1"
+            ),
         }
         snapshot, member_ids, member_count = _member_context(conn, niche_id)
         excluded = _existing_exclusions(conn, niche_id)
@@ -1033,6 +1037,9 @@ def _run_candidate_discovery_stage4(
                ORDER BY created_at DESC LIMIT 1""",
             [niche_id, revision],
         ).fetchone()
+        if completed:
+            return _json(completed[0], {})
+        admin_examples = recent_admin_decisions(conn, niche_id, limit=20)
         spent = conn.execute(
             """SELECT COALESCE(SUM(youtube_units),0),COALESCE(SUM(llm_cost_usd),0)
                FROM niche_growth_runs
@@ -1041,8 +1048,6 @@ def _run_candidate_discovery_stage4(
         ).fetchone()
     finally:
         conn.close()
-    if completed:
-        return _json(completed[0], {})
     growth_run_id, judge_run_id = _new_runs(niche_id, revision, identity_version)
     prior_youtube = int((spent or [0, 0])[0] or 0)
     prior_llm = float((spent or [0, 0])[1] or 0)
@@ -1148,6 +1153,7 @@ def _run_candidate_discovery_stage4(
                 "low_confidence_max": settings["low_confidence_max"],
                 "subscriber_min": settings["subscriber_min"],
                 "subscriber_max": settings["subscriber_max"],
+                "review_policy_version": settings["review_policy_version"],
             }
             judged = 0
             for start in range(0, len(survivors), JUDGE_CONCURRENCY):
@@ -1167,7 +1173,7 @@ def _run_candidate_discovery_stage4(
                     futures = {
                         executor.submit(
                             _evaluate_channel, channel["channel_id"], identity,
-                            decision_settings, channel,
+                            decision_settings, channel, admin_examples,
                         ): (candidate, channel)
                         for candidate, channel in batch
                     }
@@ -1260,7 +1266,7 @@ def run_candidate_discovery(
             """SELECT target_size,growth_subscriber_min,growth_subscriber_max,growth_language,
                       growth_youtube_units_budget,growth_llm_budget_usd,
                       judge_topic_out_threshold,judge_topic_c_threshold,judge_low_confidence_max,
-                      growth_large_channel_percent
+                      growth_large_channel_percent,COALESCE(review_policy_version,'text_v1')
                FROM niches WHERE id=? AND COALESCE(growth_enabled,FALSE)=TRUE""",
             [niche_id],
         ).fetchone()
@@ -1275,6 +1281,9 @@ def run_candidate_discovery(
             "topic_c_threshold": float(settings_row[7] or .40),
             "low_confidence_max": int(settings_row[8] or 75),
             "large_percent": int(settings_row[9] if settings_row[9] is not None else 20),
+            "review_policy_version": str(
+                settings_row[10] if len(settings_row) > 10 and settings_row[10] else "text_v1"
+            ),
         }
         snapshot, member_ids, member_count = _member_context(conn, niche_id)
         excluded = _existing_exclusions(conn, niche_id)
@@ -1283,6 +1292,9 @@ def run_candidate_discovery(
                WHERE niche_id=? AND revision=? AND status='completed'
                ORDER BY created_at DESC LIMIT 1""", [niche_id, revision],
         ).fetchone()
+        if completed:
+            return _json(completed[0], {})
+        admin_examples = recent_admin_decisions(conn, niche_id, limit=20)
         spent = conn.execute(
             """SELECT COALESCE(SUM(youtube_units),0),COALESCE(SUM(llm_cost_usd),0)
                FROM niche_growth_runs WHERE niche_id=? AND revision=? AND status='failed'""",
@@ -1292,8 +1304,6 @@ def run_candidate_discovery(
         dense_topics = _dense_accepted_topics(conn, niche_id)
     finally:
         conn.close()
-    if completed:
-        return _json(completed[0], {})
     conn = get_db_readonly()
     try:
         size_rechecks = _size_recheck_candidates(conn, niche_id)
@@ -1340,6 +1350,7 @@ def run_candidate_discovery(
         "low_confidence_max": settings["low_confidence_max"],
         "subscriber_min": 1000,
         "subscriber_max": 100000,
+        "review_policy_version": settings["review_policy_version"],
     }
     try:
         if member_count >= settings["target_size"]:
@@ -1393,7 +1404,7 @@ def run_candidate_discovery(
                     progress(stage="judging", current=report["reevaluation"]["judged"], total=len(survivors),
                              message="Judging size re-evaluation candidates")
                 evaluated_channel, result, size_ok, active_ok = _evaluate_channel(
-                    channel["channel_id"], identity, decision_settings, channel,
+                    channel["channel_id"], identity, decision_settings, channel, admin_examples,
                 )
                 cost = float(result.get("cost_usd") or 0)
                 budget.add_llm(cost)
@@ -1604,7 +1615,7 @@ def run_candidate_discovery(
                              message=f"Round {round_number}: judging {judged}/{len(survivors)}")
                 with ThreadPoolExecutor(max_workers=JUDGE_CONCURRENCY, thread_name_prefix="niche-candidate") as executor:
                     futures = {executor.submit(_evaluate_channel, channel["channel_id"], identity,
-                                               decision_settings, channel): (candidate, channel)
+                                               decision_settings, channel, admin_examples): (candidate, channel)
                                for candidate, channel in batch}
                     for future in as_completed(futures):
                         candidate, channel = futures[future]
