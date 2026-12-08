@@ -9,6 +9,7 @@ from flask import abort, current_app, redirect, render_template, request, url_fo
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.services.blog_articles import (
+    compute_reading_time_minutes,
     ensure_default_blog_articles_seeded,
     get_published_blog_article_by_slug,
     increment_blog_article_view_count,
@@ -48,6 +49,7 @@ def _iso_utc(value: Any) -> str:
 
 def _serialize_article(article: dict[str, Any]) -> dict[str, Any]:
     article = dict(article)
+    article["reading_time"] = compute_reading_time_minutes(article.get("content"))
     published_at = article["published_at"]
     updated_at = article.get("content_updated_at") or article.get("updated_at")
     article["published_on_iso"] = _iso_utc(published_at)

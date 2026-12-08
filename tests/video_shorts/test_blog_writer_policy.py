@@ -329,6 +329,19 @@ def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
     assert "Never create a second cards block" in designer
 
 
+def test_writer_prompt_uses_flexible_word_target_only_for_semrush_topics():
+    semrush = blog_pipeline._writer_prompt({"source_type": "semrush"})
+    other = blog_pipeline._writer_prompt({"source_type": "llm"})
+    rule = (
+        "700–1,300 words, only as long as the topic needs; never repeat the same point "
+        "or add filler to reach a length."
+    )
+
+    assert rule in semrush
+    assert rule not in other
+    assert other == blog_pipeline._writer_prompt()
+
+
 def test_semrush_cards_check_accepts_the_standard_topic_specific_block():
     content = """## Where Minti Studio helps
 

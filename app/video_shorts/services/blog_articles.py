@@ -52,6 +52,17 @@ def _normalize_reading_time(value: Any) -> Optional[int]:
     return parsed if parsed > 0 else None
 
 
+def compute_reading_time_minutes(content_md: Any) -> int:
+    """Estimate current article reading time from Markdown at about 230 words/minute."""
+    text = str(content_md or "")
+    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    text = re.sub(r"!\[[^\]]*\]\([^)]+\)", " ", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"[#>*_`|:-]+", " ", text)
+    word_count = len(re.findall(r"\b[\w'-]+\b", text))
+    return max(1, (word_count + 229) // 230)
+
+
 def _normalize_datetime(value: Any) -> Optional[datetime]:
     if value is None:
         return None

@@ -2094,7 +2094,10 @@ def _code_checks(
     if re.search(r"<(iframe|script|style|div|span|img)\b", content, flags=re.I):
         blocking_issues.append("raw HTML is not allowed except IMAGE comments")
     word_count = _word_count(content)
-    if word_count < 1100 or word_count > 2000:
+    if str((topic or {}).get("source_type") or "").strip().lower() == "semrush":
+        if word_count < 700 or word_count > 1300:
+            fix_items.append(f"word count {word_count} is outside 700-1300")
+    elif word_count < 1100 or word_count > 2000:
         fix_items.append(f"word count {word_count} is outside 1100-2000")
     allowed_urls = _internal_link_urls(published) | {CTA_URL}
     for url in _article_links(content):
@@ -2843,8 +2846,14 @@ def run_images_for_existing_draft(*, run_id: int, article_id: int, low_medium_te
     return {"status": image_status, "article_id": article_id, "run_id": run_id, "images": image_output, "image_cost_usd": str(image_cost)}
 
 
-def _writer_prompt() -> str:
-    return f"""You are the Minti Studio blog Writer. Return strict JSON only. Write original, practical long-form blog content for the supplied topic. Use the stable context as binding instructions.
+def _writer_prompt(topic: dict[str, Any] | None = None) -> str:
+    semrush_length_rule = ""
+    if str((topic or {}).get("source_type") or "").strip().lower() == "semrush":
+        semrush_length_rule = (
+            "\nFor this Semrush topic, write 700–1,300 words, only as long as the topic needs; "
+            "never repeat the same point or add filler to reach a length."
+        )
+    return f"""You are the Minti Studio blog Writer. Return strict JSON only. Write original, practical long-form blog content for the supplied topic. Use the stable context as binding instructions.{semrush_length_rule}
 
 Required JSON keys: title, slug, summary, content_md, meta_title, meta_description, reading_time, faq, cover, visuals.
 The article title must equal topic.title exactly. Never rewrite, lengthen, subtitle, or improve it. The page template renders the single H1, so never put an H1 or a title line in content_md and never repeat the summary/excerpt as the opening body line. Topic titles already follow the scout's plain search-style rules, contain the cluster search phrase, avoid poetic wording, and stay near 70 characters.
@@ -3263,7 +3272,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                 ),
             },
         }
-        article, cost = _call_stage(state, "writer", BLOG_MODEL_WRITER, _writer_prompt(), user_base)
+        article, cost = _call_stage(state, "writer", BLOG_MODEL_WRITER, _writer_prompt(topic), user_base)
         writer_schema_violations = _writer_schema_violations(article, screenshots)
         writer_retry_notes: list[str] = []
         if writer_schema_violations:
@@ -3276,7 +3285,9 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                     "IMAGE/component placements needed to satisfy these schema violations."
                 ),
             }
-            article, retry_cost = _call_stage(state, "writer_retry", BLOG_MODEL_WRITER, _writer_prompt(), retry_payload)
+            article, retry_cost = _call_stage(
+                state, "writer_retry", BLOG_MODEL_WRITER, _writer_prompt(topic), retry_payload
+            )
             cost += retry_cost
             retry_violations = _writer_schema_violations(article, screenshots)
             writer_retry_notes = [f"writer schema retry: {item}" for item in writer_schema_violations]
