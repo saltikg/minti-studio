@@ -52,6 +52,12 @@ def test_compact_number():
     assert customer_niche.compact_number(999) == "999"
 
 
+def test_cohort_options_never_falls_back_when_latest_settled_week_is_empty():
+    assert customer_niche._cohort_options(["2026-11-16"], date(2026, 12, 7)) == [
+        "2026-11-23", "2026-11-16",
+    ]
+
+
 def test_rank_row_uses_dash_for_zero_views_and_ratio():
     row = customer_niche._display_rank_row({
         "youtube_channel_id": "UC-ZERO", "title": "Zero Views",
@@ -165,7 +171,7 @@ def test_condensed_ladder_includes_nearby_future_and_dot_gaps():
     assert len(named) == 7
 
 
-def test_brand_niche_uses_expected_empty_cohort_and_counts_only_peers(monkeypatch):
+def test_niche_uses_expected_empty_cohort_and_counts_only_peers(monkeypatch):
     rows = [
         {"youtube_channel_id": "UC-OWN", "title": "Own", "subscriber_count": 500,
          "added_by": "system"},

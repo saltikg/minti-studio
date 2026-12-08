@@ -106,6 +106,13 @@ def test_weekly_refresh_due_monday_after_four_pacific():
     assert not niche_outliers.weekly_refresh_due(due, "2026-11-30T12:01:00Z")
 
 
+def test_weekly_refresh_remains_due_after_monday_until_current_cycle_completes():
+    tuesday = datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc)
+
+    assert niche_outliers.weekly_refresh_due(tuesday, "2026-11-30T12:01:00Z")
+    assert not niche_outliers.weekly_refresh_due(tuesday, "2026-12-07T12:01:00Z")
+
+
 def test_daily_early_refresh_runs_once_after_four_pacific():
     before = datetime(2026, 11, 28, 11, 59, tzinfo=timezone.utc)
     due = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)

@@ -125,7 +125,7 @@
           {% endfor %}
         </div>
       {% else %}
-        <p class="customer-niche-muted">No standout Shorts last week ({{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}).</p>
+        <p class="customer-niche-muted">No standout Shorts this week ({{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}).</p>
       {% endif %}
       {% if niche_page.pattern %}<p class="customer-niche-pattern mt-4 mb-3">{{ niche_page.pattern }}</p>{% endif %}
       {% if niche_page.selected_cohort %}<p class="customer-niche-muted small mb-0">Shorts posted {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}, measured after 7+ days · next update {{ niche_page.next_update_display }}</p>{% endif %}

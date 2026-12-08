@@ -137,14 +137,17 @@ def _maintenance_loop(app, stop_event: threading.Event) -> None:
         try:
             result = niche_outliers.run_weekly_refresh_if_due()
             if result:
-                app.logger.info(
-                    "Weekly niche outlier refresh complete as_of=%s units=%s "
-                    "eligible_channels=%s outliers=%s",
-                    result.get("as_of"),
-                    result.get("units_used"),
-                    result.get("channels_with_3_shorts"),
-                    result.get("outlier_count"),
-                )
+                failed = result.get("failed") or []
+                if failed:
+                    app.logger.error(
+                        "ALERT weekly niche refresh incomplete as_of=%s failed=%s",
+                        result.get("as_of"), ",".join(failed),
+                    )
+                else:
+                    app.logger.info(
+                        "Weekly niche refresh complete as_of=%s attempted=%s",
+                        result.get("as_of"), result.get("attempted", 0),
+                    )
         except Exception:
             app.logger.exception("Weekly niche outlier refresh failed")
         try:

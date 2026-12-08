@@ -51,6 +51,12 @@ def _weekly_cohort_start(value: date) -> date:
     return value - timedelta(days=value.weekday() + 14)
 
 
+def _cohort_options(cohorts: list[str], today: date) -> list[str]:
+    """Include the settled week even when it has no qualifying winner rows."""
+    expected = _weekly_cohort_start(today).isoformat()
+    return sorted({*cohorts, expected}, reverse=True)
+
+
 def _date_display(value: Any) -> str:
     if not value:
         return "Not updated yet"
@@ -288,9 +294,9 @@ def load_customer_niche_page(
 
     build = niche_build_status(conn, niche["id"]) if is_brand_owned else {"building": False}
     cohorts = list_niche_cohorts(conn, niche["id"])
-    if is_brand_owned:
-        expected_cohort = _weekly_cohort_start(_pacific_today()).isoformat()
-        cohorts = sorted({*cohorts, expected_cohort}, reverse=True)
+    # Always anchor the customer view to the latest settled week, even when
+    # that week produced zero qualifying winners (and therefore no DB rows).
+    cohorts = _cohort_options(cohorts, _pacific_today())
     selected_cohort = cohort_start if cohort_start in cohorts else (cohorts[0] if cohorts else "")
     as_of, outlier_rows = load_latest_niche_outliers(
         conn, niche["id"], cohort_start=selected_cohort, signal_type="weekly"

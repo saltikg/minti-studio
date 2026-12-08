@@ -242,13 +242,27 @@ def refresh_niche_outlier_cache(
                 }
                 if page_token:
                     params["pageToken"] = page_token
-                payload = _youtube_get(
-                    session,
-                    quota,
-                    "playlistItems",
-                    "playlistItems.list",
-                    params,
-                )
+                try:
+                    payload = _youtube_get(
+                        session,
+                        quota,
+                        "playlistItems",
+                        "playlistItems.list",
+                        params,
+                    )
+                except NicheOutlierError as exc:
+                    # Deleted/closed channels can leave an uploads playlist ID
+                    # that returns 404. One stale member must not abort the
+                    # weekly refresh for every other channel in the niche.
+                    if page_index == 0 and "playlistNotFound" in str(exc):
+                        logger.warning(
+                            "Skipping missing uploads playlist niche=%s channel=%s",
+                            niche,
+                            channel_id,
+                        )
+                        uploads[channel_id] = []
+                        break
+                    raise
                 _store_api_cache(
                     root / "uploads" / channel_id / f"page_{page_index:04d}.json",
                     params,
@@ -1277,12 +1291,67 @@ def weekly_refresh_due(now: datetime | None = None, last_completed_at: Any = Non
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
     now_pt = instant.astimezone(PACIFIC)
-    if now_pt.weekday() != 0 or now_pt.hour < 4:
+    cycle_monday = now_pt.date() - timedelta(days=now_pt.weekday())
+    due_at = datetime.combine(cycle_monday, time(hour=4), tzinfo=PACIFIC)
+    if now_pt < due_at:
         return False
     if last_completed_at is None:
         return True
     completed = _parse_timestamp(last_completed_at)
-    return completed is None or completed.astimezone(PACIFIC).date() != now_pt.date()
+    return completed is None or completed.astimezone(PACIFIC) < due_at
+
+
+def _weekly_niche_state_name(niche_slug: str) -> str:
+    return f"{SCHEDULER_STATE_NAME}:{niche_slug}"
+
+
+def _set_scheduler_state(name: str, worker_id: str) -> None:
+    conn = get_db()
+    try:
+        conn.execute(
+            """INSERT INTO shorts_scheduler_state(name,last_tick_at,last_worker_id,updated_at)
+               VALUES(?,CURRENT_TIMESTAMP,?,CURRENT_TIMESTAMP)
+               ON CONFLICT(name) DO UPDATE SET last_tick_at=EXCLUDED.last_tick_at,
+               last_worker_id=EXCLUDED.last_worker_id,updated_at=CURRENT_TIMESTAMP""",
+            [name, worker_id],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _alert_weekly_refresh_failure(niche_slug: str, cycle_date: date, error: Any) -> None:
+    """Email admins once per niche/cycle; the state row is the alert cooldown."""
+    alert_name = f"{SCHEDULER_STATE_NAME}:alert:{cycle_date.isoformat()}:{niche_slug}"
+    conn = get_db()
+    try:
+        claimed = conn.execute(
+            """INSERT INTO shorts_scheduler_state(name,last_tick_at,last_worker_id,updated_at)
+               VALUES(?,CURRENT_TIMESTAMP,'niche_outlier_weekly_alert',CURRENT_TIMESTAMP)
+               ON CONFLICT(name) DO NOTHING RETURNING name""",
+            [alert_name],
+        ).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    if not claimed:
+        return
+    try:
+        from app.video_shorts.services.email_verification import send_resend_email
+
+        message = (
+            f"Weekly niche refresh failed for {niche_slug} in cycle "
+            f"{cycle_date.isoformat()}: {error}"
+        )
+        send_resend_email(
+            to_email=(os.getenv("ADMIN_NOTIFICATION_EMAIL") or "info@mintistudio.com").strip(),
+            subject=f"Minti niche refresh failed: {niche_slug}",
+            html=f"<p>{message}</p>",
+            text=message,
+            error_message="Niche refresh alert could not be sent.",
+        )
+    except Exception:
+        logger.exception("Weekly niche refresh alert failed niche=%s", niche_slug)
 
 
 def daily_early_refresh_due(now: datetime | None = None, last_completed_at: Any = None) -> bool:
@@ -1340,58 +1409,37 @@ def _run_daily_early_refresh(instant: datetime) -> dict[str, Any] | None:
 
 def run_weekly_refresh_if_due(now: datetime | None = None) -> dict[str, Any] | None:
     instant = now or datetime.now(timezone.utc)
-    conn = get_db_readonly()
-    try:
-        state = conn.execute(
-            "SELECT last_tick_at FROM shorts_scheduler_state WHERE name = ? LIMIT 1",
-            [SCHEDULER_STATE_NAME],
-        ).fetchone()
-    finally:
-        conn.close()
-    if not weekly_refresh_due(instant, state[0] if state else None):
+    if not weekly_refresh_due(instant, None):
         return _run_daily_early_refresh(instant)
     as_of = instant.astimezone(PACIFIC).date()
-    # Claim the weekly attempt before making API calls. A failed run must not
-    # retry every scheduler minute and consume another 500-unit allowance.
-    conn = get_db()
-    try:
-        conn.execute(
-            """
-            INSERT INTO shorts_scheduler_state (name, last_tick_at, last_worker_id, updated_at)
-            VALUES (?, CURRENT_TIMESTAMP, 'niche_outlier_weekly_started', CURRENT_TIMESTAMP)
-            ON CONFLICT (name) DO UPDATE SET
-                last_tick_at = EXCLUDED.last_tick_at,
-                last_worker_id = EXCLUDED.last_worker_id,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            [SCHEDULER_STATE_NAME],
-        )
-        conn.execute(
-            """INSERT INTO shorts_scheduler_state(name,last_tick_at,last_worker_id,updated_at)
-               VALUES(?,CURRENT_TIMESTAMP,'niche_early_daily_complete',CURRENT_TIMESTAMP)
-               ON CONFLICT(name) DO UPDATE SET last_tick_at=EXCLUDED.last_tick_at,
-               last_worker_id=EXCLUDED.last_worker_id,updated_at=CURRENT_TIMESTAMP""",
-            [DAILY_STATE_NAME],
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    cycle_date = as_of - timedelta(days=as_of.weekday())
     conn = get_db_readonly()
     try:
-        niche_slugs = [
-            str(row[0]) for row in conn.execute(
+        niche_rows = conn.execute(
                 """
-                SELECT n.slug FROM niches n
+                SELECT n.slug,state.last_tick_at,state.last_worker_id FROM niches n
+                LEFT JOIN shorts_scheduler_state state ON state.name=(? || n.slug)
                 WHERE COALESCE(n.status, 'active') = 'active'
                   AND EXISTS (SELECT 1 FROM niche_channels nc WHERE nc.niche_id = n.id)
                 ORDER BY n.id
-                """
+                """,
+                [f"{SCHEDULER_STATE_NAME}:"],
             ).fetchall()
-        ]
     finally:
         conn.close()
+    pending_slugs = [
+        str(row[0]) for row in niche_rows
+        if str(row[2] or "") != "niche_outlier_weekly_complete"
+        or weekly_refresh_due(instant, row[1])
+    ]
+    if not pending_slugs:
+        return _run_daily_early_refresh(instant)
+    _set_scheduler_state(SCHEDULER_STATE_NAME, "niche_outlier_weekly_started")
+    _set_scheduler_state(DAILY_STATE_NAME, "niche_early_daily_complete")
     results: dict[str, Any] = {}
-    for niche_slug in niche_slugs:
+    for niche_slug in pending_slugs:
+        state_name = _weekly_niche_state_name(niche_slug)
+        _set_scheduler_state(state_name, "niche_outlier_weekly_started")
         try:
             result = refresh_compute_and_persist(niche_slug, as_of)
             topic_usage = classify_niche_outlier_topics(result)
@@ -1404,32 +1452,38 @@ def run_weekly_refresh_if_due(now: datetime | None = None) -> dict[str, Any] | N
             if pattern:
                 persist_niche_outlier_pattern(pattern)
                 result["pattern"] = pattern
-            from app.video_shorts.services.niche_rising_topics import (
-                compute_and_persist_rising_topics,
-            )
-            result["rising_topics"] = compute_and_persist_rising_topics(niche_slug)
-            from app.video_shorts.services.niche_short_ideas import enqueue_niche_short_ideas
-            result["short_ideas_job"] = enqueue_niche_short_ideas(
-                niche_slug, run_key=as_of.isoformat()
-            )
+            warnings = []
+            try:
+                from app.video_shorts.services.niche_rising_topics import (
+                    compute_and_persist_rising_topics,
+                )
+                result["rising_topics"] = compute_and_persist_rising_topics(niche_slug)
+            except Exception as exc:
+                logger.exception("Weekly niche rising topics failed niche=%s", niche_slug)
+                warnings.append(f"rising_topics: {exc}")
+            try:
+                from app.video_shorts.services.niche_short_ideas import enqueue_niche_short_ideas
+                result["short_ideas_job"] = enqueue_niche_short_ideas(
+                    niche_slug, run_key=as_of.isoformat()
+                )
+            except Exception as exc:
+                logger.exception("Weekly niche ideas enqueue failed niche=%s", niche_slug)
+                warnings.append(f"short_ideas: {exc}")
+            if warnings:
+                result["warnings"] = warnings
             results[niche_slug] = result
+            _set_scheduler_state(state_name, "niche_outlier_weekly_complete")
         except Exception as exc:
-            logger.exception("Weekly niche outlier refresh failed niche=%s: %s", niche_slug, exc)
+            logger.exception("ALERT weekly niche outlier refresh failed niche=%s: %s", niche_slug, exc)
             results[niche_slug] = {"error": str(exc)}
-    conn = get_db()
-    try:
-        conn.execute(
-            """
-            INSERT INTO shorts_scheduler_state (name, last_tick_at, last_worker_id, updated_at)
-            VALUES (?, CURRENT_TIMESTAMP, 'niche_outlier_weekly_complete', CURRENT_TIMESTAMP)
-            ON CONFLICT (name) DO UPDATE SET
-                last_tick_at = EXCLUDED.last_tick_at,
-                last_worker_id = EXCLUDED.last_worker_id,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            [SCHEDULER_STATE_NAME],
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    return {"as_of": as_of.isoformat(), "niches": results}
+            _set_scheduler_state(state_name, "niche_outlier_weekly_failed")
+            _alert_weekly_refresh_failure(niche_slug, cycle_date, exc)
+    failed = sorted(slug for slug, value in results.items() if value.get("error"))
+    _set_scheduler_state(
+        SCHEDULER_STATE_NAME,
+        "niche_outlier_weekly_incomplete" if failed else "niche_outlier_weekly_complete",
+    )
+    return {
+        "as_of": as_of.isoformat(), "niches": results,
+        "attempted": len(pending_slugs), "failed": failed,
+    }
