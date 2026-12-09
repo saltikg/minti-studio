@@ -418,6 +418,45 @@ def test_force_copy_uses_saved_default_instead_of_existing_video_values(monkeypa
     assert conn.updated["subtitle_preset"] == "podcast"
 
 
+def test_force_copy_never_inherits_crop_box_or_lock(monkeypatch):
+    current = {
+        "layout_mode": "auto",
+        "crop_aspect": "portrait",
+        "crop_locked": False,
+        "crop_x_ratio": 0.41,
+        "crop_y_ratio": 0.0,
+        "crop_w_ratio": 0.316406,
+        "crop_h_ratio": 1.0,
+    }
+    saved = {
+        "layout_mode": "auto",
+        "crop_aspect": "portrait",
+        "crop_locked": True,
+        "crop_x_ratio": 0.11,
+        "crop_y_ratio": 0.0,
+        "crop_w_ratio": 0.316406,
+        "crop_h_ratio": 1.0,
+    }
+    conn = _DesignDefaultsConnection(current)
+    monkeypatch.setattr(generation, "get_db", lambda: conn)
+    monkeypatch.setattr(generation, "_ensure_video_crop_schema", lambda _conn: set(current))
+    monkeypatch.setattr(generation, "table_columns", lambda _conn, _table: set(current))
+
+    generation.apply_short_editor_defaults_to_video_if_null(
+        owner_user_id="owner-1",
+        brand_id="brand-1",
+        video_pk=9002,
+        force=True,
+        defaults_override=saved,
+    )
+
+    assert conn.updated["layout_mode"] == "auto"
+    assert conn.updated["crop_aspect"] == "portrait"
+    assert "crop_locked" not in conn.updated
+    assert "crop_x_ratio" not in conn.updated
+    assert "crop_w_ratio" not in conn.updated
+
+
 def test_saved_render_snapshot_hash_detects_design_change():
     base = {
         "plan_index": 4,

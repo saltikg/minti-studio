@@ -414,7 +414,7 @@ def test_manual_custom_caption_position_is_unchanged() -> None:
 
 def test_default_locked_crop_is_not_a_manual_reframe_and_tracks_face(tmp_path: Path) -> None:
     assert not compositor._has_manual_reframe(
-        crop_locked=True,
+        user_reframed=False,
         crop_x=0.0,
         crop_y=0.0,
         crop_w=1.0,
@@ -465,7 +465,7 @@ def test_default_locked_crop_is_not_a_manual_reframe_and_tracks_face(tmp_path: P
 def test_locked_non_default_crop_is_manual_and_preserved_exactly() -> None:
     manual = (0.11, 0.07, 0.42, 0.81)
     assert compositor._has_manual_reframe(
-        crop_locked=True,
+        user_reframed=True,
         crop_x=manual[0],
         crop_y=manual[1],
         crop_w=manual[2],
@@ -482,6 +482,67 @@ def test_locked_non_default_crop_is_manual_and_preserved_exactly() -> None:
         target_width=1080,
         target_height=1920,
     ) == manual
+
+
+def test_inherited_locked_crop_tracks_and_keeps_detected_face_margin(tmp_path: Path) -> None:
+    assert not compositor._has_manual_reframe(
+        user_reframed=False,
+        crop_x=0.277778,
+        crop_y=0.0,
+        crop_w=0.316667,
+        crop_h=0.997537,
+    )
+    track_path = tmp_path / "moving_track.json"
+    track_path.write_text(
+        json.dumps([
+            {
+                "t": 0.0,
+                "cx_ratio": 0.49,
+                "cy_ratio": 0.35,
+                "w_ratio": 0.16,
+                "h_ratio": 0.4,
+                "detected_cx_ratio": 0.49,
+                "detected_w_ratio": 0.16,
+            },
+            {
+                "t": 0.5,
+                "cx_ratio": 0.55,
+                "cy_ratio": 0.35,
+                "w_ratio": 0.16,
+                "h_ratio": 0.4,
+                "detected_cx_ratio": 0.55,
+                "detected_w_ratio": 0.16,
+            },
+        ]),
+        encoding="utf-8",
+    )
+    points = compositor._load_face_track_points(
+        track_path,
+        clip_start=0.0,
+        crop_w=0.316667,
+        crop_h=0.997537,
+    )
+    assert points[1]["x"] > points[0]["x"]
+    margin = 0.316667 * compositor.FACE_AWARE_FILL_FACE_SIDE_MARGIN
+    for point in points:
+        face_left = point["detected_cx"] - point["detected_w"] / 2.0
+        face_right = point["detected_cx"] + point["detected_w"] / 2.0
+        assert face_left >= point["x"] + margin - 1e-6
+        assert face_right <= point["x"] + 0.316667 - margin + 1e-6
+
+
+def test_missing_track_rows_leave_a_stale_crop_and_ease_to_neutral() -> None:
+    points = compositor._stabilize_face_track_crop(
+        [
+            {"t": 0.0, "cx": 0.75, "cy": 0.4, "w": 0.12, "h": 0.3, "found": True},
+            {"t": 1.5, "cx": 0.75, "cy": 0.4, "w": 0.12, "h": 0.3, "found": False},
+            {"t": 2.0, "cx": 0.75, "cy": 0.4, "w": 0.12, "h": 0.3, "found": False},
+        ],
+        crop_w=0.32,
+        crop_h=1.0,
+    )
+    assert points[1]["x"] < points[0]["x"]
+    assert points[2]["x"] < points[1]["x"]
 
 
 def test_no_track_keeps_existing_center_fill_fallback() -> None:

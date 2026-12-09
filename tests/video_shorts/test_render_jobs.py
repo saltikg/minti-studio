@@ -1836,9 +1836,10 @@ def test_admin_save_editor_default_is_video_tenant_scoped(monkeypatch, tmp_path)
     assert stored_defaults["title_bg_alpha"] == 100
     assert stored_defaults["layout_mode"] == "auto"
     assert stored_defaults["crop_aspect"] == "portrait"
-    assert stored_defaults["crop_x_ratio"] == 0.36888
+    assert "crop_x_ratio" not in stored_defaults
+    assert "crop_locked" not in stored_defaults
     assert stored_defaults["background_visual_key"] == "userbg:shelley-background"
-    assert set(generation.SHORT_EDITOR_DESIGN_FIELD_NAMES) <= set(stored_defaults)
+    assert set(generation.SHORT_EDITOR_DEFAULT_FIELD_NAMES) <= set(stored_defaults)
     loaded_defaults = generation._load_short_editor_defaults(owner_id, brand_id)
     assert loaded_defaults["title_bg_color"] == "#FFFFFF"
     assert loaded_defaults["title_bg_alpha"] == 100

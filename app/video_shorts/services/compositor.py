@@ -1516,6 +1516,8 @@ def _load_face_track_points(
                 "cy": cy,
                 "w": max(0.0, min(1.0, w_ratio)),
                 "h": max(0.0, min(1.0, h_ratio)),
+                "detected_cx": row.get("detected_cx_ratio"),
+                "detected_w": row.get("detected_w_ratio"),
                 "cut": bool(row.get("cut")),
                 "found": found,
             }
@@ -1604,12 +1606,23 @@ def _stabilize_face_track_crop(
             gap_active = not found
         elif not found:
             gap_active = True
+            # Short dropouts were filled in the sampled track. Once a row is
+            # explicitly missing, do not pin the crop indefinitely to stale x.
+            neutral_x = max_x / 2.0
+            current_x += (neutral_x - current_x) * safe_ease
+            current_x = max(0.0, min(max_x, current_x))
         elif gap_active:
             # Resume on the last crop position. Subsequent detections ease toward the face.
             gap_active = False
         else:
-            face_left = cx - (face_w / 2.0)
-            face_right = cx + (face_w / 2.0)
+            try:
+                detected_cx = float(point.get("detected_cx"))
+                detected_w = max(0.0, min(1.0, float(point.get("detected_w"))))
+            except (TypeError, ValueError):
+                detected_cx = cx
+                detected_w = face_w
+            face_left = detected_cx - (detected_w / 2.0)
+            face_right = detected_cx + (detected_w / 2.0)
             safe_left = current_x + (safe_crop_w * safe_margin)
             safe_right = current_x + (safe_crop_w * (1.0 - safe_margin))
             target_x = current_x
@@ -1619,14 +1632,39 @@ def _stabilize_face_track_crop(
                 target_x = face_right - (safe_crop_w * (1.0 - safe_margin))
             target_x = max(0.0, min(max_x, target_x))
             current_x += (target_x - current_x) * safe_ease
-            # Easing may lag, but it must never leave the detected bbox outside the crop.
-            current_x = max(face_right - safe_crop_w, min(face_left, current_x))
+            # Easing may lag, but a current detection must remain inside the crop
+            # with the requested safe margin whenever the face is narrow enough.
+            margin_width = safe_crop_w * safe_margin
+            minimum_x = face_right + margin_width - safe_crop_w
+            maximum_x = face_left - margin_width
+            if minimum_x <= maximum_x:
+                current_x = max(minimum_x, min(maximum_x, current_x))
+            else:
+                current_x = max(face_right - safe_crop_w, min(face_left, current_x))
             current_x = max(0.0, min(max_x, current_x))
 
             centered_y = cy - (safe_crop_h / 2.0)
             face_top = cy - (face_h / 2.0)
             current_y = min(centered_y, face_top)
             current_y = max(0.0, min(max_y, current_y))
+
+        if found and current_x is not None:
+            try:
+                boundary_cx = float(point.get("detected_cx"))
+                boundary_w = max(0.0, min(1.0, float(point.get("detected_w"))))
+            except (TypeError, ValueError):
+                boundary_cx = cx
+                boundary_w = face_w
+            boundary_left = boundary_cx - (boundary_w / 2.0)
+            boundary_right = boundary_cx + (boundary_w / 2.0)
+            margin_width = safe_crop_w * safe_margin
+            minimum_x = boundary_right + margin_width - safe_crop_w
+            maximum_x = boundary_left - margin_width
+            if minimum_x <= maximum_x:
+                current_x = max(minimum_x, min(maximum_x, current_x))
+            else:
+                current_x = max(boundary_right - safe_crop_w, min(boundary_left, current_x))
+            current_x = max(0.0, min(max_x, current_x))
 
         point["found"] = found
         point["x"] = float(current_x)
@@ -1637,7 +1675,7 @@ def _stabilize_face_track_crop(
 
 def _has_manual_reframe(
     *,
-    crop_locked: bool,
+    user_reframed: bool,
     crop_x: float,
     crop_y: float,
     crop_w: float,
@@ -1651,7 +1689,7 @@ def _has_manual_reframe(
         and abs(float(crop_w) - 1.0) < eps
         and abs(float(crop_h) - 1.0) < eps
     )
-    return bool(crop_locked and not is_default)
+    return bool(user_reframed and not is_default)
 
 
 def _fill_crop_box_for_canvas(
@@ -5494,6 +5532,7 @@ def _compose_trimmed_with_background(
     crop_h = max(0.01, min(1.0 - crop_y, _normalize(crop_settings.get("crop_h_ratio"), 1.0)))
     split_enabled = bool(crop_settings.get("split_enabled"))
     crop_locked = bool(crop_settings.get("crop_locked"))
+    user_reframed = bool(crop_settings.get("user_reframed"))
     has_crop2 = all(
         crop_settings.get(key) is not None
         for key in ("crop2_x_ratio", "crop2_y_ratio", "crop2_w_ratio", "crop2_h_ratio")
@@ -5625,7 +5664,7 @@ def _compose_trimmed_with_background(
             {"start": 0.0, "end": float(duration), "mode": "fill", "auto_layout": False}
         ]
     manual_reframe = _has_manual_reframe(
-        crop_locked=crop_locked,
+        user_reframed=user_reframed,
         crop_x=crop_x,
         crop_y=crop_y,
         crop_w=crop_w,
@@ -5963,7 +6002,8 @@ def _compose_trimmed_with_background(
             )
         elif manual_reframe and face_track_smooth_path and not split_stack_enabled:
             current_app.logger.info(
-                "Face-track skipped: manual_reframe crop_locked=%s crop_x=%.6f crop_y=%.6f crop_w=%.6f crop_h=%.6f",
+                "Face-track skipped: manual_reframe user_reframed=%s crop_locked=%s crop_x=%.6f crop_y=%.6f crop_w=%.6f crop_h=%.6f",
+                user_reframed,
                 crop_locked,
                 crop_x,
                 crop_y,

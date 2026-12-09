@@ -592,8 +592,24 @@ SHORT_EDITOR_DESIGN_FIELD_NAMES = SHORT_EDITOR_STYLE_FIELD_NAMES + (
     "static_visual_key",
     "background_visual_key",
 )
-# Defaults and the regular Save design action intentionally share this field set.
-SHORT_EDITOR_DEFAULT_FIELD_NAMES = SHORT_EDITOR_DESIGN_FIELD_NAMES
+PER_VIDEO_CROP_FIELD_NAMES = (
+    "crop_locked",
+    "user_reframed",
+    "crop_x_ratio",
+    "crop_y_ratio",
+    "crop_w_ratio",
+    "crop_h_ratio",
+    "crop2_x_ratio",
+    "crop2_y_ratio",
+    "crop2_w_ratio",
+    "crop2_h_ratio",
+    "original_zoom_rect",
+)
+# Brand defaults may choose the layout/aspect, but never copy a source-specific
+# crop box or its manual-lock provenance to another video.
+SHORT_EDITOR_DEFAULT_FIELD_NAMES = tuple(
+    name for name in SHORT_EDITOR_DESIGN_FIELD_NAMES if name not in PER_VIDEO_CROP_FIELD_NAMES
+)
 
 _TRANSCRIBE_JOB_LOCK = threading.Lock()
 _TRANSCRIBE_JOB_STATE: Dict[int, Dict[str, Any]] = {}
@@ -3587,7 +3603,8 @@ def _preview_face_track_smooth_path(
 _PREVIEW_FACE_MIN_H_RATIO = 0.18
 _YUNET_FACE_SCORE_THRESHOLD = 0.6
 _YUNET_FACE_MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
-_FACE_TRACK_INTERPOLATE_GAP_SECONDS = 4.0
+_FACE_TRACK_INTERPOLATE_GAP_SECONDS = 1.5
+_FACE_TRACK_SHORT_DROPOUT_SECONDS = 1.0
 _FACE_TRACK_OUTLIER_DELTA = 0.09
 _FACE_TRACK_OUTLIER_NEIGHBOR_DELTA = 0.06
 _FACE_TRACK_SMOOTH_WINDOW = 5
@@ -3808,12 +3825,18 @@ def _fill_preview_face_track(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
     last_safe = _track_row_values(rows[first_found])
     for index, row in enumerate(rows):
         values = _track_row_values(row) if row.get("found") else None
+        detected_values = dict(values) if values else None
         source = "detected" if values else "held"
         if values:
             last_safe = values
         elif index < first_found:
-            values = _track_row_values(rows[first_found])
-            source = "held"
+            distance = float(rows[first_found].get("t")) - float(row.get("t"))
+            values = (
+                _track_row_values(rows[first_found])
+                if distance <= _FACE_TRACK_SHORT_DROPOUT_SECONDS
+                else None
+            )
+            source = "held" if values else "missing"
         else:
             previous_candidates = [found_index for found_index in found_indexes if found_index < index]
             next_candidates = [found_index for found_index in found_indexes if found_index > index]
@@ -3840,17 +3863,39 @@ def _fill_preview_face_track(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
                     source = "interpolated"
                     last_safe = values
                 else:
-                    values = last_safe
-                    source = "held"
+                    try:
+                        since_previous = float(row.get("t")) - float(previous_row.get("t"))
+                    except Exception:
+                        since_previous = _FACE_TRACK_SHORT_DROPOUT_SECONDS + 1.0
+                    values = last_safe if since_previous <= _FACE_TRACK_SHORT_DROPOUT_SECONDS else None
+                    source = "held" if values else "missing"
             else:
-                values = last_safe
-                source = "held"
+                previous_index = previous_candidates[-1] if previous_candidates else None
+                next_index = next_candidates[0] if next_candidates else None
+                distance = None
+                candidate_values = None
+                if previous_index is not None:
+                    distance = float(row.get("t")) - float(rows[previous_index].get("t"))
+                    candidate_values = _track_row_values(rows[previous_index])
+                elif next_index is not None:
+                    distance = float(rows[next_index].get("t")) - float(row.get("t"))
+                    candidate_values = _track_row_values(rows[next_index])
+                values = (
+                    candidate_values
+                    if distance is not None and distance <= _FACE_TRACK_SHORT_DROPOUT_SECONDS
+                    else None
+                )
+                source = "held" if values else "missing"
         filled.append(
             {
                 "t": row.get("t"),
                 **(values or {}),
                 "found": values is not None,
                 "source": source,
+                "detected_cx_ratio": (detected_values or {}).get("cx_ratio"),
+                "detected_cy_ratio": (detected_values or {}).get("cy_ratio"),
+                "detected_w_ratio": (detected_values or {}).get("w_ratio"),
+                "detected_h_ratio": (detected_values or {}).get("h_ratio"),
             }
         )
     return filled
@@ -4118,10 +4163,14 @@ def _smooth_preview_face_track_rows(
             "h_ratio": averaged["h_ratio"],
             "found": True,
             "source": source,
+            "detected_cx_ratio": row.get("detected_cx_ratio"),
+            "detected_cy_ratio": row.get("detected_cy_ratio"),
+            "detected_w_ratio": row.get("detected_w_ratio"),
+            "detected_h_ratio": row.get("detected_h_ratio"),
         }
         previous_output = averaged
         smoothed.append(smoothed_row)
-    return _lock_face_track_for_shot(smoothed)
+    return smoothed
 
 
 def _write_preview_face_track_smooth(
@@ -9777,16 +9826,6 @@ AUTO_RENDER_DESIGN_FIELD_MAP: Dict[str, str] = {
     "layout_mode": "layout_mode",
     "split_enabled": "split_enabled",
     "crop_aspect": "crop_aspect",
-    "crop_locked": "crop_locked",
-    "crop_x_ratio": "crop_x_ratio",
-    "crop_y_ratio": "crop_y_ratio",
-    "crop_w_ratio": "crop_w_ratio",
-    "crop_h_ratio": "crop_h_ratio",
-    "crop2_x_ratio": "crop2_x_ratio",
-    "crop2_y_ratio": "crop2_y_ratio",
-    "crop2_w_ratio": "crop2_w_ratio",
-    "crop2_h_ratio": "crop2_h_ratio",
-    "original_zoom_rect": "original_zoom_rect",
     "static_visual_key": "static_visual_key",
     "background_visual_key": "background_visual_key",
 }
@@ -9828,6 +9867,11 @@ def apply_short_editor_defaults_to_video_if_null(
             if defaults_override is not None
             else _load_short_editor_defaults(owner_user_id, brand_id)
         )
+        saved_defaults = {
+            name: value
+            for name, value in saved_defaults.items()
+            if name not in PER_VIDEO_CROP_FIELD_NAMES
+        }
         explicit_saved_fields = {
             name
             for name in AUTO_RENDER_DESIGN_FIELD_MAP
@@ -11241,10 +11285,12 @@ def canonical_render_settings(options: Dict[str, Any]) -> Dict[str, Any]:
             "crop2_w_ratio",
             "crop2_h_ratio",
             "crop_locked",
+            "user_reframed",
         ):
             crop_ratios.setdefault(key, None)
         crop_ratios["split_enabled"] = bool(crop_ratios.get("split_enabled"))
         crop_ratios["crop_locked"] = bool(crop_ratios.get("crop_locked"))
+        crop_ratios["user_reframed"] = bool(crop_ratios.get("user_reframed"))
         original_zoom_rect = _normalize_original_zoom_rect(crop_ratios.get("original_zoom_rect"))
         if original_zoom_rect:
             crop_ratios["original_zoom_rect"] = original_zoom_rect
@@ -11311,6 +11357,7 @@ def _video_crop_ratios_from_mapping(video: Dict[str, Any]) -> Dict[str, Any]:
             "crop2_w_ratio",
             "crop2_h_ratio",
             "crop_locked",
+            "user_reframed",
             "original_zoom_rect",
         )
         if key in video and video.get(key) is not None
@@ -14773,6 +14820,8 @@ def generate_short(video_pk):
         video_sql += ", subtitle_effect"
     if "crop_locked" in video_columns:
         video_sql += ", crop_locked"
+    if "user_reframed" in video_columns:
+        video_sql += ", user_reframed"
     if "creator_name" in video_columns:
         video_sql += ", creator_name"
     if "creator_email" in video_columns:
@@ -14829,6 +14878,8 @@ def generate_short(video_pk):
         cols.append("subtitle_effect")
     if "crop_locked" in video_columns:
         cols.append("crop_locked")
+    if "user_reframed" in video_columns:
+        cols.append("user_reframed")
     if "creator_name" in video_columns:
         cols.append("creator_name")
     if "creator_email" in video_columns:
@@ -18806,6 +18857,8 @@ def save_short_editor_defaults(video_pk: int):
     source = source or {}
     try:
         payload = _clean_short_editor_default_payload(source)
+        for name in PER_VIDEO_CROP_FIELD_NAMES:
+            payload.pop(name, None)
         raw_music_audio_id = str(source.get("music_audio_id") or "").strip()
         if raw_music_audio_id and not payload.get("music_audio_id"):
             return jsonify({"success": False, "message": "The selected music file is invalid."}), 422
@@ -19807,6 +19860,7 @@ def save_crop_area(video_pk):
                     "crop_w_ratio = ?",
                     "crop_h_ratio = ?",
                     "crop_locked = ?",
+                    "user_reframed = ?",
                 ]
             )
             update_params.extend(
@@ -19816,6 +19870,7 @@ def save_crop_area(video_pk):
                     y_val,
                     w_val,
                     h_val,
+                    True,
                     True,
                 ]
             )
@@ -19912,6 +19967,7 @@ def save_crop_area(video_pk):
             "crop_aspect": crop_aspect,
             "layout_mode": layout_mode,
             "original_zoom_rect": original_zoom_rect,
+            "user_reframed": True if should_update_crop_lock else None,
         },
     )
 
@@ -35262,6 +35318,11 @@ def save_short_settings(video_pk):
             return jsonify(success=False, message="Layout could not be saved: invalid crop aspect."), 422
         split_enabled = _normalize_optional_bool(request.form.get("split_enabled"), default=False)
         crop_locked = _normalize_optional_bool(request.form.get("crop_locked"), default=False)
+        user_reframed = (
+            _normalize_optional_bool(request.form.get("user_reframed"), default=False)
+            if "user_reframed" in form_fields
+            else None
+        )
 
         def _required_layout_ratio(name: str) -> float:
             raw_value = request.form.get(name)
@@ -35325,6 +35386,8 @@ def save_short_settings(video_pk):
             "crop_h_ratio": crop_h,
             **crop2_values,
         }
+        if user_reframed is not None:
+            layout_update_values["user_reframed"] = bool(user_reframed)
         if "original_zoom_rect" in form_fields:
             original_zoom_rect = _normalize_original_zoom_rect(request.form.get("original_zoom_rect"))
             layout_update_values["original_zoom_rect"] = (
@@ -35527,7 +35590,7 @@ def save_short_settings(video_pk):
                 params,
             )
         effective_layout_sql = """
-            SELECT layout_mode, split_enabled, crop_aspect, crop_locked,
+            SELECT layout_mode, split_enabled, crop_aspect, crop_locked, user_reframed,
                    crop_x_ratio, crop_y_ratio, crop_w_ratio, crop_h_ratio,
                    crop2_x_ratio, crop2_y_ratio, crop2_w_ratio, crop2_h_ratio
             FROM youtube_videos
@@ -35551,6 +35614,7 @@ def save_short_settings(video_pk):
                     "split_enabled",
                     "crop_aspect",
                     "crop_locked",
+                    "user_reframed",
                     "crop_x_ratio",
                     "crop_y_ratio",
                     "crop_w_ratio",
@@ -35566,6 +35630,7 @@ def save_short_settings(video_pk):
         effective_layout["layout_mode"] = _normalize_layout_mode(effective_layout.get("layout_mode"))
         effective_layout["split_enabled"] = bool(effective_layout.get("split_enabled"))
         effective_layout["crop_locked"] = bool(effective_layout.get("crop_locked"))
+        effective_layout["user_reframed"] = bool(effective_layout.get("user_reframed"))
         conn.commit()
         if "subscribe_overlay_image" in form_fields:
             _save_subscribe_overlay_key(
@@ -35915,6 +35980,8 @@ def autoclip_video(video_pk):
             crop_sql += ", overlay_shapes"
         if "caption_anchor" in crop_columns:
             crop_sql += ", caption_anchor"
+        if "user_reframed" in crop_columns:
+            crop_sql += ", user_reframed"
         crop_sql += " FROM youtube_videos WHERE video_id = ?"
         crop_params: List[Any] = [vid]
         crop_sql += " AND owner_user_id = ? AND brand_id = ?"
@@ -36309,6 +36376,7 @@ def autoclip_video(video_pk):
             layout_mode_index = None
             overlay_shapes_index = None
             caption_anchor_index = None
+            user_reframed_index = None
             if "crop_locked" in crop_columns:
                 crop_locked_index = optional_index
                 optional_index += 1
@@ -36327,6 +36395,9 @@ def autoclip_video(video_pk):
             if "caption_anchor" in crop_columns:
                 caption_anchor_index = optional_index
                 optional_index += 1
+            if "user_reframed" in crop_columns:
+                user_reframed_index = optional_index
+                optional_index += 1
             has_split_columns = len(crop_row) >= 35
             video_crop_ratios = {
                 "split_enabled": bool(crop_row[query_indexes["split_enabled"]]) if query_indexes["split_enabled"] is not None else False,
@@ -36339,6 +36410,7 @@ def autoclip_video(video_pk):
                 "crop2_w_ratio": crop_row[7] if has_split_columns else None,
                 "crop2_h_ratio": crop_row[8] if has_split_columns else None,
                 "crop_locked": bool(crop_row[crop_locked_index]) if crop_locked_index is not None else False,
+                "user_reframed": bool(crop_row[user_reframed_index]) if user_reframed_index is not None else False,
             }
             if original_zoom_rect_index is not None:
                 normalized_original_zoom_rect = _normalize_original_zoom_rect(crop_row[original_zoom_rect_index])
@@ -37515,6 +37587,7 @@ def autoclip_video(video_pk):
                 "crop2_w_ratio",
                 "crop2_h_ratio",
                 "crop_locked",
+                "user_reframed",
                 "original_zoom_rect",
             }
         }

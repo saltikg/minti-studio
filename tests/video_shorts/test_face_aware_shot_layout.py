@@ -4,6 +4,41 @@ from app.video_shorts.routes import generation
 from app.video_shorts.routes.generation import _build_shot_based_layout_segments
 
 
+def _track_row(t, cx=None):
+    return {
+        "t": t,
+        "cx_ratio": cx,
+        "cy_ratio": 0.35 if cx is not None else None,
+        "w_ratio": 0.16 if cx is not None else None,
+        "h_ratio": 0.4 if cx is not None else None,
+        "found": cx is not None,
+    }
+
+
+def test_face_track_moves_with_speaker_and_only_bridges_short_dropouts():
+    moving = generation._smooth_preview_face_track_rows([
+        _track_row(0.0, 0.40),
+        _track_row(0.5, 0.46),
+        _track_row(1.0, 0.52),
+        _track_row(1.5, 0.58),
+        _track_row(2.0, 0.64),
+    ])
+    assert moving[-1]["cx_ratio"] > moving[0]["cx_ratio"] + 0.10
+    assert moving[-1]["source"].startswith("detected")
+
+    gaps = generation._fill_preview_face_track([
+        _track_row(0.0, 0.40),
+        _track_row(0.5),
+        _track_row(1.0),
+        _track_row(1.5),
+        _track_row(2.0),
+        _track_row(2.5, 0.60),
+    ])
+    assert gaps[1]["found"] is True
+    assert gaps[2]["found"] is True
+    assert gaps[3]["found"] is False
+
+
 def test_shot_layout_votes_across_the_shot_and_switches_at_the_cut():
     samples = [
         {"t": 0.0, "face_count": 1},

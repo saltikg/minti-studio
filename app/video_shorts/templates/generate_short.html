@@ -6741,6 +6741,7 @@
       data-crop-w="{{ video.crop_w_ratio if video.crop_w_ratio is not none else '' }}"
       data-crop-h="{{ video.crop_h_ratio if video.crop_h_ratio is not none else '' }}"
       data-crop-locked="{{ '1' if video.crop_locked else '0' }}"
+      data-user-reframed="{{ '1' if video.user_reframed else '0' }}"
       data-crop2-x="{{ video.crop2_x_ratio if video.crop2_x_ratio is not none else '' }}"
       data-crop2-y="{{ video.crop2_y_ratio if video.crop2_y_ratio is not none else '' }}"
       data-crop2-w="{{ video.crop2_w_ratio if video.crop2_w_ratio is not none else '' }}"
@@ -6807,6 +6808,7 @@
         data-crop-w="{{ video.crop_w_ratio if video.crop_w_ratio is not none else '' }}"
         data-crop-h="{{ video.crop_h_ratio if video.crop_h_ratio is not none else '' }}"
         data-crop-locked="{{ '1' if video.crop_locked else '0' }}"
+        data-user-reframed="{{ '1' if video.user_reframed else '0' }}"
         data-crop2-x="{{ video.crop2_x_ratio if video.crop2_x_ratio is not none else '' }}"
         data-crop2-y="{{ video.crop2_y_ratio if video.crop2_y_ratio is not none else '' }}"
         data-crop2-w="{{ video.crop2_w_ratio if video.crop2_w_ratio is not none else '' }}"
@@ -20526,6 +20528,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let lastSinglePresetRatios = { x: 0, y: 0, w: 1, h: 1 };
   let activeSplitEnabled = false;
   let activeCropLocked = false;
+  let activeUserReframed = false;
   let cropDirty = false;
   let cropSaveInFlight = false;
   let cropperProgrammaticUpdateDepth = 0;
@@ -20697,6 +20700,7 @@ document.addEventListener("DOMContentLoaded", () => {
     crop_aspect: activeCropAspect || "landscape",
     split_enabled: !!activeSplitEnabled,
     crop_locked: !!activeCropLocked,
+    user_reframed: !!activeUserReframed,
     visual_mode: activeVisualMode || "video",
     static_visual_key: activeStaticVisualKey || "",
     background_visual_key: activeBackgroundKey || "",
@@ -20742,6 +20746,7 @@ document.addEventListener("DOMContentLoaded", () => {
       activeCropAspect = snapshot.crop_aspect || "landscape";
       activeSplitEnabled = !!snapshot.split_enabled;
       activeCropLocked = !!snapshot.crop_locked;
+      activeUserReframed = !!snapshot.user_reframed;
       activeVisualMode = snapshot.visual_mode || "video";
       activeStaticVisualKey = snapshot.static_visual_key || "";
       activeBackgroundKey = snapshot.background_visual_key || "";
@@ -21548,6 +21553,7 @@ document.addEventListener("DOMContentLoaded", () => {
       /^(pointer|mouse|touch|wheel)/.test(type)
     ) {
       userEditedCropBoxes.add(boxKey);
+      activeUserReframed = true;
       markCropDirty();
     }
   };
@@ -23923,6 +23929,8 @@ document.addEventListener("DOMContentLoaded", () => {
       || (trigger.dataset.splitEnabled || "").toLowerCase() === "true";
     activeCropLocked = (trigger.dataset.cropLocked || "").toLowerCase() === "1"
       || (trigger.dataset.cropLocked || "").toLowerCase() === "true";
+    activeUserReframed = (trigger.dataset.userReframed || "").toLowerCase() === "1"
+      || (trigger.dataset.userReframed || "").toLowerCase() === "true";
     setLayoutMode(trigger.dataset.layoutMode || "manual");
     originalZoomRect = parseOriginalZoomRect(trigger.dataset.originalZoomRect || "");
     splitDefaultsPrimed = hasStoredCrop2;
@@ -24103,6 +24111,7 @@ document.addEventListener("DOMContentLoaded", () => {
     params.set("split_enabled", getEffectiveSplitEnabled() ? "1" : "0");
     params.set("crop_aspect", activeCropAspect || "landscape");
     params.set("crop_locked", activeCropLocked ? "1" : "0");
+    params.set("user_reframed", activeUserReframed ? "1" : "0");
     params.set("crop_x_ratio", crop.x.toFixed(6));
     params.set("crop_y_ratio", crop.y.toFixed(6));
     params.set("crop_w_ratio", crop.w.toFixed(6));
@@ -24118,7 +24127,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const syncSavedLayout = (layout) => {
     const required = [
-      "layout_mode", "split_enabled", "crop_aspect", "crop_locked",
+      "layout_mode", "split_enabled", "crop_aspect", "crop_locked", "user_reframed",
       "crop_x_ratio", "crop_y_ratio", "crop_w_ratio", "crop_h_ratio",
       "crop2_x_ratio", "crop2_y_ratio", "crop2_w_ratio", "crop2_h_ratio",
     ];
@@ -24128,6 +24137,7 @@ document.addEventListener("DOMContentLoaded", () => {
     activeLayoutMode = layout.layout_mode === "auto" ? "auto" : "manual";
     activeSplitEnabled = layout.split_enabled === true;
     activeCropLocked = layout.crop_locked === true;
+    activeUserReframed = layout.user_reframed === true;
     activeCropAspect = layout.crop_aspect || "landscape";
     currentPresetRatios = normalizePresetRatios({
       x: layout.crop_x_ratio,
@@ -24147,6 +24157,7 @@ document.addEventListener("DOMContentLoaded", () => {
       trigger.dataset.layoutMode = activeLayoutMode;
       trigger.dataset.splitEnabled = activeSplitEnabled ? "1" : "0";
       trigger.dataset.cropLocked = activeCropLocked ? "1" : "0";
+      trigger.dataset.userReframed = activeUserReframed ? "1" : "0";
       trigger.dataset.cropAspect = activeCropAspect;
       trigger.dataset.cropX = currentPresetRatios.x;
       trigger.dataset.cropY = currentPresetRatios.y;
