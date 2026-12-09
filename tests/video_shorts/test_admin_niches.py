@@ -62,6 +62,7 @@ def test_admin_niche_routes_are_separate_list_detail_and_suggestions():
     assert rules["/video_shorts/admin/niches/labels/import"] == "video_shorts_bp.admin_niche_labels_import"
     assert rules["/video_shorts/admin/niches/labels/delete"] == "video_shorts_bp.admin_niche_label_delete"
     assert rules["/video_shorts/admin/niches/judges/run"] == "video_shorts_bp.admin_niche_judge_run"
+    assert rules["/video_shorts/admin/niches/customer-access"] == "video_shorts_bp.admin_niche_customer_access"
 
 
 def test_channels_tab_uses_compact_controls_and_action_menu():
@@ -74,6 +75,15 @@ def test_channels_tab_uses_compact_controls_and_action_menu():
     assert "Exclude…" in template and "Include…" in template
     assert "Apply filters" not in template
     assert 'class="niche-reason"' not in template
+    assert "const evidence={% if judge_dashboard.judgments %}{{'{'}}" in template
+    assert "const details={% if rows %}{{'{'}}" in template
+
+
+def test_customer_niche_banner_explains_explicit_opening_rule():
+    template = Path("app/video_shorts/templates/shorts_admin_niches.html").read_text()
+    assert "The customer sees this niche only after you approve members and open it." in template
+    assert "admin_niche_customer_access" in template
+    assert "Open to customer" in template
 
 
 def test_outreach_tab_has_manual_public_email_form_without_rendering_addresses():

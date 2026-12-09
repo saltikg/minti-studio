@@ -44,6 +44,7 @@ from app.video_shorts.services.niche_channel_suggestions import (
 from app.video_shorts.services.brand_owned_niches import (
     BrandNicheError,
     add_brand_niche_channel,
+    clean_niche_name,
     create_brand_niche,
     enqueue_niche_build,
     list_customer_brands,
@@ -749,7 +750,7 @@ def admin_create_customer_niche():
 @require_admin
 def admin_niche_settings():
     niche_slug = str(request.form.get("niche") or "").strip()
-    name = " ".join(str(request.form.get("name") or "").split())[:120]
+    name = clean_niche_name(request.form.get("name"))
     if not niche_slug or not name:
         abort(400)
     try:
@@ -854,6 +855,35 @@ def admin_niche_settings():
     ensure_niche_policy(niche_id, force=True)
     flash("Niche settings updated.", "success")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/customer-access", methods=["POST"])
+@require_admin
+def admin_niche_customer_access():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    action = str(request.form.get("action") or "").strip().lower()
+    if not niche_slug or action not in {"open", "close"}:
+        abort(400)
+    conn = get_db()
+    try:
+        result = conn.execute(
+            """UPDATE niches SET status=?
+               WHERE slug=? AND COALESCE(owner_type,'minti')='brand'""",
+            ["active" if action == "open" else "draft", niche_slug],
+        )
+        if result.rowcount != 1:
+            abort(404)
+        conn.commit()
+    finally:
+        conn.close()
+    flash(
+        "Niche opened to the customer." if action == "open"
+        else "Niche hidden from the customer.",
+        "success",
+    )
+    return redirect(url_for(
+        "video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings",
+    ))
 
 
 @video_shorts_bp.route("/admin/niches/identity/regenerate", methods=["POST"])

@@ -57,6 +57,13 @@ def _slug(value: str) -> str:
     return (cleaned or "customer-niche")[:70]
 
 
+def clean_niche_name(value: Any) -> str:
+    """Normalize admin-entered names and discard accidental wrapping quotes."""
+    cleaned = " ".join(str(value or "").split())
+    cleaned = cleaned.strip(" \t\r\n\"'“”‘’")
+    return " ".join(cleaned.split())[:120]
+
+
 def list_customer_brands(conn: Any, query: str = "") -> list[dict[str, str]]:
     params: list[Any] = []
     where = ""
@@ -79,7 +86,7 @@ def list_customer_brands(conn: Any, query: str = "") -> list[dict[str, str]]:
 
 
 def create_brand_niche(*, brand_id: str, name: str) -> dict[str, Any]:
-    clean_name = " ".join(str(name or "").split())[:120]
+    clean_name = clean_niche_name(name)
     if not clean_name:
         raise BrandNicheError("Enter a niche name.")
     conn = get_db()
@@ -112,7 +119,7 @@ def create_brand_niche(*, brand_id: str, name: str) -> dict[str, Any]:
                     excluded_topics,definition_version,language,target_focus,focus_options,
                     status,search_queries,shorts_views_floor,owner_type,owner_brand_id)
                    VALUES (?,?,'customer',CURRENT_TIMESTAMP,'',CAST('[]' AS JSON),CAST('[]' AS JSON),
-                           CAST('[]' AS JSON),1,'en','customer',CAST('[]' AS JSON),'active',
+                           CAST('[]' AS JSON),1,'en','customer',CAST('[]' AS JSON),'draft',
                            CAST('[]' AS JSON),1000,'brand',?) RETURNING id""",
                 [niche_slug, clean_name, brand_id],
             ).fetchone()[0]

@@ -248,6 +248,7 @@ def load_customer_niche_page(
         JOIN niches n ON n.id = b.niche_id
         WHERE CAST(b.id AS VARCHAR) = CAST(? AS VARCHAR)
           AND CAST(b.owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)
+          AND COALESCE(n.status,'active')='active'
         LIMIT 1
         """,
         [brand_id, owner_user_id],

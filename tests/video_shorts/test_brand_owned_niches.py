@@ -15,6 +15,13 @@ from app.video_shorts.services.niches import niche_views_floor
 from app.video_shorts.services import brand_niches, brand_owned_niches, niche_outliers
 
 
+def test_clean_niche_name_trims_wrapping_quotes_and_whitespace():
+    assert brand_owned_niches.clean_niche_name(
+        '  "  Dental School & Dentistry Careers  "  '
+    ) == "Dental School & Dentistry Careers"
+    assert brand_owned_niches.clean_niche_name("  Women’s Health  ") == "Women’s Health"
+
+
 def test_brand_owned_niche_includes_every_non_removed_channel():
     niche = {"owner_type": "brand"}
     unclassified = {

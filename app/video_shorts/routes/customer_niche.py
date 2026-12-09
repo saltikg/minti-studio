@@ -56,10 +56,11 @@ def inject_customer_niche_navigation():
             return {"vs_niche_available": False, "vs_niche_url": ""}
         row = conn.execute(
             """
-            SELECT 1 FROM shorts_brands
-            WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR)
-              AND CAST(owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)
-              AND niche_id IS NOT NULL
+            SELECT 1 FROM shorts_brands b
+            JOIN niches n ON n.id=b.niche_id
+            WHERE CAST(b.id AS VARCHAR) = CAST(? AS VARCHAR)
+              AND CAST(b.owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)
+              AND COALESCE(n.status,'active')='active'
             LIMIT 1
             """,
             [brand_id, owner_user_id],
@@ -139,6 +140,7 @@ def _owned_niche_for_customer(owner_user_id: str, brand_id: str):
             """SELECT n.id FROM shorts_brands b JOIN niches n ON n.id=b.niche_id
                WHERE CAST(b.id AS VARCHAR)=CAST(? AS VARCHAR)
                  AND CAST(b.owner_user_id AS VARCHAR)=CAST(? AS VARCHAR)
+                 AND COALESCE(n.status,'active')='active'
                  AND n.owner_type='brand' AND CAST(n.owner_brand_id AS VARCHAR)=CAST(b.id AS VARCHAR)
                LIMIT 1""", [brand_id, owner_user_id],
         ).fetchone()
