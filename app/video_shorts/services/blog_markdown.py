@@ -293,7 +293,12 @@ def _is_screenshot_image(src: str, title: str) -> bool:
 
 
 def _caption_from_image(alt: str, title: str) -> str:
-    caption = re.sub(r"\s*(?:\|\|\||\[)\s*(?:screenshot|data-screenshot)\s*\]?\s*$", "", title, flags=re.I).strip()
+    caption = re.sub(
+        r"\s*(?:\|\|\||\[)\s*(?:screenshot|data-screenshot|graphic|generate)\s*\]?\s*$",
+        "",
+        title,
+        flags=re.I,
+    ).strip()
     if caption.lower() in _PLACEHOLDER_ALT_VALUES:
         return ""
     if not caption and alt.lower().strip() in _PLACEHOLDER_ALT_VALUES:

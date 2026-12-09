@@ -107,6 +107,16 @@ def test_existing_image_figure_and_youtube_embed_render_unchanged():
     assert '<div class="yt-embed"><iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"' in rendered
 
 
+@pytest.mark.parametrize("label", ["graphic", "screenshot", "generate"])
+def test_internal_image_type_label_is_not_rendered_in_caption(label):
+    rendered = blog_markdown.render_markdown(
+        f'![Weekly routine](/video_shorts/static/img/blog/example.png "A weekly Shorts routine [{label}]")'
+    )
+
+    assert "<figcaption>A weekly Shorts routine</figcaption>" in rendered
+    assert f"[{label}]" not in rendered
+
+
 def test_portrait_image_gets_phone_sized_figure_class():
     rendered = blog_markdown.render_markdown(
         "![Finished Short](/video_shorts/static/motion/real-short-1.jpg \"Example Short\")"
