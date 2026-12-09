@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 from flask import Flask
 
@@ -38,6 +39,47 @@ Editors find the moments, fix the cuts, and prepare Shorts for your channel.
 Paste a YouTube link and turn one recording into Shorts yourself.
 :::
 """
+
+RUN_51_FINAL_FIXTURE = """## At a glance
+
+| Channel | Best use |
+|---|---|
+| Short video | Explain one point clearly |
+
+## Why short video changes the first impression
+
+Short video lets people hear how you explain a topic.
+
+## A simple weekly workflow
+
+Record one useful talk and turn it into several Shorts.
+
+## Where Minti Studio helps
+
+Choose the workflow that fits your week.
+
+:::cards
+### Editors turn talks into Shorts {featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}
+Editors find moments, refine each clip, add captions and branding, then send every Short for your review.
+### Clip your own teaching {badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /tools/youtube-to-shorts}
+Paste a YouTube link or upload a file, then select moments in the self-serve workflow.
+:::
+
+## A practical way to think about visibility
+
+Clear teaching helps people understand your style.
+
+## Related guides
+
+- [How Busy Doctors Can Grow a YouTube Channel in One Hour a Week](/video_shorts/blog/how-busy-doctors-can-grow-a-youtube-channel-in-one-hour-a-week/)
+
+[Start free with Minti Studio](https://mintistudio.com/video_shorts/register)
+
+<!-- IMAGE_1 -->
+
+<!-- IMAGE_2 -->
+
+<!-- IMAGE_3 -->"""
 
 
 def test_writer_policy_keeps_topic_title_and_blocks_prices_and_bad_meta(monkeypatch):
@@ -79,6 +121,9 @@ def test_writer_and_reviewer_prompts_make_policy_blocking():
     assert "any price mention" in reviewer
     assert "more than one product pitch section" in reviewer
     assert "editor-led workflow and review-before-live description" in reviewer
+    assert "/autopilot, /tools/youtube-to-shorts" in reviewer
+    assert "700–1,300 words is the advisory range" in reviewer
+    assert "near-top register CTA is blocking" in reviewer
 
 
 def test_leading_title_is_removed_and_internal_labels_and_lowercase_youtube_are_blocked(monkeypatch):
@@ -326,7 +371,70 @@ def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
     assert "Each Short starts and ends on one clear point. Every week." in writer
     assert "Mark the start and end in the transcript. Minti makes the Short." in writer
     assert "the only exception to the general no-price language rule" in writer
+    assert "hard limit of 15 words" in writer
+    assert blog_pipeline.SEMRUSH_CARD_DEFAULT_BODIES[0] in writer
+    assert blog_pipeline.SEMRUSH_CARD_DEFAULT_BODIES[1] in writer
     assert "Never create a second cards block" in designer
+
+
+def test_run_51_final_output_repairs_cards_images_and_related_titles(monkeypatch):
+    monkeypatch.setattr(
+        blog_pipeline,
+        "_load_manifest",
+        lambda: [
+            {"id": "weekly-shorts-routine", "alt": "Weekly routine", "use_for": ["workflow"]},
+            {"id": "layout-auto-single", "alt": "Centered speaker", "use_for": ["layout"]},
+            {"id": "your-clips-ai-scores", "alt": "Scored clips", "use_for": ["clips"]},
+        ],
+    )
+    topic = {"source_type": "semrush", "title": "Marketing for Doctors"}
+    article = {
+        "title": topic["title"],
+        "slug": "marketing-for-doctors",
+        "summary": "A practical guide.",
+        "content_md": RUN_51_FINAL_FIXTURE,
+        "visuals": [
+            {
+                "marker": "IMAGE_1",
+                "type": "generate",
+                "screenshot_id": "weekly-shorts-routine",
+                "prompt": "Generate a weekly routine",
+            },
+            {"marker": "IMAGE_2", "type": "screenshot", "screenshot_id": "layout-auto-single"},
+            {"marker": "IMAGE_3", "type": "screenshot", "screenshot_id": "your-clips-ai-scores"},
+        ],
+    }
+    published = [
+        {
+            "url": "https://mintistudio.com/video_shorts/blog/how-busy-doctors-can-grow-a-youtube-channel-in-one-hour-a-week/",
+            "title": "Social Media for Doctors: A Simple Weekly Video Plan",
+        }
+    ]
+
+    article = blog_pipeline._apply_post_designer_repairs(article, topic, published)
+    article = blog_pipeline._normalize_article_payload(article, topic)
+
+    assert blog_pipeline.SEMRUSH_CARD_DEFAULT_BODIES[0] in article["content_md"]
+    assert blog_pipeline.SEMRUSH_CARD_DEFAULT_BODIES[1] in article["content_md"]
+    assert blog_pipeline._semrush_cards_issues(article["content_md"]) == []
+    assert "[Social Media for Doctors: A Simple Weekly Video Plan]" in article["content_md"]
+    assert [visual["type"] for visual in article["visuals"]] == ["screenshot", "screenshot", "screenshot"]
+    assert "prompt" not in article["visuals"][0]
+    assert article["content_md"].rfind("<!-- IMAGE_") < article["content_md"].rfind(blog_pipeline.CTA_URL)
+    assert not re.search(
+        r"<!--\s*IMAGE_[123]\s*-->\s*<!--\s*IMAGE_[123]\s*-->",
+        article["content_md"],
+    )
+    marker_sections = {
+        blog_pipeline._previous_h2_and_first_paragraph(article["content_md"], marker)[0]
+        for marker in blog_pipeline.IMAGE_MARKERS
+    }
+    assert len(marker_sections) == 3
+    repairs = article["visual_repairs"]
+    assert any("replaced 17-word body" in note for note in repairs)
+    assert any("forced valid screenshot_id" in note for note in repairs)
+    assert any("evenly spaced H2 section ends" in note for note in repairs)
+    assert any("related guide title" in note for note in repairs)
 
 
 def test_writer_prompt_uses_flexible_word_target_only_for_semrush_topics():

@@ -1,3 +1,5 @@
+import re
+
 import scripts.blog_pipeline as blog_pipeline
 from scripts.blog_pipeline import (
     CTA_URL,
@@ -218,11 +220,15 @@ def test_inserts_missing_placeholders_after_section_paragraphs(monkeypatch):
     assert content.count("<!-- IMAGE_2 -->") == 1
     assert content.count("<!-- IMAGE_3 -->") == 1
     assert content.index("This paragraph explains the first workflow section.") < content.index("<!-- IMAGE_1 -->")
-    assert content.index("This paragraph explains the second workflow section.") < content.index("<!-- IMAGE_2 -->")
+    assert content.index("<!-- IMAGE_1 -->") < content.index("<!-- IMAGE_2 -->") < content.index("<!-- IMAGE_3 -->")
     assert content.index("<!-- IMAGE_3 -->") < content.index("## Final CTA")
+    assert not re.search(
+        r"<!--\s*IMAGE_[123]\s*-->\s*<!--\s*IMAGE_[123]\s*-->",
+        content,
+    )
 
 
-def test_visuals_are_filled_and_screenshot_count_is_capped(monkeypatch):
+def test_visuals_are_filled_and_valid_screenshot_ids_are_preserved(monkeypatch):
     monkeypatch.setattr(
         blog_pipeline,
         "_load_manifest",
@@ -256,9 +262,8 @@ def test_visuals_are_filled_and_screenshot_count_is_capped(monkeypatch):
     )
 
     assert [visual["marker"] for visual in article["visuals"]] == ["IMAGE_1", "IMAGE_2", "IMAGE_3"]
-    assert sum(1 for visual in article["visuals"] if visual["type"] == "screenshot") == 2
-    assert article["visuals"][2]["type"] == "generate"
-    assert article["visuals"][2]["prompt"]
+    assert all(visual["type"] == "screenshot" for visual in article["visuals"])
+    assert all("prompt" not in visual for visual in article["visuals"])
 
 
 def test_empty_screenshot_id_repairs_to_relevant_available_screenshot(monkeypatch):
@@ -360,7 +365,7 @@ def test_mislabeled_flow_and_compare_screenshot_slots_are_retyped(monkeypatch):
     assert any("to compare" in note for note in article["visual_repairs"])
 
 
-def test_screenshot_cap_overflow_repairs_to_generate(monkeypatch):
+def test_valid_screenshot_ids_are_preserved_as_screenshots(monkeypatch):
     monkeypatch.setattr(
         blog_pipeline,
         "_load_manifest",
@@ -393,8 +398,8 @@ def test_screenshot_cap_overflow_repairs_to_generate(monkeypatch):
         )
     )
 
-    assert [visual["type"] for visual in article["visuals"]] == ["screenshot", "screenshot", "generate"]
-    assert "IMAGE_3: repaired screenshot slot with invalid id 'c' to generate" in article["visual_repairs"]
+    assert [visual["type"] for visual in article["visuals"]] == ["screenshot", "screenshot", "screenshot"]
+    assert all("prompt" not in visual for visual in article["visuals"])
 
 
 def test_extra_generate_slot_is_removed_when_no_screenshot_fits(monkeypatch):

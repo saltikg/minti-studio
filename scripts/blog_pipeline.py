@@ -115,6 +115,10 @@ IMAGE_PLACEHOLDER_VARIANT_RE = re.compile(
     r"\[\s*IMAGE_([123])\s*\]|"
     r"(?<![A-Za-z0-9_])IMAGE_([123])(?![A-Za-z0-9_])"
 )
+SEMRUSH_CARD_DEFAULT_BODIES = (
+    "Our editors cut your talks into Shorts. You review each one before it goes live.",
+    "Paste a YouTube link, pick your best moments, and export captioned Shorts yourself.",
+)
 COVER_ARCHETYPE_LABELS = {
     "A": "Object still life, no people",
     "B": "Workflow landscape, no people",
@@ -266,11 +270,20 @@ def _candidate_h2_indexes(lines: list[str]) -> list[int]:
 
 def _insert_position_after_first_paragraph(lines: list[str], start_index: int) -> int:
     index = start_index + 1
+    inside_component = False
     while index < len(lines):
         line = lines[index]
         if _is_h2(line) or _is_final_section_heading(line):
             return index
-        if _is_safe_paragraph_line(line):
+        if re.match(r"^:::[A-Za-z]", line.strip()):
+            inside_component = True
+            index += 1
+            continue
+        if inside_component and re.match(r"^:::\s*$", line.strip()):
+            inside_component = False
+            index += 1
+            continue
+        if not inside_component and _is_safe_paragraph_line(line):
             while index + 1 < len(lines) and _is_safe_paragraph_line(lines[index + 1]):
                 index += 1
             return index + 1
@@ -309,6 +322,65 @@ def _insert_missing_image_placeholders(content: str, expected_markers: tuple[str
             insertion.extend([_image_comment(marker), ""])
         lines[insert_at:insert_at] = insertion
     return "\n".join(lines).strip()
+
+
+def _redistribute_bad_image_placeholders(
+    content: str,
+    expected_markers: tuple[str, ...],
+) -> tuple[str, list[str]]:
+    source = content or ""
+    marker_matches = list(IMAGE_COMMENT_RE.finditer(source))
+    if not marker_matches:
+        return source, []
+    final_cta_index = source.rfind(CTA_URL)
+    after_cta = final_cta_index >= 0 and any(match.start() > final_cta_index for match in marker_matches)
+    adjacent = bool(re.search(r"<!--\s*IMAGE_[123]\s*-->\s*<!--\s*IMAGE_[123]\s*-->", source))
+    if not after_cta and not adjacent:
+        return source, []
+
+    lines = IMAGE_COMMENT_RE.sub("", source).splitlines()
+    lines = "\n".join(lines)
+    lines = re.sub(r"\n{3,}", "\n\n", lines).strip().splitlines()
+    final_cta_line = next((index for index in range(len(lines) - 1, -1, -1) if CTA_URL in lines[index]), len(lines))
+    h2_indexes = [index for index in _candidate_h2_indexes(lines) if index < final_cta_line]
+    if not h2_indexes:
+        return source, []
+    section_ends = [
+        min(
+            next((index for index in range(h2_index + 1, len(lines)) if _is_h2(lines[index])), len(lines)),
+            final_cta_line,
+        )
+        for h2_index in h2_indexes
+    ]
+    section_ends = sorted(set(section_ends))
+    placement_slots = section_ends
+    if len(placement_slots) < len(expected_markers):
+        paragraph_slots = [_insert_position_after_first_paragraph(lines, index) for index in h2_indexes]
+        placement_slots = sorted(set(section_ends + paragraph_slots))
+    marker_count = len(expected_markers)
+    if marker_count == 1:
+        selected_ends = [placement_slots[len(placement_slots) // 2]]
+    else:
+        selected_ends = [
+            placement_slots[int(index * (len(placement_slots) - 1) / (marker_count - 1))]
+            for index in range(marker_count)
+        ]
+    planned: dict[int, list[str]] = {}
+    for marker, insert_at in zip(expected_markers, selected_ends):
+        planned.setdefault(insert_at, []).append(marker)
+    for insert_at in sorted(planned, reverse=True):
+        insertion: list[str] = []
+        for marker in planned[insert_at]:
+            insertion.extend([_image_comment(marker), ""])
+        lines[insert_at:insert_at] = insertion
+    reasons = []
+    if after_cta:
+        reasons.append("after final CTA")
+    if adjacent:
+        reasons.append("adjacent")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip(), [
+        f"moved IMAGE markers from {' and '.join(reasons)} placement to evenly spaced H2 section ends"
+    ]
 
 
 def _previous_h2_and_first_paragraph(content: str, marker: str) -> tuple[str, str]:
@@ -699,13 +771,19 @@ def _repair_visual_slots(content: str, visuals: list[dict[str, Any]], screenshot
     for visual in visuals:
         current = dict(visual)
         marker = str(current.get("marker") or "")
+        screenshot_id = str(current.get("screenshot_id") or "").strip()
+        if screenshot_id in available_by_id and current.get("type") != "screenshot":
+            current["type"] = "screenshot"
+            current.pop("prompt", None)
+            notes.append(f"{marker}: forced valid screenshot_id '{screenshot_id}' to screenshot")
         if current.get("type") == "screenshot":
             screenshot_id = str(current.get("screenshot_id") or "").strip()
             selected = available_by_id.get(screenshot_id)
             selected_is_video = str((selected or {}).get("type") or "") == "video"
-            if selected and screenshot_count < 2 and (not selected_is_video or video_count < 1):
+            if selected:
                 screenshot_count += 1
                 video_count += int(selected_is_video)
+                current.pop("prompt", None)
                 repaired.append(current)
                 continue
             component_type = _component_type_for_marker(content, marker)
@@ -757,23 +835,7 @@ def _repair_visual_slots(content: str, visuals: list[dict[str, Any]], screenshot
                 notes.append(f"{current.get('marker')}: repaired compare slot without valid :::compare block to generate")
                 current = replacement
         component_checked.append(current)
-    capped: list[dict[str, Any]] = []
-    screenshot_count = 0
-    video_count = 0
-    for visual in component_checked:
-        current = dict(visual)
-        if current.get("type") == "screenshot":
-            screenshot_count += 1
-            manifest_item = available_by_id.get(str(current.get("screenshot_id") or "")) or {}
-            is_video = str(manifest_item.get("type") or "") == "video"
-            video_count += int(is_video)
-            if screenshot_count > 2 or video_count > 1:
-                replacement = _generated_visual_for_marker(content, str(current.get("marker") or ""))
-                replacement["caption"] = current.get("caption") or replacement["alt"]
-                cap_name = "video" if video_count > 1 else "library visual"
-                notes.append(f"{current.get('marker')}: repaired {cap_name} cap overflow to generate")
-                current = replacement
-        capped.append(current)
+    capped = component_checked
     final: list[dict[str, Any]] = []
     screenshot_count = sum(1 for visual in capped if visual.get("type") == "screenshot")
     video_count = sum(
@@ -970,6 +1032,13 @@ def _normalize_image_placeholders_and_visuals(article: dict[str, Any]) -> dict[s
     for marker in set(IMAGE_MARKERS) - set(image_markers):
         content = _strip_visual_marker(content, marker)
     content = _insert_missing_image_placeholders(content, image_markers)
+    content, distribution_notes = _redistribute_bad_image_placeholders(content, image_markers)
+    if distribution_notes:
+        existing_repairs = list(article.get("visual_repairs") or [])
+        for note in distribution_notes:
+            if note not in existing_repairs:
+                existing_repairs.append(note)
+        article["visual_repairs"] = existing_repairs
     article["content_md"] = content
     return article
 
@@ -1384,7 +1453,6 @@ def _writer_schema_violations(article: dict[str, Any], screenshots: list[dict[st
         violations.append("visual labels must be captions, never Screenshot: or Example Short: headings")
     visuals = article.get("visuals") if isinstance(article.get("visuals"), list) else []
     available_ids = {str(item.get("id") or "") for item in screenshots if item.get("id")}
-    available_by_id = {str(item.get("id") or ""): item for item in screenshots if item.get("id")}
     if len(visuals) != 3:
         violations.append(f"visuals must contain exactly 3 items before repair; got {len(visuals)}")
     seen_markers: set[str] = set()
@@ -1415,16 +1483,6 @@ def _writer_schema_violations(article: dict[str, Any], screenshots: list[dict[st
     generate_count = sum(1 for visual in visuals if isinstance(visual, dict) and visual.get("type") == "generate")
     if generate_count > 1:
         violations.append(f"generate may be used at most once before repair; got {generate_count}")
-    library_visuals = [visual for visual in visuals if isinstance(visual, dict) and visual.get("type") == "screenshot"]
-    if len(library_visuals) > 2:
-        violations.append(f"library visuals may be used at most twice; got {len(library_visuals)}")
-    video_count = sum(
-        1
-        for visual in library_visuals
-        if str((available_by_id.get(str(visual.get("screenshot_id") or "")) or {}).get("type") or "") == "video"
-    )
-    if video_count > 1:
-        violations.append(f"library videos may be used at most once; got {video_count}")
     return violations
 
 
@@ -1881,6 +1939,93 @@ def _repair_semrush_card_button_links(content: str) -> tuple[str, list[str]]:
     return repaired, repairs
 
 
+def _repair_semrush_card_body_lengths(content: str) -> tuple[str, list[str]]:
+    blocks = list(CARDS_BLOCK_RE.finditer(content or ""))
+    if len(blocks) != 1:
+        return content, []
+    block = blocks[0]
+    lines = block.group(0).splitlines()
+    heading_indexes = [index for index, line in enumerate(lines) if re.match(r"^###\s+", line)]
+    if len(heading_indexes) != 2:
+        return content, []
+    repairs: list[str] = []
+    for card_index, heading_index in reversed(list(enumerate(heading_indexes))):
+        end = heading_indexes[card_index + 1] if card_index + 1 < len(heading_indexes) else len(lines) - 1
+        body_indexes = [index for index in range(heading_index + 1, end) if lines[index].strip()]
+        if len(body_indexes) != 1:
+            continue
+        body_index = body_indexes[0]
+        body_word_count = _word_count(lines[body_index])
+        if body_word_count <= 15:
+            continue
+        lines[body_index] = SEMRUSH_CARD_DEFAULT_BODIES[card_index]
+        repairs.append(f"card {card_index + 1}: replaced {body_word_count}-word body with deterministic card fallback")
+    if not repairs:
+        return content, []
+    repairs.reverse()
+    repaired_block = "\n".join(lines)
+    return content[: block.start()] + repaired_block + content[block.end() :], repairs
+
+
+def _rewrite_related_guide_titles(
+    content: str,
+    published_articles: list[dict[str, Any]],
+) -> tuple[str, list[str]]:
+    section = re.search(
+        r"(?ms)^##\s+Related guides\s*\n(?P<body>.*?)(?=^##\s+|\Z)",
+        content or "",
+    )
+    if not section:
+        return content, []
+    titles_by_path: dict[str, str] = {}
+    for article in published_articles:
+        parsed = urlparse(str(article.get("url") or ""))
+        path = "/" + parsed.path.strip("/") + "/"
+        title = str(article.get("title") or "").strip()
+        if title:
+            titles_by_path[path] = title
+    repairs: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        label, href = match.group(1), match.group(2)
+        parsed = urlparse(href)
+        path = "/" + parsed.path.strip("/") + "/"
+        if "/video_shorts/blog/" not in path:
+            return match.group(0)
+        current_title = titles_by_path.get(path)
+        if not current_title or current_title == label:
+            return match.group(0)
+        repairs.append(f"related guide title: {label!r} -> {current_title!r}")
+        return f"[{current_title}]({href})"
+
+    body = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", replace, section.group("body"))
+    if not repairs:
+        return content, []
+    return content[: section.start("body")] + body + content[section.end("body") :], repairs
+
+
+def _apply_post_designer_repairs(
+    article: dict[str, Any],
+    topic: dict[str, Any] | None,
+    published_articles: list[dict[str, Any]],
+) -> dict[str, Any]:
+    content = str(article.get("content_md") or "")
+    repairs: list[str] = []
+    if str((topic or {}).get("source_type") or "").strip().lower() == "semrush":
+        content, card_repairs = _repair_semrush_card_body_lengths(content)
+        repairs.extend(card_repairs)
+    content, related_repairs = _rewrite_related_guide_titles(content, published_articles)
+    repairs.extend(related_repairs)
+    article["content_md"] = content
+    if repairs:
+        existing = list(article.get("visual_repairs") or [])
+        for note in repairs:
+            if note not in existing:
+                existing.append(note)
+        article["visual_repairs"] = existing
+    return article
+
+
 def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[str]:
     if str((topic or {}).get("source_type") or "").lower() != "semrush":
         return []
@@ -2056,28 +2201,19 @@ def _code_checks(
     if missing_compare:
         blocking_issues.append("compare metric numbers not found in article text: " + ", ".join(missing_compare[:4]))
     screenshot_by_id = {item["id"]: item for item in screenshots}
-    library_visual_count = 0
-    library_video_count = 0
     for visual in visuals:
         if visual.get("type") not in VISUAL_TYPES:
             fixed["visuals"] = f"repaired unknown visual type: {visual.get('type')}"
         if visual.get("type") == "screenshot":
-            library_visual_count += 1
             screenshot_id = str(visual.get("screenshot_id") or "")
             if screenshot_id not in screenshot_by_id:
                 fixed["visuals"] = f"repaired screenshot_id is unavailable or on hold: {screenshot_id}"
                 continue
             manifest_item = screenshot_by_id[screenshot_id]
-            if str(manifest_item.get("type") or "") == "video":
-                library_video_count += 1
             if screenshot_id == "autopilot-demo":
                 topic_text = " ".join(str((topic or {}).get(key) or "") for key in ("title", "primary_keyword", "brief", "intent"))
                 if not re.search(r"\b(?:autopilot|done[- ]for[- ]you)\b", topic_text, flags=re.I):
                     blocking_issues.append("autopilot video is only allowed for Autopilot or done-for-you topics")
-    if library_visual_count > 2:
-        blocking_issues.append(f"more than two library visuals ({library_visual_count})")
-    if library_video_count > 1:
-        blocking_issues.append(f"more than one library video ({library_video_count})")
     repair_notes = list(article.get("visual_repairs") or [])
     if repair_notes:
         fixed["visual_repairs"] = repair_notes
@@ -2797,7 +2933,7 @@ cover.prompt must describe only the scene: 2-4 objects, one visual idea, story, 
 cover.archetypes must be the top 3 archetype letters from stable_context.cover_archetypes that fit the topic. Code chooses the final archetype for variety; do not force one in the prose.
 visuals must contain exactly the planned items with marker values IMAGE_1, IMAGE_2, IMAGE_3. Never return more than {BLOG_MAX_VISUAL_ITEMS} visual items. Valid visual types are screenshot, flow, compare, generate.
 For type=screenshot, screenshot_id is required and must exactly match one of requirements.available_screenshots ids. These ids may represent an active screenshot, graphic, or video; inspect the listed media type and use_for values. Never leave screenshot_id empty. If none fits the section, choose flow, compare, or generate instead.
-Use at most two manifest/library visuals total and at most one manifest video. The autopilot-demo video is allowed only when the topic is specifically about Autopilot or done-for-you service. Use flow for a process/workflow and compare for metric or option comparisons. Use active library visuals for product features and finished examples. Use generate at most once per article, only when flow, compare, and an active library visual do not fit.
+Prefer at most two manifest/library visuals and at most one manifest video, but always keep a listed screenshot_id as a screenshot rather than changing it to a generated image. The autopilot-demo video is allowed only when the topic is specifically about Autopilot or done-for-you service. Use flow for a process/workflow and compare for metric or option comparisons. Use active library visuals for product features and finished examples. Use generate at most once per article, only when flow, compare, and an active library visual do not fit.
 For screenshot or generate visuals, content_md must include that marker as a standalone HTML comment such as <!-- IMAGE_1 -->. Bare IMAGE_1 text is forbidden.
 For flow or compare visuals, put the full :::flow or :::compare block directly in content_md where that visual belongs; do not also include an IMAGE comment for that slot.
 Produce exactly the visual-bearing body blocks required by the planned visuals, and no more. Do not write standalone or unplanned :::compare or :::flow blocks. One compare visual in the plan means one :::compare block in the article.
@@ -2820,7 +2956,7 @@ Always use correct brand capitalization in prose, headings, metadata, and FAQ: w
 When topic.primary_keyword is present, its exact phrase must appear naturally and case-insensitively in topic.title (the H1), meta_title, and meta_description. Return faq as 3-5 objects with question and answer keys, and include the exact primary keyword naturally in at least one FAQ question.
 When topic.primary_keyword is present, use only numbers, dates, statistics, thresholds, and platform limits that appear in topic.brief or in sources explicitly listed by that brief. Never invent a statistic or numeric claim.
 For a Semrush topic (topic.source_type is "semrush"), include one compact "at a glance" Markdown table near the top, covering rules, facts, or options and using only facts from topic.brief or its listed sources. Link every official source URL listed in topic.brief at the point where its fact is used. Use exactly one "Where Minti Studio helps" section and the final CTA; keep every other section neutral and educational and do not add any other Minti promo block.
-For that Semrush "Where Minti Studio helps" section, write exactly one introductory sentence followed by exactly one :::cards block containing exactly two cards. Card one must use {{featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}} and explain what Minti's editors do for the reader on this article's specific topic. Card two must use {{badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /tools/youtube-to-shorts}} and explain how the reader handles this article's specific task themselves in Minti. The two exact fixed meta lines are required UI labels and are the only exception to the general no-price language rule; do not add any other offer or price claim. Write a topic-specific title of about six words maximum and exactly one topic-specific body line of about 12 words maximum for each card. Never reuse the example titles "Our editors choose the cut" or "Choose the cut yourself". Never reuse the example bodies "Each Short starts and ends on one clear point. Every week." or "Mark the start and end in the transcript. Minti makes the Short." Do not put a separate :::action block after the cards. The final reader-facing section must contain only one closing sentence followed by the existing CTA Markdown link to {CTA_URL}.
+For that Semrush "Where Minti Studio helps" section, write exactly one introductory sentence followed by exactly one :::cards block containing exactly two cards. Card one must use {{featured, badge: Done for you, icon: user-check, meta: Autopilot · first month free, button: Start with Autopilot -> /autopilot}} and explain what Minti's editors do for the reader on this article's specific topic. Card two must use {{badge: Self-serve, icon: scissors, meta: Free to start, button: Try the free tool -> /tools/youtube-to-shorts}} and explain how the reader handles this article's specific task themselves in Minti. The two exact fixed meta lines are required UI labels and are the only exception to the general no-price language rule; do not add any other offer or price claim. Each card body has a hard limit of 15 words. Use these compliant fallback examples when needed: "{SEMRUSH_CARD_DEFAULT_BODIES[0]}" and "{SEMRUSH_CARD_DEFAULT_BODIES[1]}". Write a topic-specific title of about six words maximum and exactly one topic-specific body line of about 12 words maximum for each card. Never reuse the example titles "Our editors choose the cut" or "Choose the cut yourself". Never reuse the older example bodies "Each Short starts and ends on one clear point. Every week." or "Mark the start and end in the transcript. Minti makes the Short." Do not put a separate :::action block after the cards. The final reader-facing section must contain only one closing sentence followed by the existing CTA Markdown link to {CTA_URL}.
 Keep the required exact-match placements readable and natural. Outside title/H1, meta_title, meta_description, and the required FAQ question, do not repeat the keyword merely for SEO.
 In body prose, spell out small quantities as words: one, two, three. Never write constructions like "a 1 clear idea" or "a 1 private story"; write "one clear idea" or "one private story." Digits are allowed only for real data/statistics such as "10 million views", "15 videos/month", percentages, years, or component/infographic specs, not ordinary prose.
 When Minti Studio features are mentioned, tie each one to the reader's task in the same sentence; never use a comma-separated feature list.
@@ -2843,7 +2979,8 @@ Doctors-cluster safety rule: This post is about growing and operating a channel,
 
 Return JSON with total, scores, blocking_issues, fixes.
 Any deterministic check issue must be copied into blocking_issues.
-Blocking issues regardless of total score: any price mention, including a Minti Studio price, except the required fixed Semrush card meta "Autopilot · first month free"; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles or the CTA URL; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block.
+Blocking issues regardless of total score: any price mention, including a Minti Studio price, except the required fixed Semrush card meta "Autopilot · first month free"; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles, /autopilot, /tools/youtube-to-shorts, or the register CTA {CTA_URL}; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block.
+For Semrush posts, 700–1,300 words is the advisory range. The register CTA may appear only once, at the end; a near-top register CTA is blocking. The fixed /autopilot and /tools/youtube-to-shorts card buttons are allowed in the single required :::cards block.
 {image_rule}
 Facts rule: flow/compare text may only describe Minti Studio features that appear in minti_facts.md. Third-party brand features, limits, or workflow claims are allowed only when they match competitor_facts.md. Any price mention is a blocking issue. Do not allow invented metrics, features, platform logos, or unverified third-party brand claims. For Autopilot, use the editor-led workflow and review-before-live description from minti_facts.md.
 Non-blocking fix: a Minti Studio section that reads as a feature list without tying features to the reader's problem.
@@ -3488,6 +3625,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             if designer_status == "skipped":
                 designer_notification_note = "designer skipped: prose changed"
         article["content_md"] = selected_design
+        article = _apply_post_designer_repairs(article, topic, published)
 
         checks = _code_checks(article, screenshots, published, topic)
         keyword_faq_issues = _keyword_faq_issues(article, topic)
