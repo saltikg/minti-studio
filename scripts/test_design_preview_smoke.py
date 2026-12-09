@@ -1028,6 +1028,7 @@ def _assert_auto_layout_caption_drag_persists(
             "split_enabled": values.get("split_enabled") == "1",
             "crop_aspect": values.get("crop_aspect", "portrait"),
             "crop_locked": values.get("crop_locked") == "1",
+            "user_reframed": values.get("user_reframed") == "1",
         }
         for name in (
             "crop_x_ratio", "crop_y_ratio", "crop_w_ratio", "crop_h_ratio",
