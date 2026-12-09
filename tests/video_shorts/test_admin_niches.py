@@ -109,6 +109,7 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert "Outreach eligible" in template
     assert 'name="growth_youtube_units_budget"' in template
     assert 'name="growth_llm_budget_usd"' in template
+    assert 'name="growth_low_yield_threshold"' in template
     assert "Last build report" in template
     assert "Needs decision" in template
     assert "Awaiting approval" in template
@@ -119,6 +120,7 @@ def test_niche_list_has_build_guide_and_admin_scoped_persistence():
     assert "How niche building works" in template
     assert "Learning loop: Judges → Keyword generation, up to 3 rounds" in template
     assert "Target size is a ceiling" in template
+    assert "fewer than 5 audited channels" in template
     assert "More than 10% niche-check audit failures" in template
     assert "build_guide_storage_key" in template
     assert "This month’s niche AI cost" in template

@@ -28,7 +28,7 @@
     {% if key == 'judges' %}<div class="nl-flow-side">↩ Learning loop: Judges → Keyword generation, up to 3 rounds</div>{% endif %}
     {% endfor %}
   </div>
-  <div class="nl-guide-notes"><div class="nl-guide-note"><strong>Stop rule</strong><br>Target size is a ceiling. Growth completes after two consecutive low-yield builds.</div><div class="nl-guide-note"><strong>Quality alarm</strong><br>More than 10% niche-check audit failures means nothing from that build is published.</div></div>
+  <div class="nl-guide-notes"><div class="nl-guide-note"><strong>Stop rule</strong><br>Target size is a ceiling. By default, growth completes after two consecutive builds that each add fewer than 5 audited channels.</div><div class="nl-guide-note"><strong>Quality alarm</strong><br>More than 10% niche-check audit failures means nothing from that build is published.</div></div>
   <div class="nl-guide-totals"><div class="nl-guide-total">Today’s niche YouTube quota<strong>{{ build_history.daily_used }} / {{ build_history.daily_cap }}</strong></div><div class="nl-guide-total">This month’s niche AI cost<strong>${{ '%.2f'|format(build_history.month_ai_cost) }}</strong></div><div class="nl-guide-total">Awaiting admin approval<strong><a href="{{ url_for('video_shorts_bp.admin_niches', awaiting='1') }}#niches-table">{{ build_history.awaiting_approval }} channels</a></strong></div></div>
 </div></details>
 {% if request.args.get('awaiting') == '1' %}<p class="nl-helper">Showing niches with channels awaiting approval. <a class="nl-name" href="{{ url_for('video_shorts_bp.admin_niches') }}">Clear filter</a></p>{% endif %}

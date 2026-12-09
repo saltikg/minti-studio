@@ -27,20 +27,22 @@ def finalize_growth_schedule(
     conn = get_db()
     try:
         niche = conn.execute(
-            """SELECT target_size,COALESCE(growth_low_yield_streak,0)
+            """SELECT target_size,COALESCE(growth_low_yield_streak,0),
+                      COALESCE(growth_low_yield_threshold,5)
                FROM niches WHERE id=? AND COALESCE(growth_enabled,FALSE)=TRUE""",
             [niche_id],
         ).fetchone()
         if not niche:
             return {"status": "disabled"}
         target, previous_streak = int(niche[0] or 100), int(niche[1] or 0)
+        low_yield_threshold = max(1, int(niche[2] or 5))
         member_count = _growth_member_count(conn, niche_id)
         starting_members = int((growth_report or {}).get("starting_members") or member_count)
         # Stop-rule yield is the net growth in approved + awaiting-approval members.
         # This excludes old channels re-audited in legacy builds from inflating PASS counts.
         audited_added = max(0, member_count - starting_members)
         units = int((growth_report or {}).get("youtube_units") or 0)
-        streak = previous_streak + 1 if audited_added < 3 else 0
+        streak = previous_streak + 1 if audited_added < low_yield_threshold else 0
         inefficient = units > 0 and (audited_added * 1000 / units) < 1
         complete = member_count >= target or streak >= 2 or inefficient
         next_build = datetime.now(timezone.utc) + (timedelta(days=30) if complete else timedelta(days=1))
@@ -56,6 +58,7 @@ def finalize_growth_schedule(
             "visible_members": member_count, "natural_size": member_count if complete else None,
             "next_build_at": next_build, "audited_added": audited_added,
             "youtube_units": units, "low_yield_streak": streak,
+            "low_yield_threshold": low_yield_threshold,
         }
     except Exception:
         conn.rollback()

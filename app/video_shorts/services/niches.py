@@ -80,7 +80,7 @@ def list_niches(conn) -> list[dict[str, Any]]:
         "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
         "quality_alert", "quality_alert_audit_run_id",
         "auto_publish", "growth_status", "growth_natural_size", "growth_next_build_at",
-        "growth_low_yield_streak",
+        "growth_low_yield_streak", "growth_low_yield_threshold",
     ) if name in columns]
     rows = _dict_rows(conn.execute(
         f"SELECT id, slug, name, category, created_at{''.join(', ' + name for name in optional)} "
@@ -115,7 +115,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
             "judge_topic_out_threshold", "judge_topic_c_threshold", "judge_low_confidence_max",
             "quality_alert", "quality_alert_audit_run_id",
             "auto_publish", "growth_status", "growth_natural_size", "growth_next_build_at",
-            "growth_low_yield_streak",
+            "growth_low_yield_streak", "growth_low_yield_threshold",
         ) if name in niche_columns
     ]
     result = conn.execute(
@@ -174,6 +174,7 @@ def load_niche_snapshot(conn, niche_slug: str, snapshot_date: str = "") -> tuple
         "growth_natural_size": niche.get("growth_natural_size"),
         "growth_next_build_at": niche.get("growth_next_build_at"),
         "growth_low_yield_streak": int(niche.get("growth_low_yield_streak") or 0),
+        "growth_low_yield_threshold": int(niche.get("growth_low_yield_threshold") or 5),
         "snapshot_date": "",
     }
     requested_date = _clean(snapshot_date)

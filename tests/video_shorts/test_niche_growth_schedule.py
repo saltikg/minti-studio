@@ -18,14 +18,15 @@ class _Result:
 
 
 class _Connection:
-    def __init__(self, *, visible=40, streak=0):
+    def __init__(self, *, visible=40, streak=0, threshold=5):
         self.visible = visible
         self.streak = streak
+        self.threshold = threshold
         self.updates = []
 
     def execute(self, sql, params=None):
         if "SELECT target_size" in sql:
-            return _Result((100, self.streak))
+            return _Result((100, self.streak, self.threshold))
         if "COUNT(DISTINCT" in sql:
             return _Result((self.visible,))
         self.updates.append((sql, params))
@@ -61,6 +62,28 @@ def test_single_productive_build_stays_growing(monkeypatch):
     assert result["status"] == "growing"
     assert result["audited_added"] == 6
     assert result["low_yield_streak"] == 0
+
+
+def test_three_added_counts_as_low_yield_with_default_threshold(monkeypatch):
+    connection = _Connection(visible=43, streak=0, threshold=5)
+    monkeypatch.setattr(niche_growth_schedule, "get_db", lambda: connection)
+    result = niche_growth_schedule.finalize_growth_schedule(
+        5, {"youtube_units": 3000, "starting_members": 40}, None,
+    )
+    assert result["audited_added"] == 3
+    assert result["low_yield_streak"] == 1
+    assert result["status"] == "growing"
+
+
+def test_five_added_does_not_count_as_low_yield(monkeypatch):
+    connection = _Connection(visible=45, streak=1, threshold=5)
+    monkeypatch.setattr(niche_growth_schedule, "get_db", lambda: connection)
+    result = niche_growth_schedule.finalize_growth_schedule(
+        5, {"youtube_units": 4000, "starting_members": 40}, None,
+    )
+    assert result["audited_added"] == 5
+    assert result["low_yield_streak"] == 0
+    assert result["status"] == "growing"
 
 
 def test_growth_member_count_includes_audited_channels_awaiting_approval():
