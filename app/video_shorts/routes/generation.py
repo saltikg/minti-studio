@@ -4,6 +4,7 @@ from app.video_shorts.services import youtube_scheduling
 
 import json
 import io
+import csv
 from app.video_shorts.services import tenant_media
 from app.video_shorts.services import overlay_assets
 import errno
@@ -428,9 +429,11 @@ from app.video_shorts.services.discovery_email_enrichment import _auto_trakk_rem
 from app.video_shorts.services.discovery_email_lookup import (
     DiscoveryEmailLookupError,
     list_email_lookup_categories,
+    load_email_lookup_dashboard,
+    load_email_lookup_page,
     load_discovery_pipeline_summary,
-    load_email_lookup_overview,
     mark_lookup_not_found,
+    refresh_email_lookup_dashboard_cache,
     save_lookup_email,
 )
 from app.video_shorts.services.outreach_reporting import (
@@ -27115,6 +27118,33 @@ def _request_int(value: Any, default: int) -> int:
         return default
 
 
+_email_lookup_dashboard_refresh_lock = threading.Lock()
+
+
+def _refresh_email_lookup_dashboard_in_background() -> None:
+    if not _email_lookup_dashboard_refresh_lock.acquire(blocking=False):
+        return
+    app = current_app._get_current_object()
+
+    def refresh() -> None:
+        conn = None
+        try:
+            with app.app_context():
+                conn = get_db()
+                refresh_email_lookup_dashboard_cache(conn)
+                conn.commit()
+        except Exception:
+            if conn is not None:
+                conn.rollback()
+            app.logger.exception("Could not refresh discovery email lookup dashboard cache")
+        finally:
+            if conn is not None:
+                conn.close()
+            _email_lookup_dashboard_refresh_lock.release()
+
+    threading.Thread(target=refresh, name="email-lookup-summary-refresh", daemon=True).start()
+
+
 @video_shorts_bp.route("/admin/lead-pipeline", methods=["GET"])
 @require_admin
 def admin_discovery_lead_pipeline():
@@ -27176,6 +27206,7 @@ def admin_discovery_lead_pipeline():
         filtered_total = 0
         ready_to_promote_count = 0
         email_lookup_categories: List[Dict[str, str]] = []
+        email_lookup_dashboard: Dict[str, Any] | None = None
         email_lookup_overview: Dict[str, Any] | None = None
         email_lookup: Dict[str, Any] | None = None
 
@@ -27198,48 +27229,57 @@ def admin_discovery_lead_pipeline():
             status_counts = pipeline_summary["status_counts"]
             totals = pipeline_summary["totals"]
             ready_to_promote_count = int(pipeline_summary["ready_to_promote"] or 0)
+            if active_pipeline_tab == "email_lookup":
+                email_lookup_categories = list_email_lookup_categories(conn)
+                email_lookup_dashboard = load_email_lookup_dashboard(conn)
+                if email_lookup_dashboard.pop("_cache_stale", False):
+                    _refresh_email_lookup_dashboard_in_background()
+                valid_lookup_keys = {item["category"]["key"] for item in email_lookup_dashboard["rows"]}
+                if lookup_category not in valid_lookup_keys and lookup_category != "all":
+                    lookup_category = (
+                        email_lookup_dashboard["rows"][0]["category"]["key"]
+                        if email_lookup_dashboard["rows"] else "all"
+                    )
+                return render_template(
+                    "shorts_admin_discovery_pipeline.html",
+                    admin_title="Discovery Pipeline",
+                    has_discovery=has_discovery,
+                    has_keywords=has_keywords,
+                    status_counts=status_counts,
+                    totals=totals,
+                    keyword_summary=keyword_summary,
+                    keyword_queue_rows=keyword_queue_rows,
+                    daily_discovery_rows=daily_discovery_rows,
+                    trend_series=trend_series,
+                    seed_summary=seed_summary,
+                    automation=automation,
+                    trakk_usage=trakk_usage,
+                    promote_queue_count=promote_queue_count_value,
+                    leads=leads,
+                    lead_filter=lead_filter,
+                    face_verdict=face_verdict,
+                    active_pipeline_tab=active_pipeline_tab,
+                    ready_to_promote_count=ready_to_promote_count,
+                    keyword_sort=keyword_sort,
+                    keyword_dir=keyword_dir,
+                    lead_sort=lead_sort,
+                    lead_dir=lead_dir,
+                    filtered_total=filtered_total,
+                    page=page,
+                    per_page=per_page,
+                    total_pages=total_pages,
+                    lookup_category=lookup_category,
+                    lookup_sort=lookup_sort,
+                    lookup_dir=lookup_dir,
+                    email_lookup_categories=email_lookup_categories,
+                    email_lookup_dashboard=email_lookup_dashboard,
+                    email_lookup_overview=None,
+                    email_lookup=None,
+                )
             try:
                 promote_queue_count_value = promote_queue_count(conn)
             except Exception:
                 current_app.logger.exception("Could not load discovery promote queue count")
-            if active_pipeline_tab == "email_lookup":
-                email_lookup_categories = list_email_lookup_categories(conn)
-                try:
-                    email_lookup_overview = load_email_lookup_overview(
-                        conn, email_lookup_categories
-                    )
-                    if lookup_category == "all":
-                        all_rows = list(email_lookup_overview["all_rows"])
-                        reverse = lookup_dir == "desc"
-                        if lookup_sort == "subscribers":
-                            all_rows.sort(
-                                key=lambda row: (
-                                    row["subscriber_count"],
-                                    row["category_label"].casefold(),
-                                    row["channel_name"].casefold(),
-                                ),
-                                reverse=reverse,
-                            )
-                        else:
-                            all_rows.sort(
-                                key=lambda row: (
-                                    row["category_label"].casefold(),
-                                    -row["subscriber_count"],
-                                    row["channel_name"].casefold(),
-                                ),
-                                reverse=reverse,
-                            )
-                        email_lookup = {
-                            "category": {"key": "all", "label": "All categories", "group": "All"},
-                            "counters": email_lookup_overview["totals"],
-                            "rows": all_rows,
-                        }
-                    elif lookup_category:
-                        email_lookup = email_lookup_overview["lookups"].get(lookup_category)
-                        if email_lookup is None:
-                            raise DiscoveryEmailLookupError("Choose a category.")
-                except DiscoveryEmailLookupError as exc:
-                    flash(str(exc), "error")
 
         if has_keywords:
             keyword_row = conn.execute(
@@ -27939,9 +27979,181 @@ def admin_discovery_lead_pipeline():
         lookup_sort=lookup_sort,
         lookup_dir=lookup_dir,
         email_lookup_categories=email_lookup_categories,
+        email_lookup_dashboard=email_lookup_dashboard,
         email_lookup_overview=email_lookup_overview,
         email_lookup=email_lookup,
     )
+
+
+def _lookup_bool_arg(name: str, default: bool = True) -> bool:
+    value = str(request.args.get(name) or ("1" if default else "0")).strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
+@video_shorts_bp.route("/admin/lead-pipeline/email-lookup/list", methods=["GET"])
+@require_admin
+def admin_discovery_email_lookup_list():
+    category_key = str(request.args.get("category") or "all").strip()
+    sort_by = str(request.args.get("sort") or "best_fit").strip().lower()
+    if sort_by not in {"best_fit", "subscribers"}:
+        sort_by = "best_fit"
+    page = max(1, _request_int(request.args.get("page"), 1))
+    conn = get_db_readonly()
+    try:
+        result = load_email_lookup_page(
+            conn,
+            category_key,
+            talks_to_camera=_lookup_bool_arg("talks", True),
+            min_subscribers=_lookup_bool_arg("subscribers", True),
+            active_longform=_lookup_bool_arg("longform", True),
+            sort_by=sort_by,
+            page=page,
+            per_page=50,
+        )
+        return jsonify({"ok": True, **result})
+    except DiscoveryEmailLookupError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    finally:
+        conn.close()
+
+
+@video_shorts_bp.route("/admin/lead-pipeline/email-lookup/export.csv", methods=["GET"])
+@require_admin
+def admin_discovery_email_lookup_export():
+    category_key = str(request.args.get("category") or "all").strip()
+    sort_by = str(request.args.get("sort") or "best_fit").strip().lower()
+    conn = get_db_readonly()
+    try:
+        result = load_email_lookup_page(
+            conn,
+            category_key,
+            talks_to_camera=_lookup_bool_arg("talks", True),
+            min_subscribers=_lookup_bool_arg("subscribers", True),
+            active_longform=_lookup_bool_arg("longform", True),
+            sort_by=sort_by if sort_by in {"best_fit", "subscribers"} else "best_fit",
+            page=1,
+            per_page=5000,
+        )
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow([
+            "channel_id", "channel_name", "category", "subscribers", "long_videos_60d",
+            "on_camera", "youtube_about", "website", "instagram", "linkedin",
+            "email", "source", "note",
+        ])
+        for row in result["rows"]:
+            links = row.get("links") or {}
+            writer.writerow([
+                row["channel_id"], row["channel_name"], row["category_label"],
+                row["subscriber_count"], row["longform_last_60d"], row["face_check_verdict"],
+                links.get("youtube_about", ""), links.get("website", ""),
+                links.get("instagram", ""), links.get("linkedin", ""), "", "youtube_about", "",
+            ])
+        response = current_app.response_class(output.getvalue(), mimetype="text/csv")
+        response.headers["Content-Disposition"] = "attachment; filename=email-lookup.csv"
+        return response
+    finally:
+        conn.close()
+
+
+def _parse_email_lookup_csv(file_storage) -> list[dict[str, Any]]:
+    if not file_storage:
+        raise DiscoveryEmailLookupError("Choose a CSV file.")
+    try:
+        text = file_storage.read().decode("utf-8-sig")
+    except (UnicodeDecodeError, AttributeError):
+        raise DiscoveryEmailLookupError("CSV must be UTF-8 encoded.")
+    rows: list[dict[str, Any]] = []
+    for index, raw in enumerate(csv.DictReader(io.StringIO(text)), start=2):
+        channel_id = str(raw.get("channel_id") or "").strip()
+        email = str(raw.get("email") or "").strip().lower()
+        if not channel_id and not email:
+            continue
+        source = str(raw.get("source") or "youtube_about").strip().lower()
+        errors = []
+        if not channel_id:
+            errors.append("channel_id is required")
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+            errors.append("email is invalid")
+        if source not in {"youtube_about", "website", "instagram", "linkedin", "other"}:
+            errors.append("source is invalid")
+        rows.append({
+            "line": index,
+            "channel_id": channel_id,
+            "email": email,
+            "source": source,
+            "source_url": str(raw.get(source) or raw.get("youtube_about") or "").strip(),
+            "note": str(raw.get("note") or "").strip()[:1000],
+            "errors": errors,
+        })
+    if not rows:
+        raise DiscoveryEmailLookupError("The CSV has no filled email rows.")
+    return rows
+
+
+@video_shorts_bp.route("/admin/lead-pipeline/email-lookup/import/preview", methods=["POST"])
+@require_admin
+def admin_discovery_email_lookup_import_preview():
+    try:
+        rows = _parse_email_lookup_csv(request.files.get("file"))
+        conn = get_db_readonly()
+        try:
+            channel_ids = [row["channel_id"] for row in rows if row["channel_id"]]
+            placeholders = ",".join("?" for _ in channel_ids) or "NULL"
+            found = {
+                str(row[0]): {"lead_id": str(row[1]), "channel_name": str(row[2] or row[0])}
+                for row in conn.execute(
+                    f"SELECT youtube_channel_id, id, channel_title FROM discovery_leads WHERE youtube_channel_id IN ({placeholders})",
+                    channel_ids,
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+        for row in rows:
+            lead = found.get(row["channel_id"])
+            if not lead:
+                row["errors"].append("channel was not found")
+            else:
+                row.update(lead)
+        return jsonify({"ok": True, "rows": rows, "valid": all(not row["errors"] for row in rows)})
+    except DiscoveryEmailLookupError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@video_shorts_bp.route("/admin/lead-pipeline/email-lookup/import/commit", methods=["POST"])
+@require_admin
+def admin_discovery_email_lookup_import_commit():
+    payload = request.get_json(silent=True) or {}
+    rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    if not rows or any(row.get("errors") for row in rows if isinstance(row, dict)):
+        return jsonify({"ok": False, "error": "Preview a valid CSV before importing."}), 400
+    conn = get_db()
+    saved = 0
+    try:
+        for row in rows:
+            if not isinstance(row, dict):
+                raise DiscoveryEmailLookupError("Invalid import row.")
+            save_lookup_email(
+                conn,
+                lead_id=str(row.get("lead_id") or ""),
+                email=str(row.get("email") or ""),
+                note=str(row.get("note") or ""),
+                source=str(row.get("source") or "youtube_about"),
+                source_url=str(row.get("source_url") or ""),
+            )
+            saved += 1
+        refresh_email_lookup_dashboard_cache(conn)
+        conn.commit()
+        return jsonify({"ok": True, "saved": saved})
+    except DiscoveryEmailLookupError as exc:
+        conn.rollback()
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception:
+        conn.rollback()
+        current_app.logger.exception("Could not import discovery email lookup CSV")
+        return jsonify({"ok": False, "error": "Could not import the CSV."}), 500
+    finally:
+        conn.close()
 
 
 @video_shorts_bp.route("/admin/lead-pipeline/email-lookup/save", methods=["POST"])
@@ -27950,6 +28162,7 @@ def admin_discovery_email_lookup_save():
     category_key = str(request.form.get("lookup_category") or "").strip()
     lead_id = str(request.form.get("lead_id") or "").strip()
     conn = get_db()
+    response_error = ""
     try:
         from app.video_shorts.routes.api import _classify_lead_discovery_icp
 
@@ -27958,20 +28171,27 @@ def admin_discovery_email_lookup_save():
             lead_id=lead_id,
             email=str(request.form.get("email") or ""),
             note=str(request.form.get("note") or ""),
+            source=str(request.form.get("source") or "youtube_about"),
+            source_url=str(request.form.get("source_url") or ""),
             classifier=lambda category, evidence: _classify_lead_discovery_icp(category, evidence),
         )
+        refresh_email_lookup_dashboard_cache(conn)
         conn.commit()
         state = "READY" if result["ready"] else "saved; quality gate did not pass"
         flash(f"Manual email saved for {result['channel_name']}: {state}.", "success")
     except DiscoveryEmailLookupError as exc:
         conn.rollback()
+        response_error = str(exc)
         flash(str(exc), "error")
     except Exception:
         conn.rollback()
+        response_error = "Could not save the manual email."
         current_app.logger.exception("Could not save discovery manual email lead_id=%s", lead_id)
         flash("Could not save the manual email.", "error")
     finally:
         conn.close()
+    if (request.headers.get("X-Requested-With") or "").lower() == "xmlhttprequest":
+        return jsonify({"ok": not response_error, "lead_id": lead_id, "error": response_error}), (400 if response_error else 200)
     return redirect(
         url_for(
             "video_shorts_bp.admin_discovery_lead_pipeline",
@@ -27987,21 +28207,30 @@ def admin_discovery_email_lookup_not_found():
     category_key = str(request.form.get("lookup_category") or "").strip()
     lead_id = str(request.form.get("lead_id") or "").strip()
     conn = get_db()
+    response_error = ""
     try:
         channel_name = mark_lookup_not_found(
-            conn, lead_id=lead_id, note=str(request.form.get("note") or "")
+            conn,
+            lead_id=lead_id,
+            note=str(request.form.get("note") or ""),
+            source=str(request.form.get("source") or "youtube_about"),
         )
+        refresh_email_lookup_dashboard_cache(conn)
         conn.commit()
         flash(f"Marked {channel_name} as no email found manually.", "success")
     except DiscoveryEmailLookupError as exc:
         conn.rollback()
+        response_error = str(exc)
         flash(str(exc), "error")
     except Exception:
         conn.rollback()
+        response_error = "Could not mark this lead as not found."
         current_app.logger.exception("Could not mark discovery email not found lead_id=%s", lead_id)
         flash("Could not mark this lead as not found.", "error")
     finally:
         conn.close()
+    if (request.headers.get("X-Requested-With") or "").lower() == "xmlhttprequest":
+        return jsonify({"ok": not response_error, "lead_id": lead_id, "error": response_error}), (400 if response_error else 200)
     return redirect(
         url_for(
             "video_shorts_bp.admin_discovery_lead_pipeline",

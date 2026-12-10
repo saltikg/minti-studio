@@ -583,20 +583,36 @@
     .source-picker-action {
       white-space: nowrap;
     }
-    .email-lookup-controls { align-items: end; display: grid; gap: 12px; grid-template-columns: minmax(260px, 520px) 1fr; margin-bottom: 18px; }
-    .email-lookup-summary { margin-bottom: 18px; }
-    .email-lookup-summary tbody tr[data-category-url] { cursor: pointer; }
-    .email-lookup-summary tbody tr[data-category-url]:hover { background: rgba(56,189,248,.08); }
-    .email-lookup-summary .email-lookup-total { border-top: 2px solid rgba(148,163,184,.35); font-weight: 800; }
     .email-lookup-counters { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(120px, 1fr)); margin-bottom: 18px; }
     .email-lookup-counter { background: rgba(255,255,255,.04); border: 1px solid rgba(148,163,184,.2); border-radius: 10px; padding: 12px 14px; }
     .email-lookup-counter strong { display: block; font-size: 1.4rem; }
-    .email-lookup-form { align-items: center; display: grid; gap: 8px; grid-template-columns: minmax(190px, 1fr) minmax(170px, .9fr) auto auto; min-width: 610px; }
+    .email-lookup-progress { background: rgba(255,255,255,.1); border-radius: 999px; height: 5px; margin-top: 8px; overflow: hidden; }
+    .email-lookup-progress span { background: #38bdf8; display: block; height: 100%; }
+    .email-lookup-layout { display: grid; gap: 18px; grid-template-columns: 240px minmax(0, 1fr); }
+    .email-lookup-sidebar { border: 1px solid rgba(148,163,184,.2); border-radius: 12px; max-height: 720px; overflow: auto; padding: 8px; }
+    .email-lookup-category { align-items: center; background: transparent; border: 0; border-radius: 8px; color: rgba(255,255,255,.82); display: flex; gap: 8px; justify-content: space-between; padding: 9px 10px; text-align: left; width: 100%; }
+    .email-lookup-category:hover, .email-lookup-category.is-selected { background: rgba(56,189,248,.14); color: #fff; }
+    .email-lookup-category.is-zero { color: rgba(255,255,255,.38); }
+    .email-lookup-category-count { background: rgba(148,163,184,.16); border-radius: 999px; min-width: 30px; padding: 2px 7px; text-align: center; }
+    .email-lookup-toolbar { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-bottom: 14px; }
+    .email-lookup-filters { display: flex; flex-wrap: wrap; gap: 7px; }
+    .email-lookup-chip { border: 1px solid rgba(148,163,184,.3); border-radius: 999px; cursor: pointer; padding: 6px 10px; }
+    .email-lookup-chip:has(input:checked) { background: rgba(56,189,248,.15); border-color: rgba(56,189,248,.65); }
+    .email-lookup-chip input { margin-right: 5px; }
+    .email-lookup-links { display: flex; flex-wrap: wrap; gap: 5px; min-width: 190px; }
+    .email-lookup-form { align-items: center; display: grid; gap: 6px; grid-template-columns: minmax(170px, 1fr) 125px minmax(130px, .75fr) auto auto; min-width: 660px; }
     .email-lookup-form input { min-width: 0; }
+    .email-lookup-tools { display: grid; gap: 14px; grid-template-columns: 1fr 1fr; margin-top: 18px; }
+    .email-lookup-tool-card { background: rgba(255,255,255,.03); border: 1px solid rgba(148,163,184,.2); border-radius: 12px; padding: 16px; }
+    .email-lookup-tool-card ol { margin-bottom: 0; padding-left: 20px; }
+    .email-lookup-import-preview { margin-top: 10px; max-height: 240px; overflow: auto; }
     @media (max-width: 991.98px) {
       .discovery-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .discovery-action-grid { grid-template-columns: 1fr; }
       .discovery-automation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .email-lookup-layout { grid-template-columns: 1fr; }
+      .email-lookup-sidebar { max-height: 260px; }
+      .email-lookup-tools { grid-template-columns: 1fr; }
     }
     @media (max-width: 575.98px) {
       .discovery-summary-grid { grid-template-columns: 1fr; }
@@ -616,10 +632,10 @@
       <div class="alert alert-warning mb-3">discovery_leads table is not available yet. Run the manual schema SQL on prod, then reload this page.</div>
     {% endif %}
 
-    <div class="d-flex justify-content-end align-items-center gap-3 flex-wrap mb-3">
+    {% if active_pipeline_tab != 'email_lookup' %}<div class="d-flex justify-content-end align-items-center gap-3 flex-wrap mb-3">
       <a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', format='csv') }}" class="btn btn-sm btn-outline-info">Download CSV</a>
       <a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', export='no_email') }}" class="btn btn-sm btn-outline-info">Export no-email leads (CSV)</a>
-    </div>
+    </div>{% endif %}
 
     {% if active_pipeline_tab == 'daily' %}
       <div class="discovery-trend-panel">
@@ -707,95 +723,44 @@
     </div>
 
     <div data-pipeline-panel="email_lookup">
-      {% if email_lookup_overview %}
-        <div class="discovery-table-wrap email-lookup-summary">
-          <table class="discovery-table">
-            <thead><tr><th>Category</th><th>Emailed so far</th><th>Ready</th><th>Waiting lookup</th><th>Not found</th></tr></thead>
-            <tbody>
-              {% for summary in email_lookup_overview.rows %}
-                {% set category_url = url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='email_lookup', lookup_category=summary.category.key) %}
-                <tr data-category-url="{{ category_url }}" onclick="window.location.href=this.dataset.categoryUrl" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href=this.dataset.categoryUrl}">
-                  <td><a href="{{ category_url }}">{{ summary.category.label }}</a> <span class="discovery-muted">· {{ summary.category.group }}</span></td>
-                  <td>{{ summary.counters.emailed }}{% if summary.counters.emailed_target %} / {{ summary.counters.emailed_target }}{% endif %}</td>
-                  <td>{{ summary.counters.ready }}</td>
-                  <td>{{ summary.counters.waiting }}</td>
-                  <td>{{ summary.counters.not_found }}</td>
-                </tr>
-              {% endfor %}
-              <tr class="email-lookup-total">
-                <td>TOTAL</td>
-                <td>{{ email_lookup_overview.totals.emailed }}</td>
-                <td>{{ email_lookup_overview.totals.ready }}</td>
-                <td>{{ email_lookup_overview.totals.waiting }}</td>
-                <td>{{ email_lookup_overview.totals.not_found }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="discovery-muted">
-          Daily report “Awaiting email enrichment” counts {{ totals.pending_email_enrichment }} leads across the full discovery pool;
-          Waiting lookup totals {{ email_lookup_overview.totals.waiting }} category memberships here. This tab only includes active categories and excludes
-          blocklisted/out-of-scope leads, tests, customers, do-not-contact or already-Autopilot leads, and manual “Not found” rows; a lead in multiple categories can appear in more than one category count.
-        </p>
-      {% endif %}
-      <form class="email-lookup-controls" method="get" action="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline') }}">
-        <input type="hidden" name="tab" value="email_lookup">
-        <div>
-          <label class="form-label" for="emailLookupCategory">Category</label>
-          <select class="form-select" id="emailLookupCategory" name="lookup_category" onchange="this.form.submit()">
-            <option value="">Choose a category…</option>
-            <option value="all" {% if lookup_category == 'all' %}selected{% endif %}>All categories</option>
-            {% for group, options in email_lookup_categories|groupby('group') %}
-              <optgroup label="{{ group }}">
-                {% for option in options %}<option value="{{ option.key }}" {% if lookup_category == option.key %}selected{% endif %}>{{ option.label }}</option>{% endfor %}
-              </optgroup>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="discovery-muted">Manual lookup only. No automatic scraping runs from this tab.</div>
-      </form>
-      {% if email_lookup %}
+      {% if email_lookup_dashboard %}
         <div class="email-lookup-counters">
-          <div class="email-lookup-counter"><span class="discovery-muted">Emailed so far</span><strong>{{ email_lookup.counters.emailed }}{% if email_lookup.counters.emailed_target %} / {{ email_lookup.counters.emailed_target }}{% endif %}</strong></div>
-          <div class="email-lookup-counter"><span class="discovery-muted">READY</span><strong>{{ email_lookup.counters.ready }}</strong></div>
-          <div class="email-lookup-counter"><span class="discovery-muted">Waiting lookup</span><strong>{{ email_lookup.counters.waiting }}</strong></div>
-          <div class="email-lookup-counter"><span class="discovery-muted">Not found</span><strong>{{ email_lookup.counters.not_found }}</strong></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">Waiting for an email</span><strong id="emailLookupWaitingTotal">{{ email_lookup_dashboard.totals.waiting }}</strong></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">Already emailed</span><strong>{{ email_lookup_dashboard.totals.emailed }}</strong></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">YouTube email reveals today</span><strong id="emailLookupRevealCount">{{ email_lookup_dashboard.youtube_reveals_today }} / {{ email_lookup_dashboard.youtube_reveal_limit }}</strong><div class="email-lookup-progress"><span id="emailLookupRevealProgress" style="width: {{ [100, (email_lookup_dashboard.youtube_reveals_today * 100 / email_lookup_dashboard.youtube_reveal_limit)]|min }}%"></span></div></div>
+          <div class="email-lookup-counter"><span class="discovery-muted">Not found</span><strong id="emailLookupNotFoundTotal">{{ email_lookup_dashboard.totals.not_found }}</strong></div>
         </div>
-        <div class="discovery-table-wrap">
-          <table class="discovery-table">
-            <thead><tr>
-              {% if lookup_category == 'all' %}<th><a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='email_lookup', lookup_category='all', lookup_sort='category', lookup_dir='desc' if lookup_sort == 'category' and lookup_dir == 'asc' else 'asc') }}">Category</a></th>{% endif %}
-              <th>Channel</th>
-              <th><a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='email_lookup', lookup_category=lookup_category, lookup_sort='subscribers', lookup_dir='desc' if lookup_sort == 'subscribers' and lookup_dir == 'asc' else 'asc') }}">Subscribers</a></th>
-              <th>Rank</th><th>About</th><th>Email / note</th>
-            </tr></thead>
-            <tbody>
-              {% for row in email_lookup.rows %}
-                <tr>
-                  {% if lookup_category == 'all' %}<td>{{ row.category_label }}</td>{% endif %}
-                  <td>{{ row.channel_name }}</td>
-                  <td>{{ '{:,}'.format(row.subscriber_count) }}</td>
-                  <td>{{ '#' ~ row.rank if row.rank else '—' }}</td>
-                  <td><a class="btn btn-sm btn-outline-info" href="https://www.youtube.com/channel/{{ row.channel_id }}/about" target="_blank" rel="noopener">Open About</a></td>
-                  <td>
-                    <form class="email-lookup-form" method="post" action="{{ url_for('video_shorts_bp.admin_discovery_email_lookup_save') }}">
-                      <input type="hidden" name="lookup_category" value="{{ lookup_category }}">
-                      <input type="hidden" name="lead_id" value="{{ row.lead_id }}">
-                      <input class="form-control form-control-sm" type="email" name="email" placeholder="Public email" required autocomplete="off">
-                      <input class="form-control form-control-sm" name="note" maxlength="1000" placeholder="Note / source">
-                      <button class="btn btn-sm btn-success" type="submit">Save</button>
-                      <button class="btn btn-sm btn-outline-secondary" type="submit" formnovalidate formaction="{{ url_for('video_shorts_bp.admin_discovery_email_lookup_not_found') }}">Not found</button>
-                    </form>
-                  </td>
-                </tr>
-              {% else %}
-                <tr><td colspan="{{ 6 if lookup_category == 'all' else 5 }}" class="text-center text-white-50 py-4">No leads are waiting for manual email lookup in this category.</td></tr>
-              {% endfor %}
-            </tbody>
-          </table>
+        <div class="discovery-muted mb-3">Manual lookup only. No automatic scraping runs from this tab.</div>
+        <div class="email-lookup-layout">
+          <aside class="email-lookup-sidebar" aria-label="Email lookup categories">
+            <button type="button" class="email-lookup-category" data-lookup-category="all" data-category-label="All categories"><span>All categories</span><span class="email-lookup-category-count" data-category-count="all">{{ email_lookup_dashboard.totals.waiting }}</span></button>
+            {% for item in email_lookup_dashboard.rows %}
+              <button type="button" class="email-lookup-category {{ 'is-zero' if not item.counters.waiting }}" data-lookup-category="{{ item.category.key }}" data-category-label="{{ item.category.label }}"><span>{{ item.category.label }}</span><span class="email-lookup-category-count" data-category-count="{{ item.category.key }}">{{ item.counters.waiting }}</span></button>
+            {% endfor %}
+          </aside>
+          <main>
+            <div class="email-lookup-toolbar">
+              <div><h3 class="h5 mb-1"><span id="emailLookupTitle">All categories</span> · <span id="emailLookupFilteredCount">…</span></h3></div>
+              <select id="emailLookupSort" class="form-select form-select-sm" style="width:auto"><option value="best_fit">Best fit</option><option value="subscribers">Subscribers</option></select>
+            </div>
+            <div class="email-lookup-filters mb-3">
+              <label class="email-lookup-chip"><input id="emailLookupTalks" type="checkbox" checked>Talks to camera</label>
+              <label class="email-lookup-chip"><input id="emailLookupSubscribers" type="checkbox" checked>1K+ subscribers</label>
+              <label class="email-lookup-chip"><input id="emailLookupLongform" type="checkbox" checked>2+ long videos in 60 days</label>
+            </div>
+            <div class="discovery-table-wrap">
+              <table class="discovery-table">
+                <thead><tr><th>Channel</th><th>Subscribers</th><th>Long videos 60d</th><th>On camera</th><th>Where to look</th><th>Email / source / note</th></tr></thead>
+                <tbody id="emailLookupRows"><tr><td colspan="6" class="text-center text-white-50 py-4">Loading…</td></tr></tbody>
+              </table>
+            </div>
+            <div class="discovery-pager mt-3"><div id="emailLookupPageLabel"></div><div class="d-flex gap-2"><button id="emailLookupPrevious" class="btn btn-sm btn-outline-light" type="button">Previous</button><button id="emailLookupNext" class="btn btn-sm btn-outline-light" type="button">Next</button></div></div>
+          </main>
         </div>
-      {% else %}
-        <div class="discovery-muted py-4">Choose a category to load leads.</div>
+        <div class="email-lookup-tools">
+          <div class="email-lookup-tool-card"><h3 class="h6">Where to look, in order</h3><ol><li>YouTube About → View email address</li><li>Website contact or booking page</li><li>Instagram bio or link page</li><li>LinkedIn</li></ol></div>
+          <div class="email-lookup-tool-card"><h3 class="h6">Export / import CSV</h3><p class="discovery-muted">Export the current filtered list, fill email and source, then preview before saving.</p><div class="d-flex gap-2 flex-wrap"><button id="emailLookupExport" class="btn btn-sm btn-outline-info" type="button">Export CSV</button><label class="btn btn-sm btn-outline-light mb-0">Import filled CSV<input id="emailLookupImportFile" type="file" accept=".csv,text/csv" hidden></label></div><div id="emailLookupImportPreview" class="email-lookup-import-preview"></div></div>
+        </div>
       {% endif %}
     </div>
 
@@ -1178,6 +1143,192 @@
       }
 
       showTab(activeTab);
+    })();
+
+    (function () {
+      const rowsBody = document.getElementById('emailLookupRows');
+      if (!rowsBody) return;
+      const listUrl = {{ url_for('video_shorts_bp.admin_discovery_email_lookup_list')|tojson }};
+      const saveUrl = {{ url_for('video_shorts_bp.admin_discovery_email_lookup_save')|tojson }};
+      const notFoundUrl = {{ url_for('video_shorts_bp.admin_discovery_email_lookup_not_found')|tojson }};
+      const exportUrl = {{ url_for('video_shorts_bp.admin_discovery_email_lookup_export')|tojson }};
+      const importPreviewUrl = {{ url_for('video_shorts_bp.admin_discovery_email_lookup_import_preview')|tojson }};
+      const importCommitUrl = {{ url_for('video_shorts_bp.admin_discovery_email_lookup_import_commit')|tojson }};
+      let selectedCategory = {{ (lookup_category or 'all')|tojson }};
+      let selectedLabel = 'All categories';
+      let currentPage = 1;
+      let totalPages = 1;
+      let importRows = [];
+      let revealCount = {{ (email_lookup_dashboard.youtube_reveals_today if email_lookup_dashboard else 0)|tojson }};
+      const revealLimit = {{ (email_lookup_dashboard.youtube_reveal_limit if email_lookup_dashboard else 5)|tojson }};
+      const title = document.getElementById('emailLookupTitle');
+      const filteredCount = document.getElementById('emailLookupFilteredCount');
+      const pageLabel = document.getElementById('emailLookupPageLabel');
+      const previousButton = document.getElementById('emailLookupPrevious');
+      const nextButton = document.getElementById('emailLookupNext');
+      const sortSelect = document.getElementById('emailLookupSort');
+      const talks = document.getElementById('emailLookupTalks');
+      const subscribers = document.getElementById('emailLookupSubscribers');
+      const longform = document.getElementById('emailLookupLongform');
+
+      function escapeHtml(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, (character) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
+      }
+
+      function listParams(page) {
+        return new URLSearchParams({
+          category: selectedCategory,
+          page: String(page || 1),
+          talks: talks.checked ? '1' : '0',
+          subscribers: subscribers.checked ? '1' : '0',
+          longform: longform.checked ? '1' : '0',
+          sort: sortSelect.value
+        });
+      }
+
+      function sourceOptions(links) {
+        const options = [
+          ['youtube_about', 'YouTube About'], ['website', 'Website'],
+          ['instagram', 'Instagram'], ['linkedin', 'LinkedIn'], ['other', 'Other']
+        ];
+        return options.filter(([key]) => key === 'other' || links[key]).map(([key, label]) =>
+          `<option value="${key}" data-url="${escapeHtml(links[key] || '')}">${label}</option>`
+        ).join('');
+      }
+
+      function rowHtml(row) {
+        const links = row.links || {};
+        const linkLabels = {youtube_about: 'YouTube About', website: 'Website', instagram: 'Instagram', linkedin: 'LinkedIn'};
+        const linkHtml = Object.entries(linkLabels).filter(([key]) => links[key]).map(([key, label]) =>
+          `<a class="btn btn-sm btn-outline-info" href="${escapeHtml(links[key])}" target="_blank" rel="noopener">${label}</a>`
+        ).join('');
+        const faceLabel = {face_pass: 'pass', face_fail: 'fail', face_unsure: 'unsure'}[row.face_check_verdict] || 'unsure';
+        return `<tr data-lead-row="${escapeHtml(row.lead_id)}" data-category-key="${escapeHtml(row.category_key)}">
+          <td><strong>${escapeHtml(row.channel_name)}</strong><div class="discovery-muted">${escapeHtml(row.category_label)}</div></td>
+          <td>${Number(row.subscriber_count || 0).toLocaleString()}</td>
+          <td>${Number(row.longform_last_60d || 0)}</td>
+          <td><span class="discovery-status ${escapeHtml(row.face_check_verdict)}">${faceLabel}</span></td>
+          <td><div class="email-lookup-links">${linkHtml}</div></td>
+          <td><form class="email-lookup-form" action="${saveUrl}" method="post">
+            <input type="hidden" name="lookup_category" value="${escapeHtml(selectedCategory)}">
+            <input type="hidden" name="lead_id" value="${escapeHtml(row.lead_id)}">
+            <input type="hidden" name="source_url" value="${escapeHtml(links.youtube_about || '')}">
+            <input class="form-control form-control-sm" type="email" name="email" placeholder="Public email" required autocomplete="off">
+            <select class="form-select form-select-sm" name="source">${sourceOptions(links)}</select>
+            <input class="form-control form-control-sm" name="note" maxlength="1000" placeholder="Note">
+            <button class="btn btn-sm btn-success" type="submit">Save</button>
+            <button class="btn btn-sm btn-outline-secondary" type="submit" formnovalidate formaction="${notFoundUrl}">Not found</button>
+          </form></td>
+        </tr>`;
+      }
+
+      async function loadList(page) {
+        currentPage = Math.max(1, page || 1);
+        rowsBody.innerHTML = '<tr><td colspan="6" class="text-center text-white-50 py-4">Loading…</td></tr>';
+        const response = await fetch(`${listUrl}?${listParams(currentPage)}`, {headers: {'Accept': 'application/json'}});
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || 'Could not load channels.');
+        totalPages = data.total_pages || 1;
+        filteredCount.textContent = String(data.total || 0);
+        title.textContent = selectedLabel;
+        pageLabel.textContent = `Page ${data.page} of ${totalPages}`;
+        previousButton.disabled = data.page <= 1;
+        nextButton.disabled = data.page >= totalPages;
+        rowsBody.innerHTML = data.rows.length ? data.rows.map(rowHtml).join('') : '<tr><td colspan="6" class="text-center text-white-50 py-4">No channels match these filters.</td></tr>';
+      }
+
+      function selectCategory(button) {
+        document.querySelectorAll('[data-lookup-category]').forEach((item) => item.classList.remove('is-selected'));
+        button.classList.add('is-selected');
+        selectedCategory = button.dataset.lookupCategory || 'all';
+        selectedLabel = button.dataset.categoryLabel || 'All categories';
+        const url = new URL(window.location.href);
+        url.searchParams.set('lookup_category', selectedCategory);
+        window.history.replaceState({}, '', url);
+        loadList(1).catch((error) => { rowsBody.innerHTML = `<tr><td colspan="6" class="text-danger py-4">${escapeHtml(error.message)}</td></tr>`; });
+      }
+
+      document.querySelectorAll('[data-lookup-category]').forEach((button) => {
+        button.addEventListener('click', () => selectCategory(button));
+      });
+      const initialButton = document.querySelector(`[data-lookup-category="${CSS.escape(selectedCategory)}"]`) || document.querySelector('[data-lookup-category="all"]');
+      if (initialButton) {
+        initialButton.classList.add('is-selected');
+        selectedLabel = initialButton.dataset.categoryLabel || 'All categories';
+      }
+      [talks, subscribers, longform, sortSelect].forEach((control) => control.addEventListener('change', () => loadList(1)));
+      previousButton.addEventListener('click', () => loadList(currentPage - 1));
+      nextButton.addEventListener('click', () => loadList(currentPage + 1));
+
+      function decrementCount(categoryKey) {
+        ['all', categoryKey].forEach((key) => {
+          const node = document.querySelector(`[data-category-count="${CSS.escape(key)}"]`);
+          if (node) node.textContent = String(Math.max(0, Number(node.textContent || 0) - 1));
+        });
+        const totalNode = document.getElementById('emailLookupWaitingTotal');
+        if (totalNode) totalNode.textContent = String(Math.max(0, Number(totalNode.textContent || 0) - 1));
+      }
+
+      rowsBody.addEventListener('change', (event) => {
+        const select = event.target.closest('select[name="source"]');
+        if (!select) return;
+        const form = select.closest('form');
+        form.querySelector('[name="source_url"]').value = select.selectedOptions[0].dataset.url || '';
+      });
+      rowsBody.addEventListener('submit', async (event) => {
+        const form = event.target.closest('.email-lookup-form');
+        if (!form) return;
+        event.preventDefault();
+        const submitter = event.submitter;
+        const action = submitter && submitter.formAction ? submitter.formAction : form.action;
+        const row = form.closest('[data-lead-row]');
+        submitter.disabled = true;
+        try {
+          const response = await fetch(action, {method: 'POST', body: new FormData(form), headers: {'X-Requested-With': 'XMLHttpRequest'}});
+          const data = await response.json();
+          if (!response.ok || !data.ok) throw new Error(data.error || 'Could not save.');
+          decrementCount(row.dataset.categoryKey || selectedCategory);
+          if (action === notFoundUrl) {
+            const node = document.getElementById('emailLookupNotFoundTotal');
+            if (node) node.textContent = String(Number(node.textContent || 0) + 1);
+          } else if (form.elements.source.value === 'youtube_about') {
+            revealCount += 1;
+            document.getElementById('emailLookupRevealCount').textContent = `${revealCount} / ${revealLimit}`;
+            document.getElementById('emailLookupRevealProgress').style.width = `${Math.min(100, revealCount * 100 / revealLimit)}%`;
+          }
+          await loadList(currentPage);
+        } catch (error) {
+          window.alert(error.message || 'Could not save.');
+          submitter.disabled = false;
+        }
+      });
+
+      document.getElementById('emailLookupExport').addEventListener('click', () => {
+        window.location.href = `${exportUrl}?${listParams(1)}`;
+      });
+      const importFile = document.getElementById('emailLookupImportFile');
+      const importPreview = document.getElementById('emailLookupImportPreview');
+      importFile.addEventListener('change', async () => {
+        if (!importFile.files.length) return;
+        const formData = new FormData();
+        formData.append('file', importFile.files[0]);
+        importPreview.textContent = 'Validating…';
+        const response = await fetch(importPreviewUrl, {method: 'POST', body: formData});
+        const data = await response.json();
+        if (!response.ok || !data.ok) { importPreview.textContent = data.error || 'Could not preview CSV.'; return; }
+        importRows = data.rows || [];
+        importPreview.innerHTML = `<table class="table table-sm table-dark"><thead><tr><th>Line</th><th>Channel</th><th>Email</th><th>Source</th><th>Status</th></tr></thead><tbody>${importRows.map((row) => `<tr><td>${row.line}</td><td>${escapeHtml(row.channel_name || row.channel_id)}</td><td>${escapeHtml(row.email)}</td><td>${escapeHtml(row.source)}</td><td>${row.errors.length ? escapeHtml(row.errors.join(', ')) : 'Ready'}</td></tr>`).join('')}</tbody></table>${data.valid ? '<button id="emailLookupImportCommit" class="btn btn-sm btn-success" type="button">Save imported emails</button>' : '<div class="text-warning">Fix the listed errors and upload again.</div>'}`;
+        const commitButton = document.getElementById('emailLookupImportCommit');
+        if (commitButton) commitButton.addEventListener('click', async () => {
+          commitButton.disabled = true;
+          const saveResponse = await fetch(importCommitUrl, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({rows: importRows})});
+          const saveData = await saveResponse.json();
+          if (!saveResponse.ok || !saveData.ok) { importPreview.textContent = saveData.error || 'Import failed.'; return; }
+          importPreview.textContent = `Saved ${saveData.saved} email${saveData.saved === 1 ? '' : 's'}. Refreshing…`;
+          window.location.reload();
+        });
+      });
+      loadList(1).catch((error) => { rowsBody.innerHTML = `<tr><td colspan="6" class="text-danger py-4">${escapeHtml(error.message)}</td></tr>`; });
     })();
 
     (function () {

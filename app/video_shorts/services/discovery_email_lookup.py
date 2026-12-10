@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import re
+import json
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from app.video_shorts.services.db import table_columns
 from app.video_shorts.services.niche_outreach_phase_a import (
@@ -27,6 +31,9 @@ MENOPAUSE_RELATED_DISCOVERY_CATEGORIES = (
     "Menopause & perimenopause",
 )
 MENOPAUSE_EMAIL_TARGET = 200
+PT = ZoneInfo("America/Los_Angeles")
+LOOKUP_SOURCES = {"youtube_about", "website", "instagram", "linkedin", "other"}
+URL_RE = re.compile(r"https?://[^\s<>\]\[()\"']+", re.I)
 
 
 class DiscoveryEmailLookupError(ValueError):
@@ -372,6 +379,455 @@ def _verified(email: Any, validation: Any) -> bool:
     return bool(_clean(email)) and _clean(validation).lower() in VALID_EMAIL_STATES
 
 
+def _all_category_membership_rows(conn) -> list[Any]:
+    """Return every active category membership in one query."""
+    return conn.execute(
+        """
+        WITH active_discovery_categories AS MATERIALIZED (
+            SELECT id, name
+            FROM discovery_categories
+            WHERE COALESCE(status, 'active') NOT IN ('excluded', 'dropped')
+        ),
+        discovery_memberships AS MATERIALIZED (
+            SELECT dc.id AS category_id, dc.name AS category_name, d.id AS lead_id
+            FROM active_discovery_categories dc
+            JOIN discovery_leads d
+              ON lower(COALESCE(d.category, d.raw_json->>'category', d.raw_json->>'niche', ''))
+                 = lower(dc.name)
+            UNION
+            SELECT dc.id AS category_id, dc.name AS category_name, d.id AS lead_id
+            FROM active_discovery_categories dc
+            JOIN keyword_queue q ON q.category_id=dc.id
+            JOIN discovery_leads d
+              ON lower(COALESCE(d.matched_keyword,''))=lower(q.keyword)
+        ),
+        latest_niche AS MATERIALIZED (
+            SELECT n.id, n.slug, n.name, MAX(nc.snapshot_date) AS snapshot_date
+            FROM niches n
+            JOIN niche_channels nc ON nc.niche_id=n.id
+            WHERE COALESCE(n.status, 'active')='active'
+            GROUP BY n.id, n.slug, n.name
+        ),
+        niche_memberships AS MATERIALIZED (
+            SELECT ln.slug, ln.name, d.id AS lead_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY ln.id
+                       ORDER BY nc.subscriber_count DESC NULLS LAST, lower(nc.title), nc.youtube_channel_id
+                   ) AS niche_rank
+            FROM latest_niche ln
+            JOIN niche_channels nc
+              ON nc.niche_id=ln.id AND nc.snapshot_date=ln.snapshot_date
+            JOIN discovery_leads d ON d.youtube_channel_id=nc.youtube_channel_id
+            WHERE lower(COALESCE(CAST(nc.in_niche AS VARCHAR), 'true'))
+                    IN ('true', 't', '1', 'yes')
+              AND COALESCE(nc.admin_exclude, FALSE) IS FALSE
+        ),
+        memberships AS (
+            SELECT 'discovery:' || CAST(dm.category_id AS VARCHAR) AS category_key,
+                   dm.category_name AS category_label, 'Discovery' AS category_group,
+                   dm.lead_id, NULL::BIGINT AS niche_rank
+            FROM discovery_memberships dm
+            UNION ALL
+            SELECT 'niche:' || nm.slug, nm.name, 'Your Niche', nm.lead_id, nm.niche_rank
+            FROM niche_memberships nm
+        )
+        SELECT m.category_key, m.category_label, m.category_group,
+               d.id, d.youtube_channel_id, d.channel_title, d.subscriber_count,
+               m.niche_rank, d.creator_email, d.email_validation,
+               d.icp_fit, d.status, d.is_blocklisted, d.manual_email_lookup_status,
+               d.channel_description, d.longform_last_60d, d.shorts_last_15d,
+               d.sweetspot_score, d.best_source_video_minutes, d.raw_json
+        FROM memberships m
+        JOIN discovery_leads d ON d.id=m.lead_id
+        WHERE m.category_group<>'Discovery'
+           OR lower(m.category_label)<>lower(?)
+           OR COALESCE(d.category_topic_admin_override, FALSE) IS TRUE
+           OR (COALESCE(d.category_topic_status, '')='kept'
+               AND COALESCE(d.primary_focus, '')=?)
+        """,
+        [MENOPAUSE_DISCOVERY_CATEGORY, MENOPAUSE_PRIMARY_FOCUS],
+    ).fetchall()
+
+
+def _lookup_row_state(
+    row: Any,
+    *,
+    offset: int,
+    exclusion_context: dict[str, Any],
+    exclusion_cache: dict[tuple[str, int, str, str], list[str]],
+) -> tuple[bool, bool, str, list[str]]:
+    channel_id = _clean(row[offset + 1])
+    channel_name = _clean(row[offset + 2]) or channel_id
+    exclusion_key = (
+        channel_id,
+        int(row[offset + 3] or 0),
+        _clean(row[offset + 5]).lower(),
+        channel_name,
+    )
+    exclusions = exclusion_cache.get(exclusion_key)
+    if exclusions is None:
+        exclusions = _channel_exclusions_from_context(
+            exclusion_context,
+            channel_id=channel_id,
+            subscriber_count=row[offset + 3],
+            current_email=exclusion_key[2],
+            discovery_name=channel_name,
+        )
+        exclusion_cache[exclusion_key] = exclusions
+    in_scope = not exclusions and not bool(row[offset + 9]) and _clean(row[offset + 8]).lower() not in {
+        "dismissed", "already_lead", "converted", "archived",
+    }
+    return in_scope, _verified(row[offset + 5], row[offset + 6]), _clean(row[offset + 10]).lower(), exclusions
+
+
+def _email_lookup_aggregate_rows(conn) -> list[Any]:
+    cohort_reasons = (
+        "paying_customer", "internal_test", "declined_dnc", "already_emailed",
+        "out_of_scope_size", "signed_up", "unsubscribed", "active_followup",
+    )
+    cohort_predicate = " OR ".join(
+        "lower(CAST(c.exclusion_reasons AS VARCHAR)) LIKE " + f"'%%{reason}%%'"
+        for reason in cohort_reasons
+    )
+    return conn.execute(
+        f"""
+        WITH active_discovery_categories AS MATERIALIZED (
+            SELECT id, name FROM discovery_categories
+            WHERE COALESCE(status, 'active') NOT IN ('excluded', 'dropped')
+        ),
+        discovery_memberships AS MATERIALIZED (
+            SELECT dc.id AS category_id, dc.name AS category_name, d.id AS lead_id
+            FROM active_discovery_categories dc
+            JOIN discovery_leads d
+              ON lower(COALESCE(d.category, d.raw_json->>'category', d.raw_json->>'niche', ''))=lower(dc.name)
+            UNION
+            SELECT dc.id, dc.name, d.id
+            FROM active_discovery_categories dc
+            JOIN keyword_queue q ON q.category_id=dc.id
+            JOIN discovery_leads d ON lower(COALESCE(d.matched_keyword,''))=lower(q.keyword)
+        ),
+        latest_niche AS MATERIALIZED (
+            SELECT n.id, n.slug, n.name, MAX(nc.snapshot_date) AS snapshot_date
+            FROM niches n JOIN niche_channels nc ON nc.niche_id=n.id
+            WHERE COALESCE(n.status, 'active')='active'
+            GROUP BY n.id, n.slug, n.name
+        ),
+        memberships AS MATERIALIZED (
+            SELECT 'discovery:' || CAST(dm.category_id AS VARCHAR) AS category_key,
+                   dm.category_name AS category_label, 'Discovery' AS category_group, dm.lead_id
+            FROM discovery_memberships dm
+            UNION ALL
+            SELECT 'niche:' || ln.slug, ln.name, 'Your Niche', d.id
+            FROM latest_niche ln
+            JOIN niche_channels nc ON nc.niche_id=ln.id AND nc.snapshot_date=ln.snapshot_date
+            JOIN discovery_leads d ON d.youtube_channel_id=nc.youtube_channel_id
+            WHERE lower(COALESCE(CAST(nc.in_niche AS VARCHAR), 'true')) IN ('true','t','1','yes')
+              AND COALESCE(nc.admin_exclude,FALSE) IS FALSE
+        ),
+        emailed_channels AS MATERIALIZED (
+            SELECT DISTINCT al.youtube_channel_id
+            FROM autopilot_leads al
+            JOIN short_share_links sl ON CAST(sl.autopilot_lead_id AS VARCHAR)=CAST(al.id AS VARCHAR)
+            LEFT JOIN outreach_scheduled_emails ose ON ose.share_link_id=sl.id
+            WHERE sl.emailed_at IS NOT NULL
+               OR COALESCE(sl.first_email_provider_message_id,'')<>''
+               OR sl.followup_sent_at IS NOT NULL
+               OR COALESCE(sl.followup_provider_message_id,'')<>''
+               OR lower(COALESCE(ose.status,''))='sent'
+               OR ose.sent_at IS NOT NULL
+               OR COALESCE(ose.provider_message_id,'')<>''
+        ),
+        eligible AS MATERIALIZED (
+            SELECT d.id,
+                   COALESCE(d.creator_email,'')<>''
+                     AND lower(COALESCE(d.email_validation,'')) IN ('valid','verified','deliverable','safe','accept_all','mx_valid') AS verified
+            FROM discovery_leads d
+            WHERE COALESCE(d.subscriber_count,0)<100000
+              AND COALESCE(d.is_blocklisted,FALSE) IS FALSE
+              AND lower(COALESCE(d.status,'')) NOT IN ('dismissed','already_lead','converted','archived')
+              AND ({outreach_account_filter_sql('d', email_column='creator_email', name_column='channel_title')})
+              AND NOT EXISTS (
+                  SELECT 1 FROM autopilot_leads al
+                  LEFT JOIN shorts_users su ON CAST(su.id AS VARCHAR)=CAST(al.user_id AS VARCHAR)
+                  WHERE al.youtube_channel_id=d.youtube_channel_id
+                    AND (
+                        al.converted_at IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM emailed_channels ec WHERE ec.youtube_channel_id=d.youtube_channel_id)
+                        OR NOT ({outreach_account_filter_sql('al', email_column='creator_email', name_column='creator_name')})
+                        OR lower(COALESCE(su.role,''))='admin'
+                        OR (lower(COALESCE(su.subscription_status,''))='active' AND COALESCE(su.stripe_subscription_id,'')<>'')
+                    )
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM short_share_links sl
+                  WHERE lower(trim(COALESCE(sl.recipient_email,'')))=lower(trim(COALESCE(d.creator_email,'')))
+                    AND COALESCE(sl.declined,FALSE) IS TRUE
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM {COHORT_TABLE} c
+                  WHERE c.youtube_channel_id=d.youtube_channel_id
+                    AND ({cohort_predicate})
+              )
+        )
+        SELECT m.category_key, m.category_label, m.category_group,
+               COUNT(DISTINCT d.youtube_channel_id) FILTER (
+                   WHERE EXISTS (SELECT 1 FROM emailed_channels ec WHERE ec.youtube_channel_id=d.youtube_channel_id)
+               ) AS emailed,
+               COUNT(*) FILTER (WHERE e.id IS NOT NULL AND e.verified IS TRUE AND d.icp_fit IS TRUE) AS ready,
+               COUNT(*) FILTER (
+                   WHERE e.id IS NOT NULL AND e.verified IS FALSE AND d.icp_fit IS NOT FALSE
+                     AND COALESCE(d.manual_email_lookup_status,'')<>'no_email_manual'
+               ) AS waiting,
+               COUNT(*) FILTER (WHERE d.manual_email_lookup_status='no_email_manual') AS not_found
+        FROM memberships m
+        JOIN discovery_leads d ON d.id=m.lead_id
+        LEFT JOIN eligible e ON e.id=d.id
+        WHERE m.category_group<>'Discovery'
+           OR lower(m.category_label)<>lower(?)
+           OR COALESCE(d.category_topic_admin_override,FALSE) IS TRUE
+           OR (COALESCE(d.category_topic_status,'')='kept' AND COALESCE(d.primary_focus,'')=?)
+        GROUP BY m.category_key, m.category_label, m.category_group
+        """,
+        [MENOPAUSE_DISCOVERY_CATEGORY, MENOPAUSE_PRIMARY_FOCUS],
+    ).fetchall()
+
+
+def _compute_email_lookup_dashboard(conn) -> dict[str, Any]:
+    """Compute the exact legacy category counts from one membership query."""
+    require_email_lookup_schema(conn)
+    categories = list_email_lookup_categories(conn)
+    summary = {
+        option["key"]: {
+            "category": option,
+            "counters": {"emailed": 0, "ready": 0, "waiting": 0, "not_found": 0},
+            "emailed_channel_ids": set(),
+        }
+        for option in categories
+    }
+    context = _load_exclusion_context(conn)
+    exclusion_cache: dict[tuple[str, int, str, str], list[str]] = {}
+    for row in _all_category_membership_rows(conn):
+        item = summary.get(_clean(row[0]))
+        if not item:
+            continue
+        in_scope, verified, lookup_status, exclusions = _lookup_row_state(
+            row, offset=3, exclusion_context=context, exclusion_cache=exclusion_cache
+        )
+        if "already_emailed" in exclusions:
+            item["emailed_channel_ids"].add(_clean(row[4]))
+        if in_scope and verified and row[10] is True:
+            item["counters"]["ready"] += 1
+        if lookup_status == "no_email_manual":
+            item["counters"]["not_found"] += 1
+        if in_scope and not verified and row[10] is not False and lookup_status != "no_email_manual":
+            item["counters"]["waiting"] += 1
+
+    menopause_ids = _related_menopause_emailed_channel_ids(conn)
+    totals = {"emailed": 0, "ready": 0, "waiting": 0, "not_found": 0}
+    rows: list[dict[str, Any]] = []
+    for item in summary.values():
+        if item["category"]["label"].casefold() == MENOPAUSE_DISCOVERY_CATEGORY.casefold():
+            item["emailed_channel_ids"].update(menopause_ids)
+            item["counters"]["emailed_target"] = MENOPAUSE_EMAIL_TARGET
+        item["counters"]["emailed"] = len(item.pop("emailed_channel_ids"))
+        for key in totals:
+            totals[key] += int(item["counters"][key])
+        rows.append(item)
+    rows.sort(
+        key=lambda item: (
+            int(item["counters"]["waiting"]) == 0,
+            -int(item["counters"]["waiting"]),
+            item["category"]["label"].casefold(),
+        )
+    )
+    pt_today = datetime.now(PT).date()
+    start_utc = datetime.combine(pt_today, time.min, PT).astimezone(timezone.utc).replace(tzinfo=None)
+    end_utc = (datetime.combine(pt_today, time.min, PT) + timedelta(days=1)).astimezone(timezone.utc).replace(tzinfo=None)
+    source_filter = (
+        "AND COALESCE(manual_email_lookup_source, 'youtube_about')='youtube_about'"
+        if "manual_email_lookup_source" in table_columns(conn, "discovery_leads") else ""
+    )
+    reveal_row = conn.execute(
+        f"""
+        SELECT COUNT(*) FROM discovery_leads
+        WHERE manual_email_lookup_status='saved'
+          AND manual_email_lookup_at>=? AND manual_email_lookup_at<?
+          {source_filter}
+        """,
+        [start_utc, end_utc],
+    ).fetchone()
+    result = {
+        "rows": rows,
+        "totals": totals,
+        "youtube_reveals_today": int((reveal_row or [0])[0] or 0),
+        "youtube_reveal_limit": 5,
+    }
+    return result
+
+
+def refresh_email_lookup_dashboard_cache(conn) -> dict[str, Any]:
+    result = _compute_email_lookup_dashboard(conn)
+    if table_columns(conn, "discovery_email_lookup_summary_cache"):
+        payload = json.dumps(result, separators=(",", ":"))
+        payload_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
+        conn.execute(
+            f"""
+            INSERT INTO discovery_email_lookup_summary_cache (id, payload, refreshed_at)
+            VALUES (1, {payload_sql}, CURRENT_TIMESTAMP)
+            ON CONFLICT (id) DO UPDATE
+            SET payload=EXCLUDED.payload, refreshed_at=CURRENT_TIMESTAMP
+            """,
+            [payload],
+        )
+    return result
+
+
+def load_email_lookup_dashboard(conn, *, max_age_seconds: int = 300) -> dict[str, Any]:
+    """Load the shared summary cache; stale data is served while it refreshes."""
+    if table_columns(conn, "discovery_email_lookup_summary_cache"):
+        row = conn.execute(
+            "SELECT payload, refreshed_at FROM discovery_email_lookup_summary_cache WHERE id=1"
+        ).fetchone()
+        if row and row[0]:
+            payload = row[0] if isinstance(row[0], dict) else json.loads(str(row[0]))
+            refreshed_at = row[1]
+            if refreshed_at and getattr(refreshed_at, "tzinfo", None) is not None:
+                refreshed_at = refreshed_at.astimezone(timezone.utc).replace(tzinfo=None)
+            age = (datetime.now(timezone.utc).replace(tzinfo=None) - refreshed_at).total_seconds() if refreshed_at else max_age_seconds + 1
+            payload["_cache_stale"] = age > max_age_seconds
+            return payload
+    result = _compute_email_lookup_dashboard(conn)
+    result["_cache_stale"] = True
+    return result
+
+
+def _raw_urls(value: Any) -> list[str]:
+    values: list[str] = []
+    if isinstance(value, dict):
+        for nested in value.values():
+            values.extend(_raw_urls(nested))
+    elif isinstance(value, list):
+        for nested in value:
+            values.extend(_raw_urls(nested))
+    elif isinstance(value, str):
+        values.extend(URL_RE.findall(value))
+    return values
+
+
+def _lookup_links(channel_id: str, website: Any, raw_json: Any, description: Any) -> dict[str, str]:
+    links = {"youtube_about": f"https://www.youtube.com/channel/{channel_id}/about"}
+    candidates = [_clean(website), *_raw_urls(raw_json), *_raw_urls(_clean(description))]
+    for url in candidates:
+        clean_url = url.rstrip(".,;:")
+        lowered = clean_url.lower()
+        if "instagram.com/" in lowered and "instagram" not in links:
+            links["instagram"] = clean_url
+        elif "linkedin.com/" in lowered and "linkedin" not in links:
+            links["linkedin"] = clean_url
+        elif lowered.startswith(("http://", "https://")) and "website" not in links:
+            links["website"] = clean_url
+    return links
+
+
+def load_email_lookup_page(
+    conn,
+    category_key: str,
+    *,
+    talks_to_camera: bool = True,
+    min_subscribers: bool = True,
+    active_longform: bool = True,
+    sort_by: str = "best_fit",
+    page: int = 1,
+    per_page: int = 50,
+) -> dict[str, Any]:
+    require_email_lookup_schema(conn)
+    categories = list_email_lookup_categories(conn)
+    category_map = {item["key"]: item for item in categories}
+    context = _load_exclusion_context(conn)
+    cache: dict[tuple[str, int, str, str], list[str]] = {}
+    waiting: list[dict[str, Any]] = []
+
+    if category_key == "all":
+        source_rows = _all_category_membership_rows(conn)
+        mapped_rows = [(row[0], row[1], row[3:]) for row in source_rows]
+        category = {"key": "all", "label": "All categories", "group": "All"}
+    else:
+        if category_key not in category_map:
+            raise DiscoveryEmailLookupError("Choose a category.")
+        base_sql, params, category = _category_base_sql(conn, category_key)
+        mapped_rows = [(category_key, category["label"], row) for row in conn.execute(base_sql, params).fetchall()]
+
+    for row_category_key, category_label, row in mapped_rows:
+        in_scope, verified, lookup_status, _exclusions = _lookup_row_state(
+            row, offset=0, exclusion_context=context, exclusion_cache=cache
+        )
+        if not in_scope or verified or row[7] is False or lookup_status == "no_email_manual":
+            continue
+        waiting.append(
+            {
+                "lead_id": _clean(row[0]),
+                "channel_id": _clean(row[1]),
+                "channel_name": _clean(row[2]) or _clean(row[1]),
+                "subscriber_count": int(row[3] or 0),
+                "rank": int(row[4]) if row[4] is not None else None,
+                "longform_last_60d": int(row[12] or 0),
+                "sweetspot_score": int(row[14] or 0),
+                "raw_json": row[16] if isinstance(row[16], dict) else {},
+                "category_key": row_category_key,
+                "category_label": category_label,
+            }
+        )
+
+    lead_ids = list(dict.fromkeys(item["lead_id"] for item in waiting))
+    details: dict[str, Any] = {}
+    if lead_ids:
+        placeholders = ",".join("?" for _ in lead_ids)
+        for row in conn.execute(
+            f"""
+            SELECT CAST(id AS VARCHAR), channel_url, website, face_check_verdict,
+                   channel_description, raw_json
+            FROM discovery_leads WHERE CAST(id AS VARCHAR) IN ({placeholders})
+            """,
+            lead_ids,
+        ).fetchall():
+            details[_clean(row[0])] = row
+    for item in waiting:
+        detail = details.get(item["lead_id"], (None, "", "", "", "", {}))
+        item["face_check_verdict"] = _clean(detail[3]) or "face_unsure"
+        item["links"] = _lookup_links(item["channel_id"], detail[2], detail[5], detail[4])
+
+    if talks_to_camera:
+        waiting = [item for item in waiting if item["face_check_verdict"] == "face_pass"]
+    if min_subscribers:
+        waiting = [item for item in waiting if item["subscriber_count"] >= 1_000]
+    if active_longform:
+        waiting = [item for item in waiting if item["longform_last_60d"] >= 2]
+    if sort_by == "subscribers":
+        waiting.sort(key=lambda item: (-item["subscriber_count"], item["channel_name"].casefold()))
+    else:
+        waiting.sort(
+            key=lambda item: (
+                item["rank"] is None,
+                item["rank"] if item["rank"] is not None else 10**9,
+                -item["sweetspot_score"],
+                -item["subscriber_count"],
+                item["channel_name"].casefold(),
+            )
+        )
+    total = len(waiting)
+    page = max(1, page)
+    per_page = max(1, min(100, per_page))
+    start = (page - 1) * per_page
+    return {
+        "category": category,
+        "rows": waiting[start:start + per_page],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": max(1, (total + per_page - 1) // per_page),
+    }
+
+
 def _related_menopause_emailed_channel_ids(conn) -> set[str]:
     required_tables = {
         "autopilot_leads", "short_share_links", "outreach_scheduled_emails",
@@ -559,6 +1015,8 @@ def save_lookup_email(
     lead_id: str,
     email: str,
     note: str,
+    source: str = "youtube_about",
+    source_url: str = "",
     classifier: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     require_email_lookup_schema(conn)
@@ -581,6 +1039,10 @@ def save_lookup_email(
     channel_id = _clean(row[1])
     channel_name = _clean(row[2]) or channel_id
     email_value = _clean(email).lower()
+    source_value = _clean(source).lower()
+    if source_value not in LOOKUP_SOURCES:
+        source_value = "other"
+    evidence_url = _clean(source_url) or f"https://www.youtube.com/channel/{channel_id}/about"
     exclusions = _channel_exclusions(
         conn,
         channel_id=channel_id,
@@ -616,12 +1078,15 @@ def save_lookup_email(
     ]
     params: list[Any] = [
         email_value,
-        f"https://www.youtube.com/channel/{channel_id}/about",
+        evidence_url,
         verification["status"],
         verification["role"],
         bool(verification["generic"]),
         _clean(note)[:1000],
     ]
+    if "manual_email_lookup_source" in table_columns(conn, "discovery_leads"):
+        assignments.append("manual_email_lookup_source=?")
+        params.append(source_value)
     if icp_fit is not None:
         assignments.extend(["icp_fit=?", "icp_reason=?", "status=?"])
         params.extend([bool(icp_fit), icp_reason, "icp_qualified" if icp_fit else "disqualified"])
@@ -658,7 +1123,7 @@ def save_lookup_email(
             WHERE youtube_channel_id=?
             """,
             [
-                f"https://www.youtube.com/channel/{channel_id}/about", _clean(note)[:1000],
+                evidence_url, _clean(note)[:1000],
                 verification["status"], verification["role"], bool(verification["generic"]),
                 verification["mx_valid"], icp_fit, icp_reason, channel_id,
             ],
@@ -668,7 +1133,7 @@ def save_lookup_email(
     return {"channel_name": channel_name, "ready": bool(icp_fit), "quality_reason": icp_reason}
 
 
-def mark_lookup_not_found(conn, *, lead_id: str, note: str) -> str:
+def mark_lookup_not_found(conn, *, lead_id: str, note: str, source: str = "youtube_about") -> str:
     require_email_lookup_schema(conn)
     row = conn.execute(
         "SELECT channel_title FROM discovery_leads WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR) LIMIT 1",
@@ -676,14 +1141,23 @@ def mark_lookup_not_found(conn, *, lead_id: str, note: str) -> str:
     ).fetchone()
     if not row:
         raise DiscoveryEmailLookupError("Discovery lead was not found.")
+    source_assignment = (
+        ", manual_email_lookup_source=?"
+        if "manual_email_lookup_source" in table_columns(conn, "discovery_leads") else ""
+    )
+    params: list[Any] = [_clean(note)[:1000]]
+    if source_assignment:
+        source_value = _clean(source).lower()
+        params.append(source_value if source_value in LOOKUP_SOURCES else "other")
+    params.append(_clean(lead_id))
     conn.execute(
-        """
+        f"""
         UPDATE discovery_leads
         SET manual_email_lookup_status='no_email_manual', manual_email_lookup_note=?,
-            manual_email_lookup_at=CURRENT_TIMESTAMP
+            manual_email_lookup_at=CURRENT_TIMESTAMP{source_assignment}
         WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)
         """,
-        [_clean(note)[:1000], _clean(lead_id)],
+        params,
     )
     return _clean(row[0]) or "Channel"
 

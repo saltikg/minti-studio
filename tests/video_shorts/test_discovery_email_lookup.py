@@ -1,4 +1,5 @@
 from pathlib import Path
+from io import BytesIO
 
 import duckdb
 from flask import Flask, g
@@ -27,15 +28,20 @@ def test_lookup_routes_and_tab_are_registered():
     assert rules["/video_shorts/admin/lead-pipeline/email-lookup/not-found"] == (
         "video_shorts_bp.admin_discovery_email_lookup_not_found"
     )
+    assert "/video_shorts/admin/lead-pipeline/email-lookup/list" in rules
+    assert "/video_shorts/admin/lead-pipeline/email-lookup/export.csv" in rules
+    assert "/video_shorts/admin/lead-pipeline/email-lookup/import/preview" in rules
+    assert "/video_shorts/admin/lead-pipeline/email-lookup/import/commit" in rules
     template = Path("app/video_shorts/templates/shorts_admin_discovery_pipeline.html").read_text()
     assert 'data-pipeline-tab="email_lookup"' in template
-    assert "Choose a category to load leads." in template
-    assert "/about" in template
+    assert "Waiting for an email" in template
+    assert "Where to look, in order" in template
+    assert "Import filled CSV" in template
+    assert "YouTube About" in template
     assert "Manual lookup only" in template
     assert "All categories" in template
-    assert "email_lookup_overview.totals.waiting" in template
+    assert "email_lookup_dashboard.totals.waiting" in template
     assert "Not found" in template
-    assert "email_lookup.counters.emailed_target" in template
 
 
 def test_verified_email_requires_address_and_accepted_state():
@@ -170,6 +176,106 @@ def test_overview_totals_and_all_rows_are_exact_category_union(monkeypatch):
         ("discovery:1", "2"),
         ("discovery:2", "3"),
     }
+
+
+def test_dashboard_counts_match_category_states_and_zero_categories_sort_last(monkeypatch):
+    categories = [
+        {"key": "discovery:1", "label": "Alpha", "group": "Discovery"},
+        {"key": "discovery:2", "label": "Beta", "group": "Discovery"},
+        {"key": "discovery:3", "label": "Zero", "group": "Discovery"},
+    ]
+    rows = [
+        ("discovery:1", "Alpha", "Discovery", 1, "UC1", "One", 5000, None, None, None, True, "icp_qualified", False, None, "", 3, 0, 80, 20, {}),
+        ("discovery:1", "Alpha", "Discovery", 2, "UC2", "Two", 5000, None, None, None, True, "icp_qualified", False, "no_email_manual", "", 3, 0, 70, 20, {}),
+        ("discovery:2", "Beta", "Discovery", 3, "UC3", "Three", 5000, None, None, None, True, "icp_qualified", False, None, "", 3, 0, 60, 20, {}),
+    ]
+    monkeypatch.setattr(lookup, "require_email_lookup_schema", lambda _conn: None)
+    monkeypatch.setattr(lookup, "list_email_lookup_categories", lambda _conn: categories)
+    monkeypatch.setattr(lookup, "_all_category_membership_rows", lambda _conn: rows)
+    monkeypatch.setattr(lookup, "_load_exclusion_context", lambda _conn: {"autopilot_by_channel": {}, "emailed_lead_ids": set(), "declined_emails": set(), "cohort_by_channel": {}})
+    monkeypatch.setattr(lookup, "_related_menopause_emailed_channel_ids", lambda _conn: set())
+    monkeypatch.setattr(lookup, "table_columns", lambda _conn, _table: set())
+
+    class Result:
+        @staticmethod
+        def fetchone():
+            return (0,)
+
+    class Connection:
+        @staticmethod
+        def execute(_sql, _params=None):
+            return Result()
+
+    dashboard = lookup.load_email_lookup_dashboard(Connection())
+    assert dashboard["totals"]["waiting"] == 2
+    assert dashboard["totals"]["not_found"] == 1
+    assert [row["category"]["label"] for row in dashboard["rows"]] == ["Alpha", "Beta", "Zero"]
+    assert [row["counters"]["waiting"] for row in dashboard["rows"]] == [1, 1, 0]
+
+
+def test_csv_preview_parser_round_trip():
+    from app.video_shorts.routes.generation import _parse_email_lookup_csv
+
+    payload = (
+        "channel_id,email,source,website,note\n"
+        "UC1,creator@example.com,website,https://example.com/contact,Contact page\n"
+    ).encode()
+
+    rows = _parse_email_lookup_csv(BytesIO(payload))
+
+    assert rows == [{
+        "line": 2,
+        "channel_id": "UC1",
+        "email": "creator@example.com",
+        "source": "website",
+        "source_url": "https://example.com/contact",
+        "note": "Contact page",
+        "errors": [],
+    }]
+
+
+def test_lookup_page_filters_and_subscriber_sort():
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE discovery_categories (id BIGINT, name VARCHAR, status VARCHAR);
+        CREATE TABLE keyword_queue (id BIGINT, keyword VARCHAR, category_id BIGINT);
+        CREATE TABLE autopilot_leads (
+            id VARCHAR, youtube_channel_id VARCHAR, converted_at TIMESTAMP,
+            user_id VARCHAR, creator_email VARCHAR, creator_name VARCHAR
+        );
+        CREATE TABLE discovery_leads (
+            id BIGINT, youtube_channel_id VARCHAR, channel_url VARCHAR, channel_title VARCHAR,
+            subscriber_count BIGINT, creator_email VARCHAR, email_validation VARCHAR,
+            icp_fit BOOLEAN, status VARCHAR, is_blocklisted BOOLEAN,
+            manual_email_lookup_status VARCHAR, manual_email_lookup_note VARCHAR,
+            manual_email_lookup_at TIMESTAMP, channel_description VARCHAR,
+            longform_last_60d INTEGER, shorts_last_15d INTEGER,
+            sweetspot_score INTEGER, best_source_video_minutes DOUBLE,
+            raw_json JSON, category VARCHAR, matched_keyword VARCHAR, website VARCHAR,
+            face_check_verdict VARCHAR
+        );
+        INSERT INTO discovery_categories VALUES (7, 'Health', 'active');
+        INSERT INTO discovery_leads VALUES
+          (1, 'UC1', '', 'Best', 2000, NULL, NULL, TRUE, 'icp_qualified', FALSE, NULL, NULL, NULL, '', 3, 0, 90, 20, '{}', 'Health', '', '', 'face_pass'),
+          (2, 'UC2', '', 'Most subscribers', 5000, NULL, NULL, TRUE, 'icp_qualified', FALSE, NULL, NULL, NULL, '', 3, 0, 50, 20, '{}', 'Health', '', '', 'face_unsure'),
+          (3, 'UC3', '', 'Too small', 500, NULL, NULL, TRUE, 'icp_qualified', FALSE, NULL, NULL, NULL, '', 3, 0, 40, 20, '{}', 'Health', '', '', 'face_pass'),
+          (4, 'UC4', '', 'Not active', 3000, NULL, NULL, TRUE, 'icp_qualified', FALSE, NULL, NULL, NULL, '', 1, 0, 30, 20, '{}', 'Health', '', '', 'face_pass');
+        """
+    )
+
+    filtered = lookup.load_email_lookup_page(conn, "discovery:7")
+    unfiltered = lookup.load_email_lookup_page(
+        conn, "discovery:7", talks_to_camera=False,
+        min_subscribers=False, active_longform=False, sort_by="subscribers",
+    )
+
+    assert [row["channel_name"] for row in filtered["rows"]] == ["Best"]
+    assert unfiltered["total"] == 4
+    assert [row["channel_name"] for row in unfiltered["rows"]] == [
+        "Most subscribers", "Not active", "Best", "Too small",
+    ]
+    conn.close()
 
 
 def test_niche_category_accepts_text_in_niche_flags():
