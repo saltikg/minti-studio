@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 from app.video_shorts.services.apify_enrich import ApifyOutOfCreditError, apify_trakk_enrich
 from app.video_shorts.services.db import get_db, table_columns
 from app.video_shorts.services.discovery_promote_queue import store_outreach_first_name_if_needed
+from app.video_shorts.services.discovery_hunter import run_hunter_for_lead
 
 
 DEFAULT_BATCH_SIZE = 5
@@ -339,6 +340,7 @@ def enrich_discovery_email_batch(payload: Dict[str, Any] | None = None) -> Dict[
     enriched = 0
     failed = 0
     greeting_tasks: List[tuple[Any, Dict[str, Any]]] = []
+    hunter_lead_ids: List[Any] = []
 
     conn = get_db()
     try:
@@ -351,7 +353,10 @@ def enrich_discovery_email_batch(payload: Dict[str, Any] | None = None) -> Dict[
                     greeting_tasks.append((lead["id"], result))
                     enriched += 1
                 else:
-                    _mark_failed(conn, lead["id"], result.get("error") or fallback_error or "no_email_found")
+                    failure = _short_error(result.get("error") or fallback_error or "no_email_found")
+                    _mark_failed(conn, lead["id"], failure)
+                    if failure == "no_email_found":
+                        hunter_lead_ids.append(lead["id"])
                     failed += 1
                 conn.commit()
             except Exception as exc:
@@ -371,12 +376,26 @@ def enrich_discovery_email_batch(payload: Dict[str, Any] | None = None) -> Dict[
         except Exception:
             logger.exception("Could not store outreach first name for discovery lead id=%s", lead_id)
 
+    hunter = {"called": 0, "verified": 0, "unverified": 0, "limit_reached": False}
+    for lead_id in hunter_lead_ids:
+        try:
+            hunter_result = run_hunter_for_lead(lead_id)
+            hunter["called"] += int(bool(hunter_result.get("hunter_called")))
+            hunter["verified"] += int(hunter_result.get("status") == "found_verified")
+            hunter["unverified"] += int(hunter_result.get("status") == "unverified")
+            if hunter_result.get("status") == "limit_reached":
+                hunter["limit_reached"] = True
+                break
+        except Exception:
+            logger.exception("Hunter fallback failed for discovery lead id=%s", lead_id)
+
     return {
         "claimed": len(claimed),
         "enriched": enriched,
         "failed": failed,
         "cost_estimate": round(len(claimed) * 0.005, 3),
         "auto": auto,
+        "hunter": hunter,
     }
 
 

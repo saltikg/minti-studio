@@ -651,6 +651,28 @@ DISCOVERY_TEMP_JANITOR_MAX_AGE_SECONDS = max(60, _env_int("DISCOVERY_TEMP_JANITO
 DISCOVERY_TEMP_JANITOR_INTERVAL_SECONDS = max(60, _env_int("DISCOVERY_TEMP_JANITOR_INTERVAL_SECONDS", 3600))
 DISCOVERY_SEARCH_RECENCY_DAYS = max(1, min(365, _env_int("DISCOVERY_SEARCH_RECENCY_DAYS", 60)))
 DISCOVERY_SEARCH_VIDEO_DURATIONS = ("medium", "long")
+HUNTER_API_KEY = (os.getenv("HUNTER_API_KEY") or "").strip()
+HUNTER_MONTHLY_CREDIT_LIMIT = max(0, _env_int("HUNTER_MONTHLY_CREDIT_LIMIT", 45))
+_discovery_website_platform_domains_default = (
+    "amazon.com,amzn.to,patreon.com,calendly.com,skool.com,kartra.com,linktr.ee,"
+    "beacons.ai,stan.store,instagram.com,tiktok.com,facebook.com,fb.com,x.com,"
+    "twitter.com,youtube.com,youtu.be,gumroad.com,substack.com,etsy.com,spotify.com,"
+    "apple.com,discord.com,discord.gg,telegram.me,t.me,whatsapp.com,pinterest.com,"
+    "medium.com,sites.google.com"
+)
+DISCOVERY_WEBSITE_PLATFORM_DOMAINS = tuple(
+    dict.fromkeys(
+        domain.strip().lower().lstrip(".")
+        for domain in (
+            os.getenv(
+                "DISCOVERY_WEBSITE_PLATFORM_DOMAINS",
+                _discovery_website_platform_domains_default,
+            )
+            or ""
+        ).split(",")
+        if domain.strip()
+    )
+)
 FFMPEG_RENDER_THREADS = max(1, _env_int("FFMPEG_RENDER_THREADS", 1))
 ORPHAN_PROCESS_JANITOR_MAX_AGE_SECONDS = max(
     60,

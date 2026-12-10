@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.discovery_health import evaluate_discovery_health
 from app.video_shorts.services.discovery_blocklist import discovery_lead_blocked_sql
+from app.video_shorts.services.discovery_hunter import hunter_usage_status
 from app.video_shorts.services.email_verification import send_resend_email
 
 
@@ -441,6 +442,7 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
             """
         ).fetchone()
         first_email_queue = int((first_queue_row[0] if first_queue_row else 0) or 0)
+        hunter_usage = hunter_usage_status(conn, now=now_utc)
     finally:
         conn.close()
 
@@ -465,6 +467,8 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
         warnings.append(f"disk {int(health.get('disk_usage_pct') or 0)}%")
     channel_values = [counts["channels_discovered"][day.isoformat()] for day in days]
     warnings.extend(_discovery_supply_warnings(queued_keywords, channel_values))
+    if hunter_usage.get("limit_reached"):
+        warnings.append("Hunter limit reached")
 
     rows = [
         ("Channels discovered", "channels_discovered"),
@@ -501,6 +505,11 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
             "legacy_stale_over_30d": legacy_stale,
             "root_disk_pct": int(health.get("disk_usage_pct") or 0),
             "first_email_queue": first_email_queue,
+            "hunter_calls": int(hunter_usage.get("calls") or 0),
+            "hunter_credits_used": float(hunter_usage.get("credits_used") or 0),
+            "hunter_credit_guard": float(hunter_usage.get("credits_guarded") or 0),
+            "hunter_credit_limit": int(hunter_usage.get("limit") or 0),
+            "hunter_limit_reached": bool(hunter_usage.get("limit_reached")),
         },
         "clicked_today": sorted(clicked_today.values(), key=lambda item: item["channel_name"].lower()),
         "warnings": warnings,
@@ -528,6 +537,8 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
             "Current status",
             f"Promotable ready pool: {status['promotable_ready_pool']}",
             f"Awaiting email enrichment: {status['awaiting_email_enrichment']}",
+            f"Hunter this month: {status.get('hunter_calls', 0)} calls · {status.get('hunter_credit_guard', 0):g} / {status.get('hunter_credit_limit', 0)} credit guard"
+            + (" · Hunter limit reached" if status.get("hunter_limit_reached") else ""),
             f"Queued discovery keywords: {status.get('queued_keywords', 0)}",
             f"Discovery jobs: {status['discovery_jobs_queued']} queued / {status['discovery_jobs_processing']} processing",
             f"Stuck >48h (last 30 days): {status['leads_stuck_over_48h_last_30d']}",
@@ -563,6 +574,11 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
         for label, value in (
             ("Promotable ready pool", status["promotable_ready_pool"]),
             ("Awaiting email enrichment", status["awaiting_email_enrichment"]),
+            (
+                "Hunter this month",
+                f"{status.get('hunter_calls', 0)} calls · {status.get('hunter_credit_guard', 0):g} / {status.get('hunter_credit_limit', 0)} credit guard"
+                + (" · Hunter limit reached" if status.get("hunter_limit_reached") else ""),
+            ),
             ("Queued discovery keywords", status.get("queued_keywords", 0)),
             ("Discovery jobs", f"{status['discovery_jobs_queued']} queued / {status['discovery_jobs_processing']} processing"),
             ("Stuck >48h (last 30 days)", status["leads_stuck_over_48h_last_30d"]),

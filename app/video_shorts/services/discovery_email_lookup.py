@@ -18,6 +18,7 @@ from app.video_shorts.services.outreach_reporting import (
     OUTREACH_TEST_DOMAINS,
     outreach_account_filter_sql,
 )
+from app.video_shorts.services.discovery_hunter import hunter_usage_status
 
 
 LOOKUP_STATUS_COLUMN = "manual_email_lookup_status"
@@ -32,7 +33,7 @@ MENOPAUSE_RELATED_DISCOVERY_CATEGORIES = (
 )
 MENOPAUSE_EMAIL_TARGET = 200
 PT = ZoneInfo("America/Los_Angeles")
-LOOKUP_SOURCES = {"youtube_about", "website", "instagram", "linkedin", "other"}
+LOOKUP_SOURCES = {"youtube_about", "website", "instagram", "linkedin", "hunter", "other"}
 URL_RE = re.compile(r"https?://[^\s<>\]\[()\"']+", re.I)
 
 
@@ -381,8 +382,11 @@ def _verified(email: Any, validation: Any) -> bool:
 
 def _all_category_membership_rows(conn) -> list[Any]:
     """Return every active category membership in one query."""
+    lead_columns = table_columns(conn, "discovery_leads")
+    def lead_field(name: str, fallback: str = "NULL") -> str:
+        return f"d.{name}" if name in lead_columns else fallback
     return conn.execute(
-        """
+        f"""
         WITH active_discovery_categories AS MATERIALIZED (
             SELECT id, name
             FROM discovery_categories
@@ -437,7 +441,11 @@ def _all_category_membership_rows(conn) -> list[Any]:
                d.icp_fit, d.status, d.is_blocklisted, d.manual_email_lookup_status,
                d.channel_description, d.longform_last_60d, d.shorts_last_15d,
                d.sweetspot_score, d.best_source_video_minutes, d.raw_json,
-               d.website, d.face_check_verdict
+               {lead_field('website')}, {lead_field('face_check_verdict')},
+               {lead_field('email_source')}, {lead_field('enrichment_attempted_at')},
+               {lead_field('email_enrichment_error')}, {lead_field('hunter_status')},
+               {lead_field('hunter_candidate_email')}, {lead_field('hunter_confidence')},
+               {lead_field('hunter_verification')}
         FROM memberships m
         JOIN discovery_leads d ON d.id=m.lead_id
         WHERE m.category_group<>'Discovery'
@@ -609,6 +617,9 @@ def _compute_email_lookup_dashboard(conn) -> dict[str, Any]:
     exclusion_cache: dict[tuple[str, int, str, str], list[str]] = {}
     all_waiting_rows: list[dict[str, Any]] = []
     for row in _all_category_membership_rows(conn):
+        def optional(index: int, fallback: Any = None) -> Any:
+            return row[index] if len(row) > index else fallback
+
         item = summary.get(_clean(row[0]))
         if not item:
             continue
@@ -636,6 +647,13 @@ def _compute_email_lookup_dashboard(conn) -> dict[str, Any]:
                     "category_label": _clean(row[1]),
                     "face_check_verdict": _clean(row[21]) or "face_unsure",
                     "links": _lookup_links(_clean(row[4]), row[20], row[19], row[14]),
+                    "email_source": _clean(optional(22)),
+                    "automatic_lookup_status": _automatic_lookup_status(
+                        attempted_at=optional(23), error=optional(24), hunter_status=optional(25)
+                    ),
+                    "hunter_candidate_email": _clean(optional(26)),
+                    "hunter_confidence": int(optional(27, 0) or 0),
+                    "hunter_verification": _clean(optional(28)),
                 }
             )
 
@@ -679,6 +697,7 @@ def _compute_email_lookup_dashboard(conn) -> dict[str, Any]:
         "youtube_reveals_today": int((reveal_row or [0])[0] or 0),
         "youtube_reveal_limit": 5,
         "all_rows": all_waiting_rows,
+        "hunter_usage": hunter_usage_status(conn),
     }
     return result
 
@@ -747,6 +766,20 @@ def _lookup_links(channel_id: str, website: Any, raw_json: Any, description: Any
     return links
 
 
+def _automatic_lookup_status(*, attempted_at: Any, error: Any, hunter_status: Any) -> str:
+    hunter = _clean(hunter_status).lower()
+    enrichment_error = _clean(error).lower()
+    if hunter == "limit_reached" or enrichment_error == "hunter_limit_reached":
+        return "Hunter limit reached"
+    if hunter == "unverified" or enrichment_error == "hunter_unverified":
+        return "Hunter: unverified"
+    if hunter == "error":
+        return "Hunter: error"
+    if attempted_at is not None or enrichment_error:
+        return "Auto: not found"
+    return "Never tried"
+
+
 def load_email_lookup_page(
     conn,
     category_key: str,
@@ -798,19 +831,36 @@ def load_email_lookup_page(
         details: dict[str, Any] = {}
         if lead_ids:
             placeholders = ",".join("?" for _ in lead_ids)
+            lead_columns = table_columns(conn, "discovery_leads")
+            def detail_field(name: str, fallback: str = "NULL") -> str:
+                return name if name in lead_columns else fallback
             for row in conn.execute(
                 f"""
                 SELECT CAST(id AS VARCHAR), channel_url, website, face_check_verdict,
-                       channel_description, raw_json
+                       channel_description, raw_json,
+                       {detail_field('email_source')}, {detail_field('enrichment_attempted_at')},
+                       {detail_field('email_enrichment_error')}, {detail_field('hunter_status')},
+                       {detail_field('hunter_candidate_email')}, {detail_field('hunter_confidence')},
+                       {detail_field('hunter_verification')}
                 FROM discovery_leads WHERE CAST(id AS VARCHAR) IN ({placeholders})
                 """,
                 lead_ids,
             ).fetchall():
                 details[_clean(row[0])] = row
         for item in waiting:
-            detail = details.get(item["lead_id"], (None, "", "", "", "", {}))
+            detail = details.get(
+                item["lead_id"],
+                (None, "", "", "", "", {}, "", None, "", "", "", 0, ""),
+            )
             item["face_check_verdict"] = _clean(detail[3]) or "face_unsure"
             item["links"] = _lookup_links(item["channel_id"], detail[2], detail[5], detail[4])
+            item["email_source"] = _clean(detail[6])
+            item["automatic_lookup_status"] = _automatic_lookup_status(
+                attempted_at=detail[7], error=detail[8], hunter_status=detail[9]
+            )
+            item["hunter_candidate_email"] = _clean(detail[10])
+            item["hunter_confidence"] = int(detail[11] or 0)
+            item["hunter_verification"] = _clean(detail[12])
 
     if talks_to_camera:
         waiting = [item for item in waiting if item["face_check_verdict"] == "face_pass"]

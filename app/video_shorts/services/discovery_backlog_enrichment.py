@@ -18,6 +18,7 @@ from app.video_shorts.services.discovery_email_enrichment import (
     _result_key,
 )
 from app.video_shorts.services.discovery_promote_queue import store_outreach_first_name_if_needed
+from app.video_shorts.services.discovery_hunter import run_hunter_for_lead
 
 
 logger = logging.getLogger(__name__)
@@ -275,6 +276,7 @@ def run_backlog_enrichment_batch(*, now: Optional[datetime] = None, force: bool 
     )
     by_key = {_result_key(item): item for item in results if isinstance(item, dict) and _result_key(item)}
     greetings: list[tuple[Any, Dict[str, Any]]] = []
+    hunter_lead_ids: list[Any] = []
     conn = get_db()
     try:
         for lead in claimed:
@@ -285,7 +287,10 @@ def run_backlog_enrichment_batch(*, now: Optional[datetime] = None, force: bool 
                 greetings.append((lead["id"], item))
                 result["enriched"] += 1
             else:
-                _mark_failed(conn, lead["id"], item.get("error") or fallback_error or "no_email_found")
+                failure = str(item.get("error") or fallback_error or "no_email_found").strip()[:500] or "no_email_found"
+                _mark_failed(conn, lead["id"], failure)
+                if failure == "no_email_found":
+                    hunter_lead_ids.append(lead["id"])
                 result["failed"] += 1
         _finish_run(conn, run_id, result)
         conn.commit()
@@ -299,6 +304,18 @@ def run_backlog_enrichment_batch(*, now: Optional[datetime] = None, force: bool 
             store_outreach_first_name_if_needed(lead_id, item)
         except Exception:
             logger.exception("Could not store outreach first name for backlog lead id=%s", lead_id)
+    result["hunter"] = {"called": 0, "verified": 0, "unverified": 0, "limit_reached": False}
+    for lead_id in hunter_lead_ids:
+        try:
+            hunter_result = run_hunter_for_lead(lead_id)
+            result["hunter"]["called"] += int(bool(hunter_result.get("hunter_called")))
+            result["hunter"]["verified"] += int(hunter_result.get("status") == "found_verified")
+            result["hunter"]["unverified"] += int(hunter_result.get("status") == "unverified")
+            if hunter_result.get("status") == "limit_reached":
+                result["hunter"]["limit_reached"] = True
+                break
+        except Exception:
+            logger.exception("Hunter fallback failed for backlog lead id=%s", lead_id)
     logger.info(
         "discovery_backlog_enrichment_done claimed=%s enriched=%s failed=%s categories=%s",
         result["claimed"], result["enriched"], result["failed"], result["categories"],

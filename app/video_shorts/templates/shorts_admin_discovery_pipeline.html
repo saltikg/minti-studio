@@ -730,6 +730,11 @@
           <div class="email-lookup-counter"><span class="discovery-muted">YouTube email reveals today</span><strong id="emailLookupRevealCount">{{ email_lookup_dashboard.youtube_reveals_today }} / {{ email_lookup_dashboard.youtube_reveal_limit }}</strong><div class="email-lookup-progress"><span id="emailLookupRevealProgress" style="width: {{ [100, (email_lookup_dashboard.youtube_reveals_today * 100 / email_lookup_dashboard.youtube_reveal_limit)]|min }}%"></span></div></div>
           <div class="email-lookup-counter"><span class="discovery-muted">Not found</span><strong id="emailLookupNotFoundTotal">{{ email_lookup_dashboard.totals.not_found }}</strong></div>
         </div>
+        {% set hunter_usage = email_lookup_dashboard.hunter_usage or {} %}
+        <div class="discovery-muted mb-2">
+          Hunter this month: {{ hunter_usage.calls or 0 }} calls · {{ hunter_usage.credits_guarded or 0 }} / {{ hunter_usage.limit or 0 }} credit guard
+          {% if hunter_usage.limit_reached %}<span class="text-warning">· Hunter limit reached</span>{% endif %}
+        </div>
         <div class="discovery-muted mb-3">Manual lookup only. No automatic scraping runs from this tab.</div>
         <div class="email-lookup-layout">
           <aside class="email-lookup-sidebar" aria-label="Email lookup categories">
@@ -1026,6 +1031,9 @@
             <span class="discovery-lead-separator">·</span>
             <span data-creator-email-label="{{ lead.id }}">{{ lead.creator_email or 'No email' }}</span>
             {% if lead.creator_email %}
+              <span class="discovery-muted">
+                · {{ 'Hunter' if lead.email_source == 'hunter' else 'Apify' if lead.email_source in ['trakk', 'apify'] else 'Manual' if lead.email_source in ['manual', 'manual_admin'] else lead.email_source or 'Unknown source' }}
+              </span>
               <button type="button" class="discovery-greeting-edit-button" data-greeting-edit-toggle="{{ lead.id }}" aria-label="Edit email and greeting">✎</button>
               <span class="discovery-lead-separator">·</span>
               <div class="discovery-greeting-preview {{ 'is-generic' if lead.outreach_greeting_is_generic else '' }}" data-greeting-preview="{{ lead.id }}">
@@ -1208,8 +1216,13 @@
           `<a class="btn btn-sm btn-outline-info" href="${escapeHtml(links[key])}" target="_blank" rel="noopener">${label}</a>`
         ).join('');
         const faceLabel = {face_pass: 'pass', face_fail: 'fail', face_unsure: 'unsure'}[row.face_check_verdict] || 'unsure';
+        const candidate = row.hunter_candidate_email || '';
+        const automaticStatus = row.automatic_lookup_status || 'Never tried';
+        const hunterDetail = candidate
+          ? `<div class="discovery-muted">Hunter candidate · ${escapeHtml(row.hunter_confidence || 0)}% · ${escapeHtml(row.hunter_verification || 'unknown')}</div>`
+          : '';
         return `<tr data-lead-row="${escapeHtml(row.lead_id)}" data-category-key="${escapeHtml(row.category_key)}">
-          <td><strong>${escapeHtml(row.channel_name)}</strong><div class="discovery-muted">${escapeHtml(row.category_label)}</div></td>
+          <td><strong>${escapeHtml(row.channel_name)}</strong><div class="discovery-muted">${escapeHtml(row.category_label)}</div><div class="discovery-muted">${escapeHtml(automaticStatus)}</div></td>
           <td>${Number(row.subscriber_count || 0).toLocaleString()}</td>
           <td>${Number(row.longform_last_60d || 0)}</td>
           <td><span class="discovery-status ${escapeHtml(row.face_check_verdict)}">${faceLabel}</span></td>
@@ -1218,7 +1231,8 @@
             <input type="hidden" name="lookup_category" value="${escapeHtml(selectedCategory)}">
             <input type="hidden" name="lead_id" value="${escapeHtml(row.lead_id)}">
             <input type="hidden" name="source_url" value="${escapeHtml(links.youtube_about || '')}">
-            <input class="form-control form-control-sm" type="email" name="email" placeholder="Public email" required autocomplete="off">
+            <input class="form-control form-control-sm" type="email" name="email" value="${escapeHtml(candidate)}" placeholder="Public email" required autocomplete="off">
+            ${hunterDetail}
             <select class="form-select form-select-sm" name="source">${sourceOptions(links)}</select>
             <input class="form-control form-control-sm" name="note" maxlength="1000" placeholder="Note">
             <button class="btn btn-sm btn-success" type="submit">Save</button>
