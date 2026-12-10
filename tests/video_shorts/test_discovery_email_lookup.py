@@ -185,9 +185,9 @@ def test_dashboard_counts_match_category_states_and_zero_categories_sort_last(mo
         {"key": "discovery:3", "label": "Zero", "group": "Discovery"},
     ]
     rows = [
-        ("discovery:1", "Alpha", "Discovery", 1, "UC1", "One", 5000, None, None, None, True, "icp_qualified", False, None, "", 3, 0, 80, 20, {}),
-        ("discovery:1", "Alpha", "Discovery", 2, "UC2", "Two", 5000, None, None, None, True, "icp_qualified", False, "no_email_manual", "", 3, 0, 70, 20, {}),
-        ("discovery:2", "Beta", "Discovery", 3, "UC3", "Three", 5000, None, None, None, True, "icp_qualified", False, None, "", 3, 0, 60, 20, {}),
+        ("discovery:1", "Alpha", "Discovery", 1, "UC1", "One", 5000, None, None, None, True, "icp_qualified", False, None, "", 3, 0, 80, 20, {}, "", "face_pass"),
+        ("discovery:1", "Alpha", "Discovery", 2, "UC2", "Two", 5000, None, None, None, True, "icp_qualified", False, "no_email_manual", "", 3, 0, 70, 20, {}, "", "face_pass"),
+        ("discovery:2", "Beta", "Discovery", 3, "UC3", "Three", 5000, None, None, None, True, "icp_qualified", False, None, "", 3, 0, 60, 20, {}, "", "face_pass"),
     ]
     monkeypatch.setattr(lookup, "require_email_lookup_schema", lambda _conn: None)
     monkeypatch.setattr(lookup, "list_email_lookup_categories", lambda _conn: categories)

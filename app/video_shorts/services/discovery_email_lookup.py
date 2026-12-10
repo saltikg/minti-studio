@@ -436,7 +436,8 @@ def _all_category_membership_rows(conn) -> list[Any]:
                m.niche_rank, d.creator_email, d.email_validation,
                d.icp_fit, d.status, d.is_blocklisted, d.manual_email_lookup_status,
                d.channel_description, d.longform_last_60d, d.shorts_last_15d,
-               d.sweetspot_score, d.best_source_video_minutes, d.raw_json
+               d.sweetspot_score, d.best_source_video_minutes, d.raw_json,
+               d.website, d.face_check_verdict
         FROM memberships m
         JOIN discovery_leads d ON d.id=m.lead_id
         WHERE m.category_group<>'Discovery'
@@ -606,6 +607,7 @@ def _compute_email_lookup_dashboard(conn) -> dict[str, Any]:
     }
     context = _load_exclusion_context(conn)
     exclusion_cache: dict[tuple[str, int, str, str], list[str]] = {}
+    all_waiting_rows: list[dict[str, Any]] = []
     for row in _all_category_membership_rows(conn):
         item = summary.get(_clean(row[0]))
         if not item:
@@ -621,6 +623,21 @@ def _compute_email_lookup_dashboard(conn) -> dict[str, Any]:
             item["counters"]["not_found"] += 1
         if in_scope and not verified and row[10] is not False and lookup_status != "no_email_manual":
             item["counters"]["waiting"] += 1
+            all_waiting_rows.append(
+                {
+                    "lead_id": _clean(row[3]),
+                    "channel_id": _clean(row[4]),
+                    "channel_name": _clean(row[5]) or _clean(row[4]),
+                    "subscriber_count": int(row[6] or 0),
+                    "rank": int(row[7]) if row[7] is not None else None,
+                    "longform_last_60d": int(row[15] or 0),
+                    "sweetspot_score": int(row[17] or 0),
+                    "category_key": _clean(row[0]),
+                    "category_label": _clean(row[1]),
+                    "face_check_verdict": _clean(row[21]) or "face_unsure",
+                    "links": _lookup_links(_clean(row[4]), row[20], row[19], row[14]),
+                }
+            )
 
     menopause_ids = _related_menopause_emailed_channel_ids(conn)
     totals = {"emailed": 0, "ready": 0, "waiting": 0, "not_found": 0}
@@ -661,6 +678,7 @@ def _compute_email_lookup_dashboard(conn) -> dict[str, Any]:
         "totals": totals,
         "youtube_reveals_today": int((reveal_row or [0])[0] or 0),
         "youtube_reveal_limit": 5,
+        "all_rows": all_waiting_rows,
     }
     return result
 
@@ -743,58 +761,56 @@ def load_email_lookup_page(
     require_email_lookup_schema(conn)
     categories = list_email_lookup_categories(conn)
     category_map = {item["key"]: item for item in categories}
-    context = _load_exclusion_context(conn)
-    cache: dict[tuple[str, int, str, str], list[str]] = {}
     waiting: list[dict[str, Any]] = []
 
     if category_key == "all":
-        source_rows = _all_category_membership_rows(conn)
-        mapped_rows = [(row[0], row[1], row[3:]) for row in source_rows]
+        dashboard = load_email_lookup_dashboard(conn)
+        waiting = [dict(row) for row in dashboard.get("all_rows") or []]
         category = {"key": "all", "label": "All categories", "group": "All"}
     else:
         if category_key not in category_map:
             raise DiscoveryEmailLookupError("Choose a category.")
+        context = _load_exclusion_context(conn)
+        cache: dict[tuple[str, int, str, str], list[str]] = {}
         base_sql, params, category = _category_base_sql(conn, category_key)
         mapped_rows = [(category_key, category["label"], row) for row in conn.execute(base_sql, params).fetchall()]
+        for row_category_key, category_label, row in mapped_rows:
+            in_scope, verified, lookup_status, _exclusions = _lookup_row_state(
+                row, offset=0, exclusion_context=context, exclusion_cache=cache
+            )
+            if not in_scope or verified or row[7] is False or lookup_status == "no_email_manual":
+                continue
+            waiting.append(
+                {
+                    "lead_id": _clean(row[0]),
+                    "channel_id": _clean(row[1]),
+                    "channel_name": _clean(row[2]) or _clean(row[1]),
+                    "subscriber_count": int(row[3] or 0),
+                    "rank": int(row[4]) if row[4] is not None else None,
+                    "longform_last_60d": int(row[12] or 0),
+                    "sweetspot_score": int(row[14] or 0),
+                    "category_key": row_category_key,
+                    "category_label": category_label,
+                }
+            )
 
-    for row_category_key, category_label, row in mapped_rows:
-        in_scope, verified, lookup_status, _exclusions = _lookup_row_state(
-            row, offset=0, exclusion_context=context, exclusion_cache=cache
-        )
-        if not in_scope or verified or row[7] is False or lookup_status == "no_email_manual":
-            continue
-        waiting.append(
-            {
-                "lead_id": _clean(row[0]),
-                "channel_id": _clean(row[1]),
-                "channel_name": _clean(row[2]) or _clean(row[1]),
-                "subscriber_count": int(row[3] or 0),
-                "rank": int(row[4]) if row[4] is not None else None,
-                "longform_last_60d": int(row[12] or 0),
-                "sweetspot_score": int(row[14] or 0),
-                "raw_json": row[16] if isinstance(row[16], dict) else {},
-                "category_key": row_category_key,
-                "category_label": category_label,
-            }
-        )
-
-    lead_ids = list(dict.fromkeys(item["lead_id"] for item in waiting))
-    details: dict[str, Any] = {}
-    if lead_ids:
-        placeholders = ",".join("?" for _ in lead_ids)
-        for row in conn.execute(
-            f"""
-            SELECT CAST(id AS VARCHAR), channel_url, website, face_check_verdict,
-                   channel_description, raw_json
-            FROM discovery_leads WHERE CAST(id AS VARCHAR) IN ({placeholders})
-            """,
-            lead_ids,
-        ).fetchall():
-            details[_clean(row[0])] = row
-    for item in waiting:
-        detail = details.get(item["lead_id"], (None, "", "", "", "", {}))
-        item["face_check_verdict"] = _clean(detail[3]) or "face_unsure"
-        item["links"] = _lookup_links(item["channel_id"], detail[2], detail[5], detail[4])
+        lead_ids = list(dict.fromkeys(item["lead_id"] for item in waiting))
+        details: dict[str, Any] = {}
+        if lead_ids:
+            placeholders = ",".join("?" for _ in lead_ids)
+            for row in conn.execute(
+                f"""
+                SELECT CAST(id AS VARCHAR), channel_url, website, face_check_verdict,
+                       channel_description, raw_json
+                FROM discovery_leads WHERE CAST(id AS VARCHAR) IN ({placeholders})
+                """,
+                lead_ids,
+            ).fetchall():
+                details[_clean(row[0])] = row
+        for item in waiting:
+            detail = details.get(item["lead_id"], (None, "", "", "", "", {}))
+            item["face_check_verdict"] = _clean(detail[3]) or "face_unsure"
+            item["links"] = _lookup_links(item["channel_id"], detail[2], detail[5], detail[4])
 
     if talks_to_camera:
         waiting = [item for item in waiting if item["face_check_verdict"] == "face_pass"]
