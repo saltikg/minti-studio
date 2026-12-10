@@ -137,7 +137,8 @@ def _category_base_sql(conn, category_key: str) -> tuple[str, list[Any], dict[st
             FROM niche_channels nc
             JOIN latest ON latest.snapshot_date=nc.snapshot_date
             WHERE nc.niche_id=?
-              AND COALESCE(nc.in_niche, TRUE) IS TRUE
+              AND lower(COALESCE(CAST(nc.in_niche AS VARCHAR), 'true'))
+                    IN ('true', 't', '1', 'yes')
               AND COALESCE(nc.admin_exclude, FALSE) IS FALSE
         )
         SELECT d.id, d.youtube_channel_id, d.channel_title, d.subscriber_count,

@@ -172,6 +172,49 @@ def test_overview_totals_and_all_rows_are_exact_category_union(monkeypatch):
     }
 
 
+def test_niche_category_accepts_text_in_niche_flags():
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE niches (id BIGINT, slug VARCHAR, name VARCHAR, status VARCHAR);
+        CREATE TABLE niche_channels (
+            niche_id BIGINT, youtube_channel_id VARCHAR, snapshot_date DATE,
+            subscriber_count BIGINT, title VARCHAR, in_niche VARCHAR,
+            admin_exclude BOOLEAN
+        );
+        CREATE TABLE autopilot_leads (
+            id VARCHAR, youtube_channel_id VARCHAR, converted_at TIMESTAMP,
+            user_id VARCHAR, creator_email VARCHAR, creator_name VARCHAR
+        );
+        CREATE TABLE discovery_leads (
+            id BIGINT, youtube_channel_id VARCHAR, channel_title VARCHAR,
+            subscriber_count BIGINT, creator_email VARCHAR, email_validation VARCHAR,
+            icp_fit BOOLEAN, status VARCHAR, is_blocklisted BOOLEAN,
+            manual_email_lookup_status VARCHAR, manual_email_lookup_note VARCHAR,
+            manual_email_lookup_at TIMESTAMP, channel_description VARCHAR,
+            longform_last_60d INTEGER, shorts_last_15d INTEGER,
+            sweetspot_score INTEGER, best_source_video_minutes DOUBLE,
+            raw_json JSON
+        );
+        INSERT INTO niches VALUES (1, 'health', 'Health', 'active');
+        INSERT INTO niche_channels VALUES
+          (1, 'UC_YES', '2026-12-09', 25000, 'Included', 'yes', FALSE),
+          (1, 'UC_NO', '2026-12-09', 15000, 'Excluded', 'no', FALSE);
+        INSERT INTO discovery_leads VALUES
+          (1, 'UC_YES', 'Included', 25000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
+           NULL, NULL, NULL, '', 2, 1, 8, 20, '{}'),
+          (2, 'UC_NO', 'Excluded', 15000, NULL, NULL, TRUE, 'icp_qualified', FALSE,
+           NULL, NULL, NULL, '', 2, 1, 8, 20, '{}');
+        """
+    )
+
+    result = lookup.load_email_lookup(conn, "niche:health")
+
+    assert result["counters"]["waiting"] == 1
+    assert [row["channel_id"] for row in result["rows"]] == ["UC_YES"]
+    conn.close()
+
+
 def test_menopause_discovery_category_requires_kept_primary_focus():
     conn = duckdb.connect(":memory:")
     conn.execute(
