@@ -83,11 +83,17 @@ def test_keyword_lane_llms_run_after_snapshot_connection_closes(monkeypatch):
     monkeypatch.setattr(api, "get_db", lambda: next(connections))
     monkeypatch.setattr(api, "ensure_starting_discovery_categories", lambda _conn: None)
     monkeypatch.setattr(api, "load_seed_pool", lambda _conn: [{"channel_id": "seed", "transcript_summary": "summary"}])
-    monkeypatch.setattr(api, "_load_recent_keyword_queue_terms", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(api, "_load_recent_llm_keyword_exclusions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(api, "_load_keyword_queue_category_names", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(api, "_load_discovery_exhaustion_signals", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(api, "_load_discovery_category_metrics", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        api,
+        "_load_discovery_category_metrics",
+        lambda *_args, **_kwargs: [{"name": "Fresh", "status": "active"}],
+    )
     monkeypatch.setattr(api, "_load_discovery_categories", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(api, "_store_discovery_icp_llm_usage", lambda **_kwargs: None)
+    monkeypatch.setattr(api, "_record_keyword_generation_items", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         api,
         "_filter_generated_keyword_items",
@@ -114,7 +120,7 @@ def test_keyword_lane_llms_run_after_snapshot_connection_closes(monkeypatch):
     with Flask(__name__).app_context():
         result = api.generate_seed_keywords_into_queue()
 
-    assert result["generated"] == 3
+    assert result["generated"] == 2
     assert write_conn.committed is True
 
 

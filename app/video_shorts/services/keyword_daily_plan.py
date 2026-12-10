@@ -11,7 +11,7 @@ from app.video_shorts.services.discovery_blocklist import apply_discovery_blockl
 
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 MANUAL_DAILY_TARGET = 20
-LLM_DAILY_TARGET = 5
+LLM_DAILY_TARGET = 20
 CATEGORY_DAILY_CAP = 3
 
 
@@ -31,11 +31,21 @@ def _spread_across_categories(
 ) -> List[Any]:
     groups: Dict[Any, List[Any]] = defaultdict(list)
     category_names: Dict[Any, str] = {}
+    category_priorities: Dict[Any, int] = {}
     for row in rows:
         category_key = row[3] if row[3] is not None else f"uncategorized:{row[0]}"
         groups[category_key].append(row)
         category_names[category_key] = str(row[4] or "")
-    ordered_keys = sorted(groups, key=lambda key: (category_counts.get(key, 0), category_names[key].lower(), str(key)))
+        category_priorities[category_key] = min(category_priorities.get(category_key, 10_000), int(row[5] or 0))
+    ordered_keys = sorted(
+        groups,
+        key=lambda key: (
+            category_counts.get(key, 0),
+            category_priorities[key],
+            category_names[key].lower(),
+            str(key),
+        ),
+    )
     selected: List[Any] = []
     while len(selected) < needed:
         progressed = False
@@ -58,7 +68,7 @@ def plan_daily_keywords(
     generate_llm: bool = True,
     apply: bool = True,
 ) -> Dict[str, Any]:
-    """Stage one Pacific day's 20 manual + 5 LLM exploration keywords."""
+    """Stage one Pacific day's 20 manual + 20 LLM discovery keywords."""
     target_date = plan_date or datetime.now(PACIFIC_TZ).date()
     start_utc, end_utc = _day_bounds(target_date)
 
@@ -70,7 +80,13 @@ def plan_daily_keywords(
             try:
                 llm_available = int(
                     read_conn.execute(
-                        "SELECT COUNT(*) FROM keyword_queue WHERE status = 'queued' AND source = 'llm'"
+                        """
+                        SELECT COUNT(*)
+                        FROM keyword_queue
+                        WHERE source = 'llm'
+                          AND created_at >= ? AND created_at < ?
+                        """,
+                        [start_utc, end_utc],
                     ).fetchone()[0]
                     or 0
                 )
@@ -85,7 +101,7 @@ def plan_daily_keywords(
         apply_discovery_blocklist(conn)
         planned_rows = conn.execute(
             """
-            SELECT q.id, q.keyword, q.source, q.category_id, COALESCE(c.name, '')
+            SELECT q.id, q.keyword, q.source, q.category_id, COALESCE(c.name, ''), COALESCE(q.priority, 100)
             FROM keyword_queue q
             LEFT JOIN discovery_categories c ON c.id = q.category_id
             WHERE q.status = 'queued'
@@ -109,12 +125,12 @@ def plan_daily_keywords(
                 continue
             candidates = conn.execute(
                 """
-                SELECT q.id, q.keyword, q.source, q.category_id, COALESCE(c.name, '')
+                SELECT q.id, q.keyword, q.source, q.category_id, COALESCE(c.name, ''), COALESCE(q.priority, 100)
                 FROM keyword_queue q
                 LEFT JOIN discovery_categories c ON c.id = q.category_id
                 WHERE q.status = 'queued' AND q.source = ?
                   AND (q.next_run_at IS NULL OR NOT (q.next_run_at >= ? AND q.next_run_at < ?))
-                ORDER BY COALESCE(q.times_searched, 0) ASC, q.created_at ASC, q.id ASC
+                ORDER BY COALESCE(q.priority, 100) ASC, COALESCE(q.times_searched, 0) ASC, q.created_at ASC, q.id ASC
                 """,
                 [source, start_utc, end_utc],
             ).fetchall()

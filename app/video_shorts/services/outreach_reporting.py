@@ -125,6 +125,15 @@ def _origin_sql(conn, alias: str = "j") -> str:
     return f"COALESCE(json_extract_string({alias}.payload_json, '$.job_origin'), '')"
 
 
+def _discovery_supply_warnings(queued_keywords: int, channel_values: list[int]) -> list[str]:
+    warnings: list[str] = []
+    if queued_keywords < 20:
+        warnings.append(f"keyword queue low: {queued_keywords} queued (<20, about one day left)")
+    if len(channel_values) >= 2 and channel_values[-2:] == [0, 0]:
+        warnings.append("channels discovered = 0 for 2 consecutive days")
+    return warnings
+
+
 def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]:
     """The single shared definition for the daily outreach audit/report metrics."""
     now_utc = _as_utc(now) or datetime.now(timezone.utc)
@@ -366,6 +375,12 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
             ).fetchone()[0]
             or 0
         )
+        queued_keywords = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM keyword_queue WHERE lower(COALESCE(status, '')) = 'queued'"
+            ).fetchone()[0]
+            or 0
+        )
         origin = _origin_sql(conn)
         queue_row = conn.execute(
             f"""
@@ -448,6 +463,8 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
         warnings.append(f"{stuck_last_30d} lead(s) stuck >48h (last 30 days)")
     if int(health.get("disk_usage_pct") or 0) >= 70:
         warnings.append(f"disk {int(health.get('disk_usage_pct') or 0)}%")
+    channel_values = [counts["channels_discovered"][day.isoformat()] for day in days]
+    warnings.extend(_discovery_supply_warnings(queued_keywords, channel_values))
 
     rows = [
         ("Channels discovered", "channels_discovered"),
@@ -476,6 +493,7 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
         "status": {
             "promotable_ready_pool": ready_pool,
             "awaiting_email_enrichment": awaiting_enrichment,
+            "queued_keywords": queued_keywords,
             "discovery_jobs_queued": discovery_queued,
             "discovery_jobs_processing": discovery_processing,
             "leads_stuck_over_48h_last_30d": stuck_last_30d,
@@ -510,6 +528,7 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
             "Current status",
             f"Promotable ready pool: {status['promotable_ready_pool']}",
             f"Awaiting email enrichment: {status['awaiting_email_enrichment']}",
+            f"Queued discovery keywords: {status.get('queued_keywords', 0)}",
             f"Discovery jobs: {status['discovery_jobs_queued']} queued / {status['discovery_jobs_processing']} processing",
             f"Stuck >48h (last 30 days): {status['leads_stuck_over_48h_last_30d']}",
             f"Needs your action: {status.get('needs_your_action', 0)}",
@@ -544,6 +563,7 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
         for label, value in (
             ("Promotable ready pool", status["promotable_ready_pool"]),
             ("Awaiting email enrichment", status["awaiting_email_enrichment"]),
+            ("Queued discovery keywords", status.get("queued_keywords", 0)),
             ("Discovery jobs", f"{status['discovery_jobs_queued']} queued / {status['discovery_jobs_processing']} processing"),
             ("Stuck >48h (last 30 days)", status["leads_stuck_over_48h_last_30d"]),
             ("Needs your action", status.get("needs_your_action", 0)),

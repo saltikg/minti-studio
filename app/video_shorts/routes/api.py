@@ -117,15 +117,26 @@ DISCOVERY_CATEGORY_BLOCKED_STATUSES = {"dropped", "saturated", "excluded"}
 DISCOVERY_KEYWORD_LANE_TARGETS = {
     "seed": 0,
     "icp_exploration": 5,
-    "category_deepening": 0,
+    "category_deepening": 15,
 }
 DISCOVERY_MANUAL_DAILY_TARGET = 20
-DISCOVERY_LLM_DAILY_TARGET = 5
+DISCOVERY_LLM_DAILY_TARGET = 20
 DISCOVERY_DAILY_CATEGORY_CAP = 3
 DISCOVERY_KEYWORD_MIN_WORDS = 2
 DISCOVERY_KEYWORD_MAX_WORDS = 6
 DISCOVERY_PROMOTION_OWNER_USER_ID = "f97df4cb-93de-4761-9c39-62d303261b0a"
 DISCOVERY_PROMOTION_BRAND_ID = "63f772f8-2d31-4416-9239-c546949bfa98"
+DISCOVERY_DEEPENING_PRIORITY_GROUPS = [
+    ["Women's Hormones & Midlife Health", "Menopause & perimenopause", "PCOS & women's hormones"],
+    ["Pain management"],
+    ["Dental & oral health"],
+    ["Physical therapy & back/neck pain"],
+    ["Psychiatry & mental health"],
+    ["Cardiology & heart health", "Blood pressure & cholesterol"],
+    ["Endocrinology, diabetes & thyroid", "Obesity medicine & GLP-1", "Endocrinology"],
+    ["Gastroenterology & gut health"],
+    ["Sleep medicine", "Urology & men's health", "Sports medicine", "Orthopedics & bone/joint injuries", "Dermatology & skin"],
+]
 MEDICAL_DISCOVERY_SPECIALTIES = [
     "OB/GYN & pregnancy", "Menopause & perimenopause", "Fertility", "PCOS & women's hormones",
     "Orthopedics & bone/joint injuries", "Sports medicine", "Physical therapy & back/neck pain",
@@ -1703,6 +1714,30 @@ def _normalize_category_keyword_items(raw_items: Any, *, limit: int = 20) -> Lis
     return items
 
 
+def _parse_category_keyword_proposals(raw_items: Any, *, limit: int = 20) -> List[Dict[str, str]]:
+    """Preserve every parseable LLM proposal so rejected items remain auditable."""
+    if isinstance(raw_items, dict):
+        raw_items = raw_items.get("items") or raw_items.get("keywords") or []
+    if not isinstance(raw_items, list):
+        return _normalize_category_keyword_items(raw_items, limit=limit)
+    items: List[Dict[str, str]] = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        keyword = " ".join(str(raw.get("keyword") or raw.get("query") or "").strip().split())[:120]
+        if not keyword:
+            continue
+        items.append(
+            {
+                "keyword": keyword,
+                "category": _normalize_discovery_category_name(raw.get("category")),
+            }
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
 _DISCOVERY_KEYWORD_VARIANT_STOPWORDS = {
     "a",
     "an",
@@ -2973,8 +3008,11 @@ def _generate_icp_definition_keyword_items(discovery_context: Dict[str, Any], *,
     existing_queue_categories = list(discovery_context.get("existing_queue_categories") or [])
     lane_name = "good-category deepening" if lane == "category_deepening" else "seed-independent ICP exploration"
     lane_instruction = (
-        "Focus on proven categories with non-falling freshness and real ICP+email output, but go narrower into unexplored "
-        "long-tail subtopics. Do not repeat the category's broad head terms."
+        "Generate NEW keyword intents INSIDE existing categories. Use the exact category names supplied in the active-category "
+        "metrics; never invent, rename, narrow, or paraphrase a category. Reusing a category across multiple proposals is allowed. "
+        "Focus on non-falling freshness and real ICP+email output, but go narrower into unexplored long-tail viewer problems. "
+        "Do not repeat a category's broad head terms. Prioritize these category groups in order: "
+        f"{json.dumps(DISCOVERY_DEEPENING_PRIORITY_GROUPS, ensure_ascii=False)}."
         if lane == "category_deepening"
         else "Propose NEW creator verticals whose category does not already occur in the keyword queue. Explore different "
         "consumer-facing subject areas, not narrower versions, aliases, or lookalikes of an existing queue category."
@@ -3005,12 +3043,16 @@ def _generate_icp_definition_keyword_items(discovery_context: Dict[str, Any], *,
         "jargon, or long title-style phrases. "
         f"{focus_instruction} Never propose hobby/craft/DIY categories. Hard blocklist (keyword and category): {hard_blocklist}. "
         "Also reduce business/marketing coaching. "
-        "Every category must be a genuinely NEW creator vertical absent "
-        "from the forbidden queue-category list below; do not rename, narrow, or paraphrase an existing category. "
-        "NON-NEGOTIABLE OUTPUT CONTRACT: return exactly 20 objects with "
-        "20 DISTINCT category values—never use the same category twice in one response. Use stable, specific category names from "
-        "the supplied metrics/reference; do not invent synonym category names to evade this rule. One category per response means "
-        "the three daily lanes cannot exceed three keywords per category. A response containing a duplicate category is invalid. "
+        + (
+            "Every category must exactly match an existing active/kept/testing category in the metrics below. Duplicate category "
+            "values are allowed; keyword intents must be distinct. "
+            if lane == "category_deepening"
+            else "Every category must be a genuinely NEW creator vertical absent from the forbidden queue-category list below; "
+            "do not rename, narrow, or paraphrase an existing category. Return 20 DISTINCT category values; a response containing "
+            "a duplicate category is invalid. "
+        )
+        + "NON-NEGOTIABLE OUTPUT CONTRACT: return exactly 20 objects. Use stable, specific category names from the supplied "
+        "metrics/reference; do not invent synonym category names to evade this rule. "
         "Avoid popular/generic head terms and meaning-level near-duplicates of exhausted or prior keywords; synonyms, word-order "
         "changes, singular/plural changes, and lightly rephrased search intent still count as duplicates. Return STRICT JSON only: "
         "{\"keywords\":[{\"keyword\":\"query\", \"category\":\"category name\"}, ...]}.\n\n"
@@ -3028,8 +3070,7 @@ def _generate_icp_definition_keyword_items(discovery_context: Dict[str, Any], *,
                 "role": "system",
                 "content": (
                     "You create realistic viewer-typed YouTube searches for individual creator outreach. Return exactly 20 JSON "
-                    "items with 20 distinct category values. Never repeat a category, never use templated presenter phrasing, and "
-                    "follow every lexical and duplicate constraint in the user prompt. Return JSON only."
+                    "items and follow the lane-specific category, lexical, and duplicate constraints in the user prompt. Return JSON only."
                 ),
             },
             {"role": "user", "content": prompt},
@@ -3040,9 +3081,9 @@ def _generate_icp_definition_keyword_items(discovery_context: Dict[str, Any], *,
     content = (response.choices[0].message.content or "").strip()
     try:
         payload = json.loads(content)
-        return _normalize_category_keyword_items(payload.get("keywords"), limit=20)
+        return _parse_category_keyword_proposals(payload.get("keywords"), limit=20)
     except Exception:
-        return _normalize_category_keyword_items(content, limit=20)
+        return _parse_category_keyword_proposals(content, limit=20)
 
 
 def _generate_seed_search_keywords(profile_items: List[Dict[str, Any]], existing_keywords: Optional[List[str]] = None) -> List[str]:
@@ -3129,11 +3170,22 @@ def _filter_generated_keyword_items(
         }
         for keyword in keywords
     ]
+    rejection_reasons: Dict[str, str] = {}
+    rejection_reasons.update(
+        {str(item.get("keyword") or "").strip().lower(): "blocked_or_off_focus" for item in medical_rejected}
+    )
+    rejection_reasons.update(
+        {str(keyword).strip().lower(): "semantic_near_duplicate" for keyword in variant_dropped_keywords}
+    )
+    rejection_reasons.update(
+        {str(keyword).strip().lower(): "icp_profile_filter" for keyword in filter_result["dropped"]}
+    )
     return {
         "items": kept_items,
         "keywords": keywords,
         "dropped_keywords": [item["keyword"] for item in medical_rejected] + list(variant_dropped_keywords) + filter_result["dropped"],
         "generated_raw": len(normalized_items),
+        "rejection_reasons": rejection_reasons,
     }
 
 
@@ -3621,6 +3673,69 @@ def _filter_new_queue_category_items(
     return kept, dropped
 
 
+def _filter_existing_category_items(
+    items: List[Dict[str, str]], existing_categories: List[str]
+) -> tuple[List[Dict[str, str]], List[str]]:
+    canonical = {
+        _normalized_discovery_name(category): str(category).strip()
+        for category in existing_categories
+        if str(category or "").strip()
+    }
+    kept: List[Dict[str, str]] = []
+    dropped: List[str] = []
+    for item in items:
+        keyword = str(item.get("keyword") or "").strip()
+        category = canonical.get(_normalized_discovery_name(item.get("category")))
+        if not category:
+            if keyword:
+                dropped.append(keyword)
+            continue
+        kept.append({"keyword": keyword, "category": category})
+    return kept, dropped
+
+
+def _record_keyword_generation_items(
+    conn,
+    *,
+    generation_id: str,
+    lane: str,
+    proposed_items: List[Dict[str, str]],
+    accepted_items: List[Dict[str, str]],
+    rejection_reasons: Dict[str, str],
+) -> None:
+    if not table_columns(conn, "discovery_keyword_generation_items"):
+        current_app.logger.warning(
+            "Discovery keyword generation audit table missing; lane=%s generation_id=%s",
+            lane,
+            generation_id,
+        )
+        return
+    accepted = {str(item.get("keyword") or "").strip().lower() for item in accepted_items}
+    for position, item in enumerate(proposed_items, start=1):
+        keyword = str(item.get("keyword") or "").strip()
+        if not keyword:
+            continue
+        lowered = keyword.lower()
+        is_accepted = lowered in accepted
+        conn.execute(
+            """
+            INSERT INTO discovery_keyword_generation_items (
+                generation_id, lane, position, keyword, category, decision, reason, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """,
+            [
+                generation_id,
+                lane,
+                position,
+                keyword,
+                str(item.get("category") or "").strip(),
+                "accepted" if is_accepted else "rejected",
+                "" if is_accepted else rejection_reasons.get(lowered, "filtered_out"),
+            ],
+        )
+
+
 def _record_keyword_dry_run_items(conn, items: List[Dict[str, str]]) -> None:
     if not table_columns(conn, "discovery_keyword_dry_runs"):
         raise RuntimeError("discovery_keyword_dry_runs table is missing; run its migration first")
@@ -3715,7 +3830,8 @@ def generate_seed_keywords_into_queue(
         "exhaustion": exhaustion,
         "existing_queue_categories": existing_queue_categories,
     }
-    generated_by_lane: List[tuple[str, List[Dict[str, str]], Dict[str, Any]]] = []
+    generated_by_lane: List[tuple[str, str, List[Dict[str, str]], List[Dict[str, str]], Dict[str, Any], Dict[str, str]]] = []
+    active_category_names = [str(item.get("name") or "").strip() for item in metrics if str(item.get("name") or "").strip()]
 
     for lane, target in lane_sources:
         if target <= 0:
@@ -3731,11 +3847,15 @@ def generate_seed_keywords_into_queue(
             lane_counts[lane] = {"generated_raw": 0, "kept": 0, "newly_enqueued": 0, "already_present": 0}
             dropped_keywords.append(f"{lane}: {str(exc) or 'generation_failed'}")
             continue
-        new_category_items, category_dropped = _filter_new_queue_category_items(
-            raw_items, existing_queue_categories
-        )
+        generation_id = str(uuid4())
+        if lane == "category_deepening":
+            category_items, category_dropped = _filter_existing_category_items(raw_items, active_category_names)
+            category_rejection_reason = "category_not_existing_or_active"
+        else:
+            category_items, category_dropped = _filter_new_queue_category_items(raw_items, existing_queue_categories)
+            category_rejection_reason = "category_already_exists"
         filtered = _filter_generated_keyword_items(
-            new_category_items,
+            category_items,
             blocked_keywords=blocked_keywords,
             profile_text=profile_text,
             limit=target,
@@ -3747,12 +3867,16 @@ def generate_seed_keywords_into_queue(
         all_kept_items.extend(kept_items)
         dropped_keywords.extend(category_dropped)
         dropped_keywords.extend(filtered.get("dropped_keywords") or [])
-        generated_by_lane.append((lane, kept_items, filtered))
+        rejection_reasons = dict(filtered.get("rejection_reasons") or {})
+        rejection_reasons.update(
+            {str(keyword).strip().lower(): category_rejection_reason for keyword in category_dropped}
+        )
+        generated_by_lane.append((lane, generation_id, raw_items, kept_items, filtered, rejection_reasons))
         blocked_keywords.extend([item["keyword"] for item in kept_items])
 
     write_conn = get_db()
     try:
-        for lane, kept_items, filtered in generated_by_lane:
+        for lane, generation_id, proposed_items, kept_items, filtered, rejection_reasons in generated_by_lane:
             if persist:
                 queue_counts = _insert_category_keyword_items_into_queue(
                     write_conn,
@@ -3769,11 +3893,19 @@ def generate_seed_keywords_into_queue(
             keywords.extend(inserted_keywords)
             lane_keywords[lane] = inserted_keywords
             lane_counts[lane] = {
-            "generated_raw": int(filtered.get("generated_raw") or 0),
-            "kept": len(kept_items),
-            "newly_enqueued": int(queue_counts["newly_enqueued"]),
-            "already_present": int(queue_counts["already_present"]),
+                "generated_raw": int(filtered.get("generated_raw") or 0),
+                "kept": len(kept_items),
+                "newly_enqueued": int(queue_counts["newly_enqueued"]),
+                "already_present": int(queue_counts["already_present"]),
             }
+            _record_keyword_generation_items(
+                write_conn,
+                generation_id=generation_id,
+                lane=lane,
+                proposed_items=proposed_items,
+                accepted_items=kept_items,
+                rejection_reasons=rejection_reasons,
+            )
 
         if record_dry_run and len(all_kept_items) != DISCOVERY_LLM_DAILY_TARGET:
             raise RuntimeError(

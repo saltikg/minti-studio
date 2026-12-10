@@ -108,3 +108,11 @@ def test_shared_account_filter_keeps_known_exclusions():
     assert "mintistudio.com" in sql
     assert "99, 171, 194" in sql
     assert "+test@" in sql
+
+
+def test_daily_report_warns_for_low_keyword_supply_and_two_zero_days():
+    warnings = outreach_reporting._discovery_supply_warnings(19, [4, 2, 0, 0])
+
+    assert "keyword queue low: 19 queued (<20, about one day left)" in warnings
+    assert "channels discovered = 0 for 2 consecutive days" in warnings
+    assert outreach_reporting._discovery_supply_warnings(20, [0, 1]) == []

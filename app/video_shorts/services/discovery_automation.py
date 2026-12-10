@@ -26,6 +26,7 @@ DEFAULT_LOCK_MINUTES = 45
 AUTO_GENERATE_COLUMN = "last_keyword_auto_generated_at"
 DEFAULT_DISCOVERY_DAILY_YOUTUBE_UNIT_BUDGET = 4000
 DEFAULT_DISCOVERY_RUN_HOURS_PT = [1, 9, 13, 17]
+DEFAULT_DAILY_KEYWORD_PLAN_TARGET = 40
 
 
 def _utc_now() -> datetime:
@@ -325,7 +326,7 @@ def _maybe_auto_generate_seed_keywords(control: Dict[str, Any]) -> Dict[str, Any
         "auto_generation_attempted": False,
         "auto_generation_skipped": "",
         "date_pt": _today_pt_string(now_utc),
-        "target": 25,
+        "target": DEFAULT_DAILY_KEYWORD_PLAN_TARGET,
         "generated_raw": 0,
         "dropped_duplicates": 0,
         "inserted": 0,
@@ -538,6 +539,16 @@ def _mark_control_finished(conn) -> None:
         )
 
 
+def _scheduled_control_is_due(control: Dict[str, Any], now_utc: datetime) -> bool:
+    hours = _parse_offpeak_hours(control.get("offpeak_hours_pt"))
+    next_run_at = _as_utc(control.get("next_run_at"))
+    if next_run_at and next_run_at > now_utc:
+        return False
+    if next_run_at is not None:
+        return True
+    return now_utc.astimezone(PACIFIC_TZ).hour in hours
+
+
 def _claim_scheduled_control(conn) -> Optional[Dict[str, Any]]:
     if not table_columns(conn, CONTROL_TABLE) or not table_columns(conn, RUNS_TABLE):
         return None
@@ -546,12 +557,11 @@ def _claim_scheduled_control(conn) -> Optional[Dict[str, Any]]:
         return None
 
     now_utc = _utc_now()
-    now_pt = now_utc.astimezone(PACIFIC_TZ)
     hours = _parse_offpeak_hours(control.get("offpeak_hours_pt"))
-    if now_pt.hour not in hours:
-        return None
-    next_run_at = _as_utc(control.get("next_run_at"))
-    if next_run_at and next_run_at > now_utc:
+    # A due timestamp represents a scheduled slot that has not run yet. If a
+    # traffic/load gate prevented that slot, claim it as soon as the gate opens
+    # instead of requiring the clock to land in a later configured hour.
+    if not _scheduled_control_is_due(control, now_utc):
         return None
 
     next_slot = _next_offpeak_slot_utc(now_utc, hours, int(control.get("runs_per_day") or 1))

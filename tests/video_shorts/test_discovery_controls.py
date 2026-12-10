@@ -4,7 +4,7 @@ import duckdb
 import pytest
 
 from app.video_shorts.routes import api
-from app.video_shorts.services import discovery_automation, youtube_quota
+from app.video_shorts.services import discovery_automation, keyword_daily_plan, youtube_quota
 from app.video_shorts.services.discovery_backlog_enrichment import next_backlog_run
 from app.video_shorts.services.discovery_blocklist import (
     apply_discovery_blocklist,
@@ -92,6 +92,52 @@ def test_discovery_catchup_schedule_uses_requested_pacific_hours():
         4,
     )
     assert next_slot == datetime(2026, 11, 24, 21, 0)
+
+
+def test_missed_discovery_slot_is_due_later_the_same_day():
+    now = datetime(2026, 12, 9, 18, 30, tzinfo=timezone.utc)  # 10:30 PT
+    assert discovery_automation._scheduled_control_is_due(
+        {
+            "offpeak_hours_pt": [1, 9, 13, 17],
+            "next_run_at": datetime(2026, 12, 9, 17, 0),  # missed 09:00 PT slot
+        },
+        now,
+    )
+    assert not discovery_automation._scheduled_control_is_due(
+        {"offpeak_hours_pt": [1, 9, 13, 17], "next_run_at": None},
+        now,
+    )
+
+
+def test_keyword_lane_targets_deepen_existing_categories():
+    assert api.DISCOVERY_KEYWORD_LANE_TARGETS == {
+        "seed": 0,
+        "icp_exploration": 5,
+        "category_deepening": 15,
+    }
+    kept, dropped = api._filter_existing_category_items(
+        [
+            {"keyword": "fresh menopause intent", "category": "women's hormones & midlife health"},
+            {"keyword": "invented niche intent", "category": "Invented niche"},
+        ],
+        ["Women's Hormones & Midlife Health"],
+    )
+    assert kept == [
+        {"keyword": "fresh menopause intent", "category": "Women's Hormones & Midlife Health"}
+    ]
+    assert dropped == ["invented niche intent"]
+
+
+def test_daily_keyword_spread_respects_group_priority():
+    rows = [
+        (2, "lower priority", "manual", 2, "Dental", 2),
+        (1, "highest priority", "manual", 1, "Hormones", 0),
+        (3, "middle priority", "manual", 3, "Pain", 1),
+    ]
+
+    selected = keyword_daily_plan._spread_across_categories(rows, 3, {})
+
+    assert [row[1] for row in selected] == ["highest priority", "middle priority", "lower priority"]
 
 
 def test_search_shares_are_counted_separately(monkeypatch):
