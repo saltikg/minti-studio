@@ -23,8 +23,16 @@ def test_queued_status_updates_only_the_target_card():
     assert "leadCard(leadId)?.remove()" in template
     assert "setPromoteBadge(leadId, 'Failed', 'failed')" in template
     assert "button.disabled = false" in template
-    assert "loadFrameReviews" not in template
-    assert "renderFrameReview" not in template
+
+
+def test_frame_reviews_load_once_without_a_frame_timer():
+    template = TEMPLATE.read_text()
+
+    assert "function renderFrameReview(leadId, review)" in template
+    assert "async function loadFrameReviews()" in template
+    assert template.count("loadFrameReviews();") == 1
+    assert "setInterval(loadFrameReviews" not in template
+    assert "setTimeout(loadFrameReviews" not in template
 
 
 def test_inline_email_editor_only_closes_on_save_or_cancel():
@@ -33,4 +41,5 @@ def test_inline_email_editor_only_closes_on_save_or_cancel():
     assert "form.classList.add('is-open')" in template
     assert template.count("form.classList.remove('is-open')") == 2
     assert "form.addEventListener('focusout'" not in template
+    assert "event.target.closest('[data-greeting-edit-form], input, textarea, select, button, a')" in template
 

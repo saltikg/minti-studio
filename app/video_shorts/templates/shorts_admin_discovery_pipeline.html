@@ -1737,9 +1737,16 @@
 	          .replace(/"/g, '&quot;');
 	      }
 
-      const frameDecisionUrl = '{{ url_for("video_shorts_bp.admin_discovery_frame_review_decision") }}';
+	      const frameReviewsUrl = '{{ url_for("video_shorts_bp.admin_discovery_frame_reviews") }}';
+	      const frameDecisionUrl = '{{ url_for("video_shorts_bp.admin_discovery_frame_review_decision") }}';
       const frameReviewRows = Array.from(document.querySelectorAll('.discovery-frame-review-row[data-frame-review-lead-id]'));
       let activeFrameReviewRow = null;
+
+      function formatReviewTime(totalSeconds) {
+        const seconds = Math.max(0, Number(totalSeconds || 0));
+        const minutes = Math.floor(seconds / 60);
+        return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+      }
 
       function setActiveFrameReview(row, shouldScroll = true) {
         if (!row || row.style.display === 'none') return;
@@ -1781,7 +1788,70 @@
         hideFrameReviewLead(leadId);
       }
 
-      frameReviewRows.forEach((row) => row.addEventListener('click', () => setActiveFrameReview(row, false)));
+      function renderFrameReview(leadId, review) {
+        const row = document.querySelector(`.discovery-frame-review-row[data-frame-review-lead-id="${leadId}"]`);
+        const panel = document.querySelector(`[data-frame-review-content="${leadId}"]`);
+        if (!row || !panel) return;
+        if (review && review.skipped_today) {
+          hideFrameReviewLead(leadId);
+          return;
+        }
+        const status = String((review || {}).status || 'pending');
+        if (status === 'frames_failed') {
+          panel.innerHTML = `<div class="discovery-lead-line discovery-lead-ai"><span class="discovery-muted">${escapeHtml(review.error || 'Frames unavailable')}</span> · <a href="${escapeHtml(row.getAttribute('data-channel-url') || '#')}" target="_blank" rel="noopener">Open on YouTube</a></div>`;
+          return;
+        }
+        if (status !== 'completed' || !(review.frames || []).length) {
+          panel.innerHTML = '<div class="discovery-lead-line discovery-lead-ai"><span class="discovery-muted">AI: frames pending</span></div><div class="discovery-frame-review"><div class="discovery-frame-meta">Frames pending</div></div>';
+          return;
+        }
+        const duration = Number(review.duration_seconds || 0);
+        const label = String(review.ai_label || 'AI pending');
+        const badgeClass = label === 'PROMOTE' ? 'promote' : (label.includes("DON'T") ? 'dont-promote' : '');
+        const videoId = encodeURIComponent(String(review.video_id || ''));
+        const frames = (review.frames || []).map((frame) => {
+          const timestamp = Number(frame.timestamp || 0);
+          const watchUrl = `https://www.youtube.com/watch?v=${videoId}&t=${timestamp}s`;
+          return `<a class="discovery-frame-link" href="${watchUrl}" target="_blank" rel="noopener" title="Open at ${formatReviewTime(timestamp)}"><img src="${escapeHtml(frame.url || '')}" alt="Video frame at ${Number(frame.percentage || 0)}%" loading="lazy"><span class="discovery-frame-time">${formatReviewTime(timestamp)}</span></a>`;
+        }).join('');
+        panel.innerHTML = `
+          <div class="discovery-lead-line discovery-lead-ai">
+            <span class="discovery-status discovery-ai-badge ${badgeClass}">${escapeHtml(label)}</span>
+            <span class="discovery-muted">${escapeHtml(review.ai_reason || '')}</span>
+          </div>
+          <div class="discovery-frame-review">
+            <div class="discovery-frame-strip">${frames}</div>
+            <div class="discovery-frame-meta">
+            <strong>${escapeHtml(review.video_title || review.video_id || 'Selected video')}</strong>
+            <div>${formatReviewTime(duration)} · ${escapeHtml(review.video_id || '')}</div>
+            </div>
+          </div>`;
+      }
+
+      async function loadFrameReviews() {
+        const leadIds = frameReviewRows.map((row) => row.getAttribute('data-frame-review-lead-id')).filter(Boolean);
+        if (!leadIds.length) return;
+        try {
+          const response = await fetch(`${frameReviewsUrl}?lead_ids=${encodeURIComponent(leadIds.join(','))}`, {
+            headers: { 'Accept': 'application/json' }, credentials: 'same-origin'
+          });
+          const data = await response.json();
+          if (!response.ok || data.success === false) return;
+          const reviews = data.reviews || {};
+          leadIds.forEach((leadId) => renderFrameReview(leadId, reviews[leadId] || {}));
+          if (!activeFrameReviewRow) {
+            const first = visibleFrameReviewRows()[0];
+            if (first) setActiveFrameReview(first, false);
+          }
+        } catch (error) {
+          // The normal promote controls remain available if preview loading fails.
+        }
+      }
+
+	      frameReviewRows.forEach((row) => row.addEventListener('click', (event) => {
+	        if (event.target.closest('[data-greeting-edit-form], input, textarea, select, button, a')) return;
+	        setActiveFrameReview(row, false);
+	      }));
 
       document.addEventListener('keydown', async (event) => {
         if (!frameReviewRows.length || sourcePickerModal?.classList.contains('is-open')) return;
@@ -1974,6 +2044,8 @@
           }
         });
       }
+
+      loadFrameReviews();
 
       document.querySelectorAll('.discovery-lead-card[data-promote-status="queued"], .discovery-lead-card[data-promote-status="processing"]').forEach((card) => {
         markLeadQueued(card.getAttribute('data-discovery-lead-id'));
