@@ -10,7 +10,10 @@ from app.video_shorts.services.niche_outreach_phase_a import (
     verify_public_email,
 )
 from app.video_shorts.services.outreach_email_send import is_recipient_declined
-from app.video_shorts.services.outreach_reporting import outreach_account_filter_sql
+from app.video_shorts.services.outreach_reporting import (
+    OUTREACH_TEST_DOMAINS,
+    outreach_account_filter_sql,
+)
 
 
 LOOKUP_STATUS_COLUMN = "manual_email_lookup_status"
@@ -236,6 +239,135 @@ def _channel_exclusions(
     return list(dict.fromkeys(reasons))
 
 
+def _is_outreach_account(current_email: str, discovery_name: str) -> bool:
+    email = _clean(current_email).lower()
+    name = _clean(discovery_name).lower()
+    return (
+        not any(email.endswith(f"@{domain}") for domain in OUTREACH_TEST_DOMAINS)
+        and not name.startswith("test")
+        and " test" not in name
+        and not email.startswith("test")
+        and "+test@" not in email
+    )
+
+
+def _load_exclusion_context(conn) -> dict[str, Any]:
+    """Bulk-load the same exclusion facts used by the per-channel checker."""
+    context: dict[str, Any] = {
+        "autopilot_by_channel": {},
+        "emailed_lead_ids": set(),
+        "declined_emails": set(),
+        "cohort_by_channel": {},
+    }
+    if table_columns(conn, "autopilot_leads"):
+        has_users = bool(table_columns(conn, "shorts_users"))
+        user_columns = (
+            "su.role, su.subscription_status, su.stripe_subscription_id"
+            if has_users else "NULL, NULL, NULL"
+        )
+        user_join = (
+            "LEFT JOIN shorts_users su ON CAST(su.id AS VARCHAR)=CAST(al.user_id AS VARCHAR)"
+            if has_users else ""
+        )
+        rows = conn.execute(
+            f"""
+            SELECT CAST(al.id AS VARCHAR), al.youtube_channel_id, al.converted_at,
+                   al.creator_email, al.creator_name, {user_columns}
+            FROM autopilot_leads al
+            {user_join}
+            """
+        ).fetchall()
+        for row in rows:
+            context["autopilot_by_channel"].setdefault(_clean(row[1]), []).append(row)
+
+    share_columns = table_columns(conn, "short_share_links")
+    if (
+        {"autopilot_lead_id"}.issubset(share_columns)
+        and table_columns(conn, "outreach_scheduled_emails")
+    ):
+        rows = conn.execute(
+            """
+            SELECT DISTINCT CAST(sl.autopilot_lead_id AS VARCHAR)
+            FROM short_share_links sl
+            LEFT JOIN outreach_scheduled_emails ose ON ose.share_link_id=sl.id
+            WHERE sl.autopilot_lead_id IS NOT NULL
+              AND (
+                  sl.emailed_at IS NOT NULL
+                  OR COALESCE(sl.first_email_provider_message_id,'')<>''
+                  OR sl.followup_sent_at IS NOT NULL
+                  OR COALESCE(sl.followup_provider_message_id,'')<>''
+                  OR lower(COALESCE(ose.status,''))='sent'
+                  OR ose.sent_at IS NOT NULL
+                  OR COALESCE(ose.provider_message_id,'')<>''
+              )
+            """
+        ).fetchall()
+        context["emailed_lead_ids"] = {_clean(row[0]) for row in rows if _clean(row[0])}
+    if {"recipient_email", "declined"}.issubset(share_columns):
+        rows = conn.execute(
+            """
+            SELECT DISTINCT lower(trim(COALESCE(recipient_email,'')))
+            FROM short_share_links
+            WHERE COALESCE(declined, FALSE) IS TRUE
+            """
+        ).fetchall()
+        context["declined_emails"] = {_clean(row[0]) for row in rows if _clean(row[0])}
+    if table_columns(conn, COHORT_TABLE):
+        rows = conn.execute(
+            f"SELECT youtube_channel_id, exclusion_reasons FROM {COHORT_TABLE}"
+        ).fetchall()
+        for row in rows:
+            context["cohort_by_channel"].setdefault(_clean(row[0]), []).append(row[1])
+    return context
+
+
+def _channel_exclusions_from_context(
+    context: dict[str, Any],
+    *,
+    channel_id: str,
+    subscriber_count: Any,
+    current_email: str,
+    discovery_name: str,
+) -> list[str]:
+    reasons: list[str] = []
+    try:
+        if int(subscriber_count or 0) >= 100_000:
+            reasons.append("out_of_scope_size")
+    except (TypeError, ValueError):
+        pass
+    for lead in context["autopilot_by_channel"].get(channel_id, []):
+        lead_id = _clean(lead[0])
+        if lead[2] is not None:
+            reasons.append("customer")
+        if lead_id in context["emailed_lead_ids"]:
+            reasons.append("already_emailed")
+        if not _is_outreach_account(_clean(lead[3]), _clean(lead[4])):
+            reasons.append("test")
+        if _clean(lead[5]).lower() == "admin":
+            reasons.append("test")
+        if _clean(lead[6]).lower() == "active" and _clean(lead[7]):
+            reasons.append("customer")
+    if not _is_outreach_account(current_email, discovery_name):
+        reasons.append("test")
+    if _clean(current_email).lower() in context["declined_emails"]:
+        reasons.append("dnc")
+    for raw in context["cohort_by_channel"].get(channel_id, []):
+        values = raw if isinstance(raw, list) else []
+        if not values and raw:
+            try:
+                import json
+                values = json.loads(str(raw))
+            except Exception:
+                values = []
+        for reason in values:
+            if _clean(reason) in {
+                "paying_customer", "internal_test", "declined_dnc", "already_emailed",
+                "out_of_scope_size", "signed_up", "unsubscribed", "active_followup",
+            }:
+                reasons.append(_clean(reason))
+    return list(dict.fromkeys(reasons))
+
+
 def _verified(email: Any, validation: Any) -> bool:
     return bool(_clean(email)) and _clean(validation).lower() in VALID_EMAIL_STATES
 
@@ -290,6 +422,7 @@ def load_email_lookup(
     category_key: str,
     *,
     exclusion_cache: dict[tuple[str, int, str, str], list[str]] | None = None,
+    exclusion_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     require_email_lookup_schema(conn)
     base_sql, params, category = _category_base_sql(conn, category_key)
@@ -309,13 +442,22 @@ def load_email_lookup(
         )
         exclusions = exclusion_cache.get(exclusion_key) if exclusion_cache is not None else None
         if exclusions is None:
-            exclusions = _channel_exclusions(
-                conn,
-                channel_id=channel_id,
-                subscriber_count=row[3],
-                current_email=exclusion_key[2],
-                discovery_name=channel_name,
-            )
+            if exclusion_context is not None:
+                exclusions = _channel_exclusions_from_context(
+                    exclusion_context,
+                    channel_id=channel_id,
+                    subscriber_count=row[3],
+                    current_email=exclusion_key[2],
+                    discovery_name=channel_name,
+                )
+            else:
+                exclusions = _channel_exclusions(
+                    conn,
+                    channel_id=channel_id,
+                    subscriber_count=row[3],
+                    current_email=exclusion_key[2],
+                    discovery_name=channel_name,
+                )
             if exclusion_cache is not None:
                 exclusion_cache[exclusion_key] = exclusions
         if any(reason == "already_emailed" for reason in exclusions):
@@ -362,6 +504,7 @@ def load_email_lookup_overview(
     """Load category totals and their exact waiting-row union in one request."""
     category_options = categories if categories is not None else list_email_lookup_categories(conn)
     exclusion_cache: dict[tuple[str, int, str, str], list[str]] = {}
+    exclusion_context = _load_exclusion_context(conn)
     lookups: dict[str, dict[str, Any]] = {}
     summary_rows: list[dict[str, Any]] = []
     all_rows: list[dict[str, Any]] = []
@@ -372,6 +515,7 @@ def load_email_lookup_overview(
             conn,
             option["key"],
             exclusion_cache=exclusion_cache,
+            exclusion_context=exclusion_context,
         )
         lookups[option["key"]] = result
         counters = result["counters"]
