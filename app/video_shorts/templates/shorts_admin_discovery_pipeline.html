@@ -1011,6 +1011,7 @@
         <article
           class="discovery-lead-card discovery-lead-row{% if is_promotable %} discovery-frame-review-row{% endif %}"
           data-discovery-lead-id="{{ lead.id }}"
+          data-promote-status="{{ promote_status }}"
           {% if is_promotable %}data-frame-review-lead-id="{{ lead.id }}"{% endif %}
           data-channel-url="{{ lead.channel_url or ('https://www.youtube.com/channel/' ~ lead.youtube_channel_id) }}"
           tabindex="0"
@@ -1464,21 +1465,6 @@
     })();
 
     (function () {
-      function editFormIsDirty(form) {
-        return Array.from(form.querySelectorAll('input, textarea')).some((field) => (
-          field.value !== (field.dataset.savedValue ?? field.defaultValue)
-        ));
-      }
-
-      function periodicRefreshIsPaused() {
-        const activeField = document.activeElement?.closest?.('input, textarea');
-        return Boolean(
-          activeField
-          || document.querySelector('[data-greeting-edit-form].is-open')
-          || Array.from(document.querySelectorAll('[data-greeting-edit-form]')).some(editFormIsDirty)
-        );
-      }
-
       async function postJson(url, payload) {
         const response = await fetch(url, {
           method: 'POST',
@@ -1509,27 +1495,12 @@
           const leadId = button.getAttribute('data-greeting-edit-cancel');
           const form = document.querySelector(`[data-greeting-edit-form="${leadId}"]`);
           const status = document.querySelector(`[data-greeting-edit-status="${leadId}"]`);
-          if (form) {
-            form.querySelectorAll('input, textarea').forEach((field) => {
-              field.value = field.dataset.savedValue ?? field.defaultValue;
-            });
-            form.classList.remove('is-open');
-          }
+          if (form) form.classList.remove('is-open');
           if (status) status.textContent = '';
         });
       });
 
       document.querySelectorAll('[data-greeting-edit-form]').forEach((form) => {
-        form.querySelectorAll('input, textarea').forEach((field) => {
-          field.dataset.savedValue = field.value;
-        });
-        form.addEventListener('focusout', () => {
-          window.setTimeout(() => {
-            if (!form.contains(document.activeElement) && !editFormIsDirty(form)) {
-              form.classList.remove('is-open');
-            }
-          }, 0);
-        });
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
           const leadId = form.getAttribute('data-greeting-edit-form');
@@ -1554,8 +1525,6 @@
             if (preview) preview.classList.toggle('is-generic', Boolean(data.outreach_greeting_is_generic));
             nameInput.value = data.outreach_greeting_name || '';
             emailInput.value = data.creator_email || '';
-            nameInput.dataset.savedValue = nameInput.value;
-            emailInput.dataset.savedValue = emailInput.value;
             if (status) status.textContent = 'Saved.';
             form.classList.remove('is-open');
           } catch (error) {
@@ -1666,56 +1635,87 @@
       }
 
       const promoteStatusUrl = '{{ url_for("video_shorts_bp.admin_discovery_promote_status") }}';
-      const promoteLeadIds = Array.from(document.querySelectorAll('.promote-real-lead-status[data-lead-id]'))
-        .map((node) => node.getAttribute('data-lead-id'))
-        .filter(Boolean);
+      const queuedPromoteLeadIds = new Set();
+      let queuedPromoteStatusTimer = null;
       const sourcePickerModal = document.getElementById('sourcePickerModal');
       const sourcePickerContent = document.getElementById('sourcePickerContent');
       const sourcePickerSubtitle = document.getElementById('sourcePickerSubtitle');
       const sourcePickerClose = document.getElementById('sourcePickerClose');
 
-      function promoteStatusLabel(status) {
-        if (!status) return '';
-        if (status.label) return status.label;
-        if (status.status === 'queued') return status.queue_position ? `Sırada #${status.queue_position}` : 'Sırada';
-        if (status.status === 'processing') return 'İşleniyor';
-        if (status.status === 'done') return 'Hazır';
-        if (status.status === 'failed') return status.error ? `Hata: ${status.error}` : 'Hata';
-        return status.status || '';
+      function leadCard(leadId) {
+        return document.querySelector(`.discovery-lead-card[data-discovery-lead-id="${leadId}"]`);
       }
 
-      function applyPromoteStatus(leadId, status) {
+      function setPromoteBadge(leadId, label, status) {
         const chipWrap = document.querySelector(`.promote-status-chip-wrap[data-lead-id="${leadId}"]`);
-        const rowStatus = document.querySelector(`.promote-real-lead-status[data-lead-id="${leadId}"]`);
-        const button = document.querySelector(`.promote-real-lead-button[data-lead-id="${leadId}"]`);
-        const checkbox = document.querySelector(`.promote-lead-checkbox[value="${leadId}"]`);
-        const label = promoteStatusLabel(status || {});
-        const normalized = String((status || {}).status || '').toLowerCase();
         if (chipWrap) {
-          chipWrap.innerHTML = label ? `<span class="discovery-status ${normalized}">${label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</span>` : '';
+          chipWrap.innerHTML = `<span class="discovery-status ${status}">${label}</span>`;
         }
-        if (rowStatus && label) rowStatus.textContent = '';
-        const locked = ['queued', 'processing', 'done'].includes(normalized);
-        if (button) button.disabled = locked;
-        if (checkbox) checkbox.disabled = locked;
       }
 
-      async function refreshPromoteStatuses() {
-        if (!promoteLeadIds.length || periodicRefreshIsPaused()) return;
+      function scheduleQueuedPromoteStatusCheck() {
+        if (!queuedPromoteLeadIds.size || queuedPromoteStatusTimer) return;
+        queuedPromoteStatusTimer = window.setTimeout(checkQueuedPromoteStatuses, 15000);
+      }
+
+      function markLeadQueued(leadId) {
+        const card = leadCard(leadId);
+        if (!card) return;
+        queuedPromoteLeadIds.add(String(leadId));
+        card.dataset.promoteStatus = 'queued';
+        card.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+        const checkbox = card.querySelector('.promote-lead-checkbox');
+        if (checkbox) checkbox.disabled = true;
+        const rowStatus = card.querySelector('.promote-real-lead-status');
+        if (rowStatus) rowStatus.textContent = '';
+        setPromoteBadge(leadId, 'Queued', 'queued');
+        scheduleQueuedPromoteStatusCheck();
+      }
+
+      function markLeadFailed(leadId, status) {
+        const card = leadCard(leadId);
+        queuedPromoteLeadIds.delete(String(leadId));
+        if (!card) return;
+        card.dataset.promoteStatus = 'failed';
+        card.querySelectorAll('.promote-real-lead-button, .skip-frame-review-button, .choose-source-video-button').forEach((button) => {
+          button.disabled = false;
+        });
+        const checkbox = card.querySelector('.promote-lead-checkbox');
+        if (checkbox) checkbox.disabled = false;
+        const rowStatus = card.querySelector('.promote-real-lead-status');
+        if (rowStatus) rowStatus.textContent = status.error || '';
+        setPromoteBadge(leadId, 'Failed', 'failed');
+      }
+
+      function removeCompletedLead(leadId) {
+        queuedPromoteLeadIds.delete(String(leadId));
+        leadCard(leadId)?.remove();
+      }
+
+      async function checkQueuedPromoteStatuses() {
+        queuedPromoteStatusTimer = null;
+        const leadIds = Array.from(queuedPromoteLeadIds);
+        if (!leadIds.length) return;
         try {
-          const response = await fetch(`${promoteStatusUrl}?lead_ids=${encodeURIComponent(promoteLeadIds.join(','))}`, {
+          const response = await fetch(`${promoteStatusUrl}?lead_ids=${encodeURIComponent(leadIds.join(','))}`, {
             headers: { 'Accept': 'application/json' },
             credentials: 'same-origin'
           });
           const data = await response.json();
           if (!response.ok || data.success === false) return;
-          if (periodicRefreshIsPaused()) return;
           const queueCount = document.getElementById('promoteQueueCount');
           if (queueCount && data.queue_count !== undefined) queueCount.textContent = data.queue_count;
           const statuses = data.statuses || {};
-          Object.keys(statuses).forEach((leadId) => applyPromoteStatus(leadId, statuses[leadId]));
+          leadIds.forEach((leadId) => {
+            const status = statuses[leadId] || {};
+            const normalized = String(status.status || '').toLowerCase();
+            if (normalized === 'done') removeCompletedLead(leadId);
+            else if (normalized === 'failed') markLeadFailed(leadId, status);
+          });
         } catch (error) {
-          // Passive refresh only; row-level actions surface their own errors.
+          // Keep queued cards in place and try again on the next small status check.
+        } finally {
+          scheduleQueuedPromoteStatusCheck();
         }
       }
 
@@ -1737,16 +1737,9 @@
 	          .replace(/"/g, '&quot;');
 	      }
 
-      const frameReviewsUrl = '{{ url_for("video_shorts_bp.admin_discovery_frame_reviews") }}';
       const frameDecisionUrl = '{{ url_for("video_shorts_bp.admin_discovery_frame_review_decision") }}';
       const frameReviewRows = Array.from(document.querySelectorAll('.discovery-frame-review-row[data-frame-review-lead-id]'));
       let activeFrameReviewRow = null;
-
-      function formatReviewTime(totalSeconds) {
-        const seconds = Math.max(0, Number(totalSeconds || 0));
-        const minutes = Math.floor(seconds / 60);
-        return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
-      }
 
       function setActiveFrameReview(row, shouldScroll = true) {
         if (!row || row.style.display === 'none') return;
@@ -1786,67 +1779,6 @@
       async function skipFrameReviewLead(leadId) {
         await recordFrameDecision(leadId, 'skip');
         hideFrameReviewLead(leadId);
-      }
-
-      function renderFrameReview(leadId, review) {
-        const row = document.querySelector(`.discovery-frame-review-row[data-frame-review-lead-id="${leadId}"]`);
-        const panel = document.querySelector(`[data-frame-review-content="${leadId}"]`);
-        if (!row || !panel) return;
-        if (review && review.skipped_today) {
-          hideFrameReviewLead(leadId);
-          return;
-        }
-        const status = String((review || {}).status || 'pending');
-        if (status === 'frames_failed') {
-          panel.innerHTML = `<div class="discovery-lead-line discovery-lead-ai"><span class="discovery-muted">${escapeHtml(review.error || 'Frames unavailable')}</span> · <a href="${escapeHtml(row.getAttribute('data-channel-url') || '#')}" target="_blank" rel="noopener">Open on YouTube</a></div>`;
-          return;
-        }
-        if (status !== 'completed' || !(review.frames || []).length) {
-          panel.innerHTML = '<div class="discovery-lead-line discovery-lead-ai"><span class="discovery-muted">AI: frames pending</span></div><div class="discovery-frame-review"><div class="discovery-frame-meta">Frames pending</div></div>';
-          return;
-        }
-        const duration = Number(review.duration_seconds || 0);
-        const label = String(review.ai_label || 'AI pending');
-        const badgeClass = label === 'PROMOTE' ? 'promote' : (label.includes("DON'T") ? 'dont-promote' : '');
-        const videoId = encodeURIComponent(String(review.video_id || ''));
-        const frames = (review.frames || []).map((frame) => {
-          const timestamp = Number(frame.timestamp || 0);
-          const watchUrl = `https://www.youtube.com/watch?v=${videoId}&t=${timestamp}s`;
-          return `<a class="discovery-frame-link" href="${watchUrl}" target="_blank" rel="noopener" title="Open at ${formatReviewTime(timestamp)}"><img src="${escapeHtml(frame.url || '')}" alt="Video frame at ${Number(frame.percentage || 0)}%" loading="lazy"><span class="discovery-frame-time">${formatReviewTime(timestamp)}</span></a>`;
-        }).join('');
-        panel.innerHTML = `
-          <div class="discovery-lead-line discovery-lead-ai">
-            <span class="discovery-status discovery-ai-badge ${badgeClass}">${escapeHtml(label)}</span>
-            <span class="discovery-muted">${escapeHtml(review.ai_reason || '')}</span>
-          </div>
-          <div class="discovery-frame-review">
-            <div class="discovery-frame-strip">${frames}</div>
-            <div class="discovery-frame-meta">
-            <strong>${escapeHtml(review.video_title || review.video_id || 'Selected video')}</strong>
-            <div>${formatReviewTime(duration)} · ${escapeHtml(review.video_id || '')}</div>
-            </div>
-          </div>`;
-      }
-
-      async function loadFrameReviews() {
-        const leadIds = frameReviewRows.map((row) => row.getAttribute('data-frame-review-lead-id')).filter(Boolean);
-        if (!leadIds.length || periodicRefreshIsPaused()) return;
-        try {
-          const response = await fetch(`${frameReviewsUrl}?lead_ids=${encodeURIComponent(leadIds.join(','))}`, {
-            headers: { 'Accept': 'application/json' }, credentials: 'same-origin'
-          });
-          const data = await response.json();
-          if (!response.ok || data.success === false) return;
-          if (periodicRefreshIsPaused()) return;
-          const reviews = data.reviews || {};
-          leadIds.forEach((leadId) => renderFrameReview(leadId, reviews[leadId] || {}));
-          if (!activeFrameReviewRow) {
-            const first = visibleFrameReviewRows()[0];
-            if (first) setActiveFrameReview(first, false);
-          }
-        } catch (error) {
-          // The normal promote controls remain available if preview loading fails.
-        }
       }
 
       frameReviewRows.forEach((row) => row.addEventListener('click', () => setActiveFrameReview(row, false)));
@@ -1906,13 +1838,8 @@
 	          const queued = data.queued || [];
 	          const skipped = data.skipped || [];
 	          if (queued.length) {
-	            const item = queued[0];
-	            const status = item.status || 'queued';
-	            applyPromoteStatus(leadId, { status, label: status === 'done' ? 'Hazır' : 'Sırada' });
-	            if (rowStatus) rowStatus.textContent = item.reason === 'already_a_lead_linked' ? `Linked existing lead ${item.autopilot_lead_id}.` : 'Sırada';
+	            markLeadQueued(leadId);
 	            try { await recordFrameDecision(leadId, 'promote'); } catch (decisionError) { console.warn('Decision logging failed', decisionError); }
-	            hideFrameReviewLead(leadId);
-	            refreshPromoteStatuses();
 	            return true;
 	          } else if (skipped.length) {
 	            if (rowStatus) rowStatus.textContent = `Skipped: ${skipped[0].reason}`;
@@ -2037,11 +1964,9 @@
             const data = await enqueuePromote(leadIds);
             const queued = data.queued || [];
             const skipped = data.skipped || [];
-            queued.forEach((item) => applyPromoteStatus(String(item.id), { status: item.status || 'queued', label: item.status === 'done' ? 'Hazır' : 'Sırada' }));
+            queued.forEach((item) => markLeadQueued(String(item.id)));
             await Promise.allSettled(queued.map((item) => recordFrameDecision(String(item.id), 'promote')));
-            queued.forEach((item) => hideFrameReviewLead(String(item.id)));
             bulkPromoteStatus.textContent = `Queued ${queued.length}; skipped ${skipped.length}.`;
-            refreshPromoteStatuses();
           } catch (error) {
             bulkPromoteStatus.textContent = error.message || 'Bulk promote failed.';
           } finally {
@@ -2050,10 +1975,9 @@
         });
       }
 
-      refreshPromoteStatuses();
-      window.setInterval(refreshPromoteStatuses, 10000);
-      loadFrameReviews();
-      window.setInterval(loadFrameReviews, 15000);
+      document.querySelectorAll('.discovery-lead-card[data-promote-status="queued"], .discovery-lead-card[data-promote-status="processing"]').forEach((card) => {
+        markLeadQueued(card.getAttribute('data-discovery-lead-id'));
+      });
 
       document.querySelectorAll('.dismiss-discovery-lead-button').forEach((button) => {
         button.addEventListener('click', async function () {
