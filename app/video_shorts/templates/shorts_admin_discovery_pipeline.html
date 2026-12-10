@@ -1464,6 +1464,21 @@
     })();
 
     (function () {
+      function editFormIsDirty(form) {
+        return Array.from(form.querySelectorAll('input, textarea')).some((field) => (
+          field.value !== (field.dataset.savedValue ?? field.defaultValue)
+        ));
+      }
+
+      function periodicRefreshIsPaused() {
+        const activeField = document.activeElement?.closest?.('input, textarea');
+        return Boolean(
+          activeField
+          || document.querySelector('[data-greeting-edit-form].is-open')
+          || Array.from(document.querySelectorAll('[data-greeting-edit-form]')).some(editFormIsDirty)
+        );
+      }
+
       async function postJson(url, payload) {
         const response = await fetch(url, {
           method: 'POST',
@@ -1494,12 +1509,27 @@
           const leadId = button.getAttribute('data-greeting-edit-cancel');
           const form = document.querySelector(`[data-greeting-edit-form="${leadId}"]`);
           const status = document.querySelector(`[data-greeting-edit-status="${leadId}"]`);
-          if (form) form.classList.remove('is-open');
+          if (form) {
+            form.querySelectorAll('input, textarea').forEach((field) => {
+              field.value = field.dataset.savedValue ?? field.defaultValue;
+            });
+            form.classList.remove('is-open');
+          }
           if (status) status.textContent = '';
         });
       });
 
       document.querySelectorAll('[data-greeting-edit-form]').forEach((form) => {
+        form.querySelectorAll('input, textarea').forEach((field) => {
+          field.dataset.savedValue = field.value;
+        });
+        form.addEventListener('focusout', () => {
+          window.setTimeout(() => {
+            if (!form.contains(document.activeElement) && !editFormIsDirty(form)) {
+              form.classList.remove('is-open');
+            }
+          }, 0);
+        });
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
           const leadId = form.getAttribute('data-greeting-edit-form');
@@ -1524,6 +1554,8 @@
             if (preview) preview.classList.toggle('is-generic', Boolean(data.outreach_greeting_is_generic));
             nameInput.value = data.outreach_greeting_name || '';
             emailInput.value = data.creator_email || '';
+            nameInput.dataset.savedValue = nameInput.value;
+            emailInput.dataset.savedValue = emailInput.value;
             if (status) status.textContent = 'Saved.';
             form.classList.remove('is-open');
           } catch (error) {
@@ -1669,7 +1701,7 @@
       }
 
       async function refreshPromoteStatuses() {
-        if (!promoteLeadIds.length) return;
+        if (!promoteLeadIds.length || periodicRefreshIsPaused()) return;
         try {
           const response = await fetch(`${promoteStatusUrl}?lead_ids=${encodeURIComponent(promoteLeadIds.join(','))}`, {
             headers: { 'Accept': 'application/json' },
@@ -1677,6 +1709,7 @@
           });
           const data = await response.json();
           if (!response.ok || data.success === false) return;
+          if (periodicRefreshIsPaused()) return;
           const queueCount = document.getElementById('promoteQueueCount');
           if (queueCount && data.queue_count !== undefined) queueCount.textContent = data.queue_count;
           const statuses = data.statuses || {};
@@ -1797,13 +1830,14 @@
 
       async function loadFrameReviews() {
         const leadIds = frameReviewRows.map((row) => row.getAttribute('data-frame-review-lead-id')).filter(Boolean);
-        if (!leadIds.length) return;
+        if (!leadIds.length || periodicRefreshIsPaused()) return;
         try {
           const response = await fetch(`${frameReviewsUrl}?lead_ids=${encodeURIComponent(leadIds.join(','))}`, {
             headers: { 'Accept': 'application/json' }, credentials: 'same-origin'
           });
           const data = await response.json();
           if (!response.ok || data.success === false) return;
+          if (periodicRefreshIsPaused()) return;
           const reviews = data.reviews || {};
           leadIds.forEach((leadId) => renderFrameReview(leadId, reviews[leadId] || {}));
           if (!activeFrameReviewRow) {
