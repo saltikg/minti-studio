@@ -8,7 +8,14 @@ from uuid import uuid4
 from flask import current_app, flash, g, has_app_context, jsonify, redirect, request, url_for
 
 from app.video_shorts import video_shorts_bp
-from app.video_shorts.config import CAPTION_API_TOKEN, FACE_CHECK_ENFORCE, OPENAI_MODEL, _openai_client
+from app.video_shorts.config import (
+    CAPTION_API_TOKEN,
+    DISCOVERY_SEARCH_RECENCY_DAYS,
+    DISCOVERY_SEARCH_VIDEO_DURATIONS,
+    FACE_CHECK_ENFORCE,
+    OPENAI_MODEL,
+    _openai_client,
+)
 from app.video_shorts.services.auth_protection import RateLimitRule, check_rate_limits
 from app.video_shorts.services.brands import current_brand_id, ensure_brand_schema
 from app.video_shorts.services.db import (
@@ -796,11 +803,31 @@ def _generate_lead_discovery_keywords(niche: str, max_keywords: int, lang: str) 
         return _normalize_discovery_keywords(content)[:max_keywords]
 
 
-def _search_youtube_channels_for_keyword(keyword: str, *, max_results: int, lang: str, region: str) -> tuple[List[Dict[str, str]], int]:
+def _discovery_search_published_after(
+    *,
+    recency_days: int = DISCOVERY_SEARCH_RECENCY_DAYS,
+    now_utc: Optional[datetime] = None,
+) -> str:
+    now = now_utc or datetime.now(timezone.utc)
+    cutoff = now.astimezone(timezone.utc) - timedelta(days=max(1, int(recency_days)))
+    return cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _search_youtube_channels_for_keyword(
+    keyword: str,
+    *,
+    max_results: int,
+    lang: str,
+    region: str,
+    video_duration: str,
+    published_after: str,
+) -> tuple[List[Dict[str, str]], int]:
     params: Dict[str, Any] = {
         "part": "snippet,id",
         "q": keyword,
         "type": "video",
+        "publishedAfter": published_after,
+        "videoDuration": video_duration,
         "maxResults": max_results,
         "order": "relevance",
     }
@@ -4334,25 +4361,55 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
     raw_search_items = 0
     raw_counts_by_keyword: Dict[str, int] = {}
     searched_candidates_by_keyword: Dict[str, List[Dict[str, str]]] = {}
+    published_after = _discovery_search_published_after()
     for keyword in keywords:
-        try:
-            search_calls += 1
-            candidates, raw_count = _search_youtube_channels_for_keyword(
-                keyword,
-                max_results=max_results_per_keyword,
-                lang=lang,
-                region=region,
-            )
-            raw_search_items += raw_count
-            raw_counts_by_keyword[keyword.lower()] = raw_count
-            searched_candidates_by_keyword[keyword] = candidates
-            if not candidates:
-                searched_candidates_by_keyword.setdefault(keyword, [])
-        except YoutubeApiError as exc:
-            errors.append({"error": "youtube_search_error", "keyword": keyword, "message": str(exc)})
-        except Exception as exc:
-            current_app.logger.exception("Lead discovery search failed for keyword=%s", keyword)
-            errors.append({"error": "search_failed", "keyword": keyword, "message": str(exc) or "Search failed."})
+        keyword_candidates: List[Dict[str, str]] = []
+        keyword_seen_channel_ids: set[str] = set()
+        keyword_raw_count = 0
+        for video_duration in DISCOVERY_SEARCH_VIDEO_DURATIONS:
+            try:
+                search_calls += 1
+                candidates, raw_count = _search_youtube_channels_for_keyword(
+                    keyword,
+                    max_results=max_results_per_keyword,
+                    lang=lang,
+                    region=region,
+                    video_duration=video_duration,
+                    published_after=published_after,
+                )
+                raw_search_items += raw_count
+                keyword_raw_count += raw_count
+                for candidate in candidates:
+                    channel_id = str(candidate.get("channel_id") or "").strip()
+                    if not channel_id or channel_id in keyword_seen_channel_ids:
+                        continue
+                    keyword_seen_channel_ids.add(channel_id)
+                    keyword_candidates.append(candidate)
+            except YoutubeApiError as exc:
+                errors.append(
+                    {
+                        "error": "youtube_search_error",
+                        "keyword": keyword,
+                        "video_duration": video_duration,
+                        "message": str(exc),
+                    }
+                )
+            except Exception as exc:
+                current_app.logger.exception(
+                    "Lead discovery search failed for keyword=%s duration=%s",
+                    keyword,
+                    video_duration,
+                )
+                errors.append(
+                    {
+                        "error": "search_failed",
+                        "keyword": keyword,
+                        "video_duration": video_duration,
+                        "message": str(exc) or "Search failed.",
+                    }
+                )
+        raw_counts_by_keyword[keyword.lower()] = keyword_raw_count
+        searched_candidates_by_keyword[keyword] = keyword_candidates
 
     all_candidate_ids = [
         str(candidate.get("channel_id") or "").strip()

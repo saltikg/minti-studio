@@ -85,6 +85,57 @@ def test_search_calls_do_not_consume_general_query_units():
     assert youtube_quota.unit_cost("search.list") == 0
 
 
+def test_discovery_search_filters_for_recent_medium_or_long_videos(monkeypatch):
+    captured = []
+
+    def fake_get_json(resource, params, **kwargs):
+        captured.append((resource, params, kwargs))
+        return {"items": []}
+
+    monkeypatch.setattr(api, "_youtube_get_json", fake_get_json)
+    published_after = api._discovery_search_published_after(
+        recency_days=60,
+        now_utc=datetime(2026, 12, 9, 20, 0, tzinfo=timezone.utc),
+    )
+    for duration in ("medium", "long"):
+        api._search_youtube_channels_for_keyword(
+            "pain doctor",
+            max_results=25,
+            lang="en",
+            region="US",
+            video_duration=duration,
+            published_after=published_after,
+        )
+
+    assert published_after == "2026-10-10T20:00:00Z"
+    assert [call[1]["videoDuration"] for call in captured] == ["medium", "long"]
+    for resource, params, kwargs in captured:
+        assert resource == "search"
+        assert params["type"] == "video"
+        assert params["publishedAfter"] == published_after
+        assert params["maxResults"] == 25
+        assert kwargs["quota_method"] == "search.list"
+
+
+def test_discovery_quota_reserves_two_searches_per_keyword(monkeypatch):
+    monkeypatch.setattr(discovery_automation, "ensure_youtube_quota_table", lambda _conn: None)
+    monkeypatch.setattr(discovery_automation, "total_units_for_date", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(discovery_automation, "search_calls_for_date", lambda *_args, **_kwargs: 0)
+
+    status = discovery_automation._discovery_quota_budget_status(
+        object(),
+        {
+            "youtube_daily_unit_budget": 4000,
+            "max_keywords_per_cycle": 5,
+            "max_results_per_keyword": 50,
+            "max_channels_enriched_per_cycle": 150,
+        },
+    )
+
+    assert status["search_estimate"] == 10
+    assert status["estimate"] == 1303
+
+
 def test_discovery_catchup_schedule_uses_requested_pacific_hours():
     next_slot = discovery_automation._next_offpeak_slot_utc(
         datetime(2026, 11, 24, 18, 0, tzinfo=timezone.utc),

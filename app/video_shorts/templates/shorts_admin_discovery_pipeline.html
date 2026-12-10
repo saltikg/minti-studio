@@ -819,6 +819,11 @@
             <input id="automationTrakkDaily" class="form-control form-control-sm" type="number" min="0" max="500" value="{{ automation_control.max_trakk_per_day or 50 }}">
           </div>
         </div>
+        <div class="discovery-muted mt-2">
+          YouTube search: videos published in the last {{ automation_control.search_recency_days }} days
+          · duration {{ (automation_control.search_video_durations or [])|join(' + ') }}
+          · {{ automation_control.search_calls_per_keyword }} search calls per keyword
+        </div>
       {% endif %}
       <div id="automationStatus" class="discovery-muted mt-2">{{ automation_control.paused_reason or '' }}</div>
       <div class="discovery-muted mt-2">trakk today: {{ trakk_usage.used_today }} / {{ trakk_usage.daily_cap }}</div>

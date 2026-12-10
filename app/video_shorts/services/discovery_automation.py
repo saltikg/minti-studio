@@ -7,6 +7,10 @@ from zoneinfo import ZoneInfo
 
 from flask import current_app
 
+from app.video_shorts.config import (
+    DISCOVERY_SEARCH_RECENCY_DAYS,
+    DISCOVERY_SEARCH_VIDEO_DURATIONS,
+)
 from app.video_shorts.services.db import get_db, table_columns
 from app.video_shorts.services.youtube_quota import (
     DISCOVERY_SEARCH_DAILY_CAP,
@@ -197,7 +201,7 @@ def _estimate_discovery_run_youtube_units(control: Dict[str, Any]) -> int:
     max_results = _parse_int(control.get("max_results_per_keyword"), 15, minimum=1, maximum=50)
     max_channels = _parse_int(control.get("max_channels_enriched_per_cycle"), 15, minimum=1, maximum=150)
     potential_channels = min(max_channels, keywords * max_results)
-    search_units = keywords * 100
+    search_units = keywords * len(DISCOVERY_SEARCH_VIDEO_DURATIONS) * 100
     channel_list_units = (potential_channels + 49) // 50
     playlist_units = potential_channels
     video_list_units = potential_channels
@@ -217,7 +221,10 @@ def _discovery_quota_budget_status(conn, control: Dict[str, Any]) -> Dict[str, A
     used = total_units_for_date(conn, today_pt(), include_features=DISCOVERY_QUOTA_FEATURES)
     estimate = _estimate_discovery_run_youtube_units(control)
     search_used = search_calls_for_date(conn, today_pt(), include_features=DISCOVERY_QUOTA_FEATURES)
-    search_estimate = _parse_int(control.get("max_keywords_per_cycle"), 1, minimum=1, maximum=10)
+    search_estimate = (
+        _parse_int(control.get("max_keywords_per_cycle"), 1, minimum=1, maximum=10)
+        * len(DISCOVERY_SEARCH_VIDEO_DURATIONS)
+    )
     return {
         "budget": budget,
         "used": used,
@@ -394,6 +401,14 @@ def load_discovery_automation_dashboard() -> Dict[str, Any]:
     conn = get_db()
     try:
         control = _select_control(conn)
+        if control:
+            control.update(
+                {
+                    "search_recency_days": DISCOVERY_SEARCH_RECENCY_DAYS,
+                    "search_video_durations": list(DISCOVERY_SEARCH_VIDEO_DURATIONS),
+                    "search_calls_per_keyword": len(DISCOVERY_SEARCH_VIDEO_DURATIONS),
+                }
+            )
         runs: List[Dict[str, Any]] = []
         has_runs = bool(table_columns(conn, RUNS_TABLE))
         if has_runs:
