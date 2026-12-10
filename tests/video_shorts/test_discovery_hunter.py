@@ -8,6 +8,7 @@ from app.video_shorts.services import discovery_hunter
 def test_platform_domains_are_skipped() -> None:
     assert discovery_hunter.normalize_real_website("https://linktr.ee/a-doctor") == ""
     assert discovery_hunter.normalize_real_website("https://www.instagram.com/a-doctor") == ""
+    assert discovery_hunter.normalize_real_website("https://payhip.com/a-doctor") == ""
     assert discovery_hunter.normalize_real_website("https://maikasteinborn.com/contact") == "https://maikasteinborn.com/contact"
 
 

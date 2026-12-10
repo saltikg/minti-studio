@@ -658,7 +658,7 @@ _discovery_website_platform_domains_default = (
     "beacons.ai,stan.store,instagram.com,tiktok.com,facebook.com,fb.com,x.com,"
     "twitter.com,youtube.com,youtu.be,gumroad.com,substack.com,etsy.com,spotify.com,"
     "apple.com,discord.com,discord.gg,telegram.me,t.me,whatsapp.com,pinterest.com,"
-    "medium.com,sites.google.com"
+    "medium.com,sites.google.com,payhip.com"
 )
 DISCOVERY_WEBSITE_PLATFORM_DOMAINS = tuple(
     dict.fromkeys(
