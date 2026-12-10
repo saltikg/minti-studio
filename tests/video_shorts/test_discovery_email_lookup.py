@@ -32,6 +32,8 @@ def test_lookup_routes_and_tab_are_registered():
     assert "Choose a category to load leads." in template
     assert "/about" in template
     assert "Manual lookup only" in template
+    assert "All categories" in template
+    assert "email_lookup_overview.totals.waiting" in template
     assert "Not found" in template
     assert "email_lookup.counters.emailed_target" in template
 
@@ -130,6 +132,44 @@ def test_discovery_category_loads_only_in_scope_waiting_rows():
     assert result["counters"] == {"emailed": 0, "ready": 0, "waiting": 1, "not_found": 1}
     assert [row["channel_name"] for row in result["rows"]] == ["Small Creator"]
     conn.close()
+
+
+def test_overview_totals_and_all_rows_are_exact_category_union(monkeypatch):
+    categories = [
+        {"key": "discovery:1", "label": "Alpha", "group": "Discovery"},
+        {"key": "discovery:2", "label": "Beta", "group": "Discovery"},
+    ]
+    results = {
+        "discovery:1": {
+            "category": categories[0],
+            "counters": {"emailed": 2, "ready": 3, "waiting": 2, "not_found": 5},
+            "rows": [
+                {"lead_id": "1", "channel_id": "UC1", "channel_name": "One", "subscriber_count": 10, "rank": None},
+                {"lead_id": "2", "channel_id": "UC2", "channel_name": "Two", "subscriber_count": 20, "rank": None},
+            ],
+        },
+        "discovery:2": {
+            "category": categories[1],
+            "counters": {"emailed": 7, "ready": 11, "waiting": 1, "not_found": 13},
+            "rows": [
+                {"lead_id": "3", "channel_id": "UC3", "channel_name": "Three", "subscriber_count": 30, "rank": None},
+            ],
+        },
+    }
+
+    def fake_load(_conn, category_key, **_kwargs):
+        return results[category_key]
+
+    monkeypatch.setattr(lookup, "load_email_lookup", fake_load)
+    overview = lookup.load_email_lookup_overview(object(), categories)
+
+    assert overview["totals"] == {"emailed": 9, "ready": 14, "waiting": 3, "not_found": 18}
+    assert [row["category"]["label"] for row in overview["rows"]] == ["Alpha", "Beta"]
+    assert {(row["category_key"], row["lead_id"]) for row in overview["all_rows"]} == {
+        ("discovery:1", "1"),
+        ("discovery:1", "2"),
+        ("discovery:2", "3"),
+    }
 
 
 def test_menopause_discovery_category_requires_kept_primary_focus():

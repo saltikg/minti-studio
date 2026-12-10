@@ -284,7 +284,12 @@ def _related_menopause_emailed_channel_ids(conn) -> set[str]:
     return {_clean(row[0]) for row in rows if _clean(row[0])}
 
 
-def load_email_lookup(conn, category_key: str) -> dict[str, Any]:
+def load_email_lookup(
+    conn,
+    category_key: str,
+    *,
+    exclusion_cache: dict[tuple[str, int, str, str], list[str]] | None = None,
+) -> dict[str, Any]:
     require_email_lookup_schema(conn)
     base_sql, params, category = _category_base_sql(conn, category_key)
     rows = conn.execute(base_sql, params).fetchall()
@@ -295,13 +300,23 @@ def load_email_lookup(conn, category_key: str) -> dict[str, Any]:
         lead_id = _clean(row[0])
         channel_id = _clean(row[1])
         channel_name = _clean(row[2]) or channel_id
-        exclusions = _channel_exclusions(
-            conn,
-            channel_id=channel_id,
-            subscriber_count=row[3],
-            current_email=_clean(row[5]).lower(),
-            discovery_name=channel_name,
+        exclusion_key = (
+            channel_id,
+            int(row[3] or 0),
+            _clean(row[5]).lower(),
+            channel_name,
         )
+        exclusions = exclusion_cache.get(exclusion_key) if exclusion_cache is not None else None
+        if exclusions is None:
+            exclusions = _channel_exclusions(
+                conn,
+                channel_id=channel_id,
+                subscriber_count=row[3],
+                current_email=exclusion_key[2],
+                discovery_name=channel_name,
+            )
+            if exclusion_cache is not None:
+                exclusion_cache[exclusion_key] = exclusions
         if any(reason == "already_emailed" for reason in exclusions):
             emailed_channel_ids.add(channel_id)
         is_verified = _verified(row[5], row[6])
@@ -337,6 +352,60 @@ def load_email_lookup(conn, category_key: str) -> dict[str, Any]:
         )
     )
     return {"category": category, "counters": counters, "rows": waiting}
+
+
+def load_email_lookup_overview(
+    conn,
+    categories: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Load category totals and their exact waiting-row union in one request."""
+    category_options = categories if categories is not None else list_email_lookup_categories(conn)
+    exclusion_cache: dict[tuple[str, int, str, str], list[str]] = {}
+    lookups: dict[str, dict[str, Any]] = {}
+    summary_rows: list[dict[str, Any]] = []
+    all_rows: list[dict[str, Any]] = []
+    total_counters = {"emailed": 0, "ready": 0, "waiting": 0, "not_found": 0}
+
+    for option in category_options:
+        result = load_email_lookup(
+            conn,
+            option["key"],
+            exclusion_cache=exclusion_cache,
+        )
+        lookups[option["key"]] = result
+        counters = result["counters"]
+        summary_rows.append({"category": result["category"], "counters": counters})
+        for counter_name in total_counters:
+            total_counters[counter_name] += int(counters.get(counter_name) or 0)
+        for row in result["rows"]:
+            all_rows.append(
+                {
+                    **row,
+                    "category_key": result["category"]["key"],
+                    "category_label": result["category"]["label"],
+                    "category_group": result["category"]["group"],
+                }
+            )
+
+    summary_rows.sort(
+        key=lambda row: (
+            -int(row["counters"].get("waiting") or 0),
+            row["category"]["label"].casefold(),
+        )
+    )
+    all_rows.sort(
+        key=lambda row: (
+            row["category_label"].casefold(),
+            -row["subscriber_count"],
+            row["channel_name"].casefold(),
+        )
+    )
+    return {
+        "rows": summary_rows,
+        "totals": total_counters,
+        "all_rows": all_rows,
+        "lookups": lookups,
+    }
 
 
 def save_lookup_email(

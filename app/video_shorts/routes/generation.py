@@ -429,7 +429,7 @@ from app.video_shorts.services.discovery_email_lookup import (
     DiscoveryEmailLookupError,
     list_email_lookup_categories,
     load_discovery_pipeline_summary,
-    load_email_lookup,
+    load_email_lookup_overview,
     mark_lookup_not_found,
     save_lookup_email,
 )
@@ -27132,6 +27132,12 @@ def admin_discovery_lead_pipeline():
     if active_pipeline_tab not in {"daily", "keywords", "leads", "email_lookup", "settings"}:
         active_pipeline_tab = "daily"
     lookup_category = str(request.args.get("lookup_category") or "").strip()
+    lookup_sort = str(request.args.get("lookup_sort") or "category").strip().lower()
+    if lookup_sort not in {"category", "subscribers"}:
+        lookup_sort = "category"
+    lookup_dir = str(request.args.get("lookup_dir") or "asc").strip().lower()
+    if lookup_dir not in {"asc", "desc"}:
+        lookup_dir = "asc"
     keyword_sort = str(request.args.get("keyword_sort") or "last_searched").strip().lower()
     if keyword_sort not in {"keyword", "status", "source", "searches", "found", "last_searched"}:
         keyword_sort = "last_searched"
@@ -27170,6 +27176,7 @@ def admin_discovery_lead_pipeline():
         filtered_total = 0
         ready_to_promote_count = 0
         email_lookup_categories: List[Dict[str, str]] = []
+        email_lookup_overview: Dict[str, Any] | None = None
         email_lookup: Dict[str, Any] | None = None
 
         today = datetime.now(timezone.utc).date()
@@ -27197,11 +27204,42 @@ def admin_discovery_lead_pipeline():
                 current_app.logger.exception("Could not load discovery promote queue count")
             if active_pipeline_tab == "email_lookup":
                 email_lookup_categories = list_email_lookup_categories(conn)
-                if lookup_category:
-                    try:
-                        email_lookup = load_email_lookup(conn, lookup_category)
-                    except DiscoveryEmailLookupError as exc:
-                        flash(str(exc), "error")
+                try:
+                    email_lookup_overview = load_email_lookup_overview(
+                        conn, email_lookup_categories
+                    )
+                    if lookup_category == "all":
+                        all_rows = list(email_lookup_overview["all_rows"])
+                        reverse = lookup_dir == "desc"
+                        if lookup_sort == "subscribers":
+                            all_rows.sort(
+                                key=lambda row: (
+                                    row["subscriber_count"],
+                                    row["category_label"].casefold(),
+                                    row["channel_name"].casefold(),
+                                ),
+                                reverse=reverse,
+                            )
+                        else:
+                            all_rows.sort(
+                                key=lambda row: (
+                                    row["category_label"].casefold(),
+                                    -row["subscriber_count"],
+                                    row["channel_name"].casefold(),
+                                ),
+                                reverse=reverse,
+                            )
+                        email_lookup = {
+                            "category": {"key": "all", "label": "All categories", "group": "All"},
+                            "counters": email_lookup_overview["totals"],
+                            "rows": all_rows,
+                        }
+                    elif lookup_category:
+                        email_lookup = email_lookup_overview["lookups"].get(lookup_category)
+                        if email_lookup is None:
+                            raise DiscoveryEmailLookupError("Choose a category.")
+                except DiscoveryEmailLookupError as exc:
+                    flash(str(exc), "error")
 
         if has_keywords:
             keyword_row = conn.execute(
@@ -27898,7 +27936,10 @@ def admin_discovery_lead_pipeline():
         per_page=per_page,
         total_pages=total_pages,
         lookup_category=lookup_category,
+        lookup_sort=lookup_sort,
+        lookup_dir=lookup_dir,
         email_lookup_categories=email_lookup_categories,
+        email_lookup_overview=email_lookup_overview,
         email_lookup=email_lookup,
     )
 

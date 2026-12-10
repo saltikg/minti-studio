@@ -584,6 +584,10 @@
       white-space: nowrap;
     }
     .email-lookup-controls { align-items: end; display: grid; gap: 12px; grid-template-columns: minmax(260px, 520px) 1fr; margin-bottom: 18px; }
+    .email-lookup-summary { margin-bottom: 18px; }
+    .email-lookup-summary tbody tr[data-category-url] { cursor: pointer; }
+    .email-lookup-summary tbody tr[data-category-url]:hover { background: rgba(56,189,248,.08); }
+    .email-lookup-summary .email-lookup-total { border-top: 2px solid rgba(148,163,184,.35); font-weight: 800; }
     .email-lookup-counters { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(120px, 1fr)); margin-bottom: 18px; }
     .email-lookup-counter { background: rgba(255,255,255,.04); border: 1px solid rgba(148,163,184,.2); border-radius: 10px; padding: 12px 14px; }
     .email-lookup-counter strong { display: block; font-size: 1.4rem; }
@@ -703,12 +707,44 @@
     </div>
 
     <div data-pipeline-panel="email_lookup">
+      {% if email_lookup_overview %}
+        <div class="discovery-table-wrap email-lookup-summary">
+          <table class="discovery-table">
+            <thead><tr><th>Category</th><th>Emailed so far</th><th>Ready</th><th>Waiting lookup</th><th>Not found</th></tr></thead>
+            <tbody>
+              {% for summary in email_lookup_overview.rows %}
+                {% set category_url = url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='email_lookup', lookup_category=summary.category.key) %}
+                <tr data-category-url="{{ category_url }}" onclick="window.location.href=this.dataset.categoryUrl" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href=this.dataset.categoryUrl}">
+                  <td><a href="{{ category_url }}">{{ summary.category.label }}</a> <span class="discovery-muted">· {{ summary.category.group }}</span></td>
+                  <td>{{ summary.counters.emailed }}{% if summary.counters.emailed_target %} / {{ summary.counters.emailed_target }}{% endif %}</td>
+                  <td>{{ summary.counters.ready }}</td>
+                  <td>{{ summary.counters.waiting }}</td>
+                  <td>{{ summary.counters.not_found }}</td>
+                </tr>
+              {% endfor %}
+              <tr class="email-lookup-total">
+                <td>TOTAL</td>
+                <td>{{ email_lookup_overview.totals.emailed }}</td>
+                <td>{{ email_lookup_overview.totals.ready }}</td>
+                <td>{{ email_lookup_overview.totals.waiting }}</td>
+                <td>{{ email_lookup_overview.totals.not_found }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="discovery-muted">
+          Daily report “Awaiting email enrichment” counts {{ totals.pending_email_enrichment }} leads across the full discovery pool;
+          Waiting lookup totals {{ email_lookup_overview.totals.waiting }} category memberships here. This tab only includes active categories and excludes
+          blocklisted/out-of-scope leads, tests, customers, do-not-contact or already-Autopilot leads, and manual “Not found” rows; a lead in multiple categories can appear in more than one category count.
+        </p>
+      {% endif %}
       <form class="email-lookup-controls" method="get" action="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline') }}">
         <input type="hidden" name="tab" value="email_lookup">
         <div>
           <label class="form-label" for="emailLookupCategory">Category</label>
           <select class="form-select" id="emailLookupCategory" name="lookup_category" onchange="this.form.submit()">
             <option value="">Choose a category…</option>
+            <option value="all" {% if lookup_category == 'all' %}selected{% endif %}>All categories</option>
             {% for group, options in email_lookup_categories|groupby('group') %}
               <optgroup label="{{ group }}">
                 {% for option in options %}<option value="{{ option.key }}" {% if lookup_category == option.key %}selected{% endif %}>{{ option.label }}</option>{% endfor %}
@@ -727,10 +763,16 @@
         </div>
         <div class="discovery-table-wrap">
           <table class="discovery-table">
-            <thead><tr><th>Channel</th><th>Subscribers</th><th>Rank</th><th>About</th><th>Email / note</th></tr></thead>
+            <thead><tr>
+              {% if lookup_category == 'all' %}<th><a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='email_lookup', lookup_category='all', lookup_sort='category', lookup_dir='desc' if lookup_sort == 'category' and lookup_dir == 'asc' else 'asc') }}">Category</a></th>{% endif %}
+              <th>Channel</th>
+              <th><a href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='email_lookup', lookup_category=lookup_category, lookup_sort='subscribers', lookup_dir='desc' if lookup_sort == 'subscribers' and lookup_dir == 'asc' else 'asc') }}">Subscribers</a></th>
+              <th>Rank</th><th>About</th><th>Email / note</th>
+            </tr></thead>
             <tbody>
               {% for row in email_lookup.rows %}
                 <tr>
+                  {% if lookup_category == 'all' %}<td>{{ row.category_label }}</td>{% endif %}
                   <td>{{ row.channel_name }}</td>
                   <td>{{ '{:,}'.format(row.subscriber_count) }}</td>
                   <td>{{ '#' ~ row.rank if row.rank else '—' }}</td>
@@ -747,7 +789,7 @@
                   </td>
                 </tr>
               {% else %}
-                <tr><td colspan="5" class="text-center text-white-50 py-4">No leads are waiting for manual email lookup in this category.</td></tr>
+                <tr><td colspan="{{ 6 if lookup_category == 'all' else 5 }}" class="text-center text-white-50 py-4">No leads are waiting for manual email lookup in this category.</td></tr>
               {% endfor %}
             </tbody>
           </table>
