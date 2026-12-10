@@ -1,7 +1,8 @@
 from app.video_shorts.routes.generation import (
-    _admin_share_link_account_filter_sql,
     _build_admin_share_links_funnel,
+    _build_outreach_email_source_comparison,
 )
+from app.video_shorts.services.outreach_reporting import outreach_account_filter_sql
 
 
 def test_admin_share_links_funnel_is_unique_and_cumulative() -> None:
@@ -79,10 +80,26 @@ def test_admin_share_links_funnel_is_unique_and_cumulative() -> None:
 
 
 def test_admin_share_links_account_filter_has_required_exclusions() -> None:
-    sql = _admin_share_link_account_filter_sql("sl")
+    sql = outreach_account_filter_sql(
+        "sl", email_column="recipient_email", name_column="recipient_name", id_column="id"
+    )
 
     assert "NOT IN (99, 171, 194)" in sql
     assert "mintistudio.com" in sql
     assert "example.com" in sql
     assert "substr" in sql
     assert "+test@" in sql
+
+
+def test_outreach_results_are_split_by_email_source() -> None:
+    rows = [
+        {"recipient_key": "h1", "email_source": "hunter", "sent": True, "opened": True, "requested": True, "replied": False},
+        {"recipient_key": "h1", "email_source": "hunter", "sent": True, "opened": True, "requested": False, "replied": True},
+        {"recipient_key": "a1", "email_source": "trakk", "sent": True, "opened": False, "requested": False, "replied": False},
+        {"recipient_key": "a2", "email_source": "apify", "sent": True, "opened": True, "requested": False, "replied": True},
+        {"recipient_key": "m1", "email_source": "manual_admin", "sent": True, "opened": True, "requested": True, "replied": True},
+    ]
+
+    result = {row["key"]: row for row in _build_outreach_email_source_comparison(rows)}
+    assert result["hunter"] == {"key": "hunter", "label": "Hunter", "sent": 1, "opened": 1, "requested": 1, "replied": 1}
+    assert result["apify"] == {"key": "apify", "label": "Apify", "sent": 2, "opened": 1, "requested": 0, "replied": 1}

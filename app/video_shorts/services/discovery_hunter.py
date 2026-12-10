@@ -85,14 +85,14 @@ def hunter_usage_status(conn, *, now: Optional[datetime] = None) -> Dict[str, An
     if not table_columns(conn, HUNTER_USAGE_TABLE):
         return {
             "month_key": _month_key(now), "calls": 0, "credits_used": 0.0,
-            "credits_guarded": 0.0, "limit": HUNTER_MONTHLY_CREDIT_LIMIT,
+            "credits_reserved": 0.0, "credits_guarded": 0.0, "limit": HUNTER_MONTHLY_CREDIT_LIMIT,
             "remaining": float(HUNTER_MONTHLY_CREDIT_LIMIT), "limit_reached": False,
         }
     month = _month_key(now)
     row = conn.execute(
         f"""
         SELECT COUNT(*), COALESCE(SUM(credits_used), 0),
-               COALESCE(SUM(credits_reserved), 0)
+               COALESCE(SUM(CASE WHEN status='reserved' THEN credits_reserved ELSE 0 END), 0)
         FROM {HUNTER_USAGE_TABLE}
         WHERE month_key = ?
         """,
@@ -100,12 +100,14 @@ def hunter_usage_status(conn, *, now: Optional[datetime] = None) -> Dict[str, An
     ).fetchone()
     calls = int((row[0] if row else 0) or 0)
     used = float((row[1] if row else 0) or 0)
-    guarded = float((row[2] if row else 0) or 0)
+    reserved = float((row[2] if row else 0) or 0)
+    guarded = used + reserved
     limit = float(HUNTER_MONTHLY_CREDIT_LIMIT)
     return {
         "month_key": month,
         "calls": calls,
         "credits_used": used,
+        "credits_reserved": reserved,
         "credits_guarded": guarded,
         "limit": HUNTER_MONTHLY_CREDIT_LIMIT,
         "remaining": max(0.0, limit - guarded),

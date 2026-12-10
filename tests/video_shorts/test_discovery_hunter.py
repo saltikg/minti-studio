@@ -71,13 +71,35 @@ def test_monthly_credit_guard_counts_each_reserved_call(monkeypatch) -> None:
         conn, second, status="found_verified", credits_used=1
     )
 
-    assert discovery_hunter._reserve_hunter_credit(
+    third = discovery_hunter._reserve_hunter_credit(
         conn, lead_id=3, domain="three.example"
+    )
+    assert third
+    discovery_hunter._finish_hunter_usage(
+        conn, third, status="found_verified", credits_used=1
+    )
+    assert discovery_hunter._reserve_hunter_credit(
+        conn, lead_id=4, domain="four.example"
     ) is None
     usage = discovery_hunter.hunter_usage_status(conn)
-    assert usage["calls"] == 2
-    assert usage["credits_used"] == 1
+    assert usage["calls"] == 3
+    assert usage["credits_used"] == 2
     assert usage["credits_guarded"] == 2
+    assert usage["limit_reached"] is True
+
+
+def test_pending_call_reserves_one_credit(monkeypatch) -> None:
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE discovery_leads (id BIGINT PRIMARY KEY)")
+    monkeypatch.setattr(discovery_hunter, "HUNTER_MONTHLY_CREDIT_LIMIT", 1)
+
+    assert discovery_hunter._reserve_hunter_credit(
+        conn, lead_id=1, domain="one.example"
+    )
+    usage = discovery_hunter.hunter_usage_status(conn)
+    assert usage["credits_used"] == 0
+    assert usage["credits_reserved"] == 1
+    assert usage["credits_guarded"] == 1
     assert usage["limit_reached"] is True
 
 

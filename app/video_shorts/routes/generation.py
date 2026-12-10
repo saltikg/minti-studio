@@ -21538,6 +21538,37 @@ def _build_admin_share_links_funnel(rows: List[Dict[str, Any]]) -> Tuple[List[Di
     return funnel_summary, side_metrics
 
 
+def _build_outreach_email_source_comparison(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Compare outreach results by the durable discovery email-source tag."""
+    sources = {
+        "hunter": {"key": "hunter", "label": "Hunter", "sent": set(), "opened": set(), "requested": set(), "replied": set()},
+        "apify": {"key": "apify", "label": "Apify", "sent": set(), "opened": set(), "requested": set(), "replied": set()},
+    }
+    for row in rows:
+        source = str(row.get("email_source") or "").strip().lower()
+        if source == "trakk":
+            source = "apify"
+        if source not in sources:
+            continue
+        lead_key = str(row.get("recipient_key") or row.get("share_link_id") or "").strip()
+        if not lead_key:
+            continue
+        for metric in ("sent", "opened", "requested", "replied"):
+            if bool(row.get(metric)):
+                sources[source][metric].add(lead_key)
+    return [
+        {
+            "key": source["key"],
+            "label": source["label"],
+            "sent": len(source["sent"]),
+            "opened": len(source["opened"]),
+            "requested": len(source["requested"]),
+            "replied": len(source["replied"]),
+        }
+        for source in sources.values()
+    ]
+
+
 def _load_admin_share_links(
     conn,
     *,
@@ -21549,7 +21580,7 @@ def _load_admin_share_links(
     sort_dir: str = "desc",
     limit: int = 200,
     offset: int = 0,
-) -> Tuple[List[Dict[str, Any]], int, str, str, str, str, str, List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> Tuple[List[Dict[str, Any]], int, str, str, str, str, str, List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     share_link_columns = table_columns(conn, "short_share_links")
     onboarding_magic_link_columns = table_columns(conn, "onboarding_magic_links")
     outreach_scheduled_email_columns = table_columns(conn, "outreach_scheduled_emails")
@@ -22235,7 +22266,26 @@ def _load_admin_share_links(
         params,
     ).fetchall()
 
-    funnel_facts = [
+    source_by_lead: Dict[str, str] = {}
+    source_by_email: Dict[str, str] = {}
+    for source_row in conn.execute(
+        """
+        SELECT CAST(autopilot_lead_id AS VARCHAR), lower(trim(COALESCE(creator_email, ''))),
+               lower(trim(COALESCE(email_source, '')))
+        FROM discovery_leads
+        WHERE lower(trim(COALESCE(email_source, ''))) IN ('hunter', 'trakk', 'apify')
+          AND COALESCE(creator_email, '') <> ''
+        """
+    ).fetchall():
+        source = "apify" if str(source_row[2] or "").strip() in {"trakk", "apify"} else "hunter"
+        lead_id = str(source_row[0] or "").strip()
+        email = str(source_row[1] or "").strip()
+        if lead_id:
+            source_by_lead[lead_id] = source
+        if email:
+            source_by_email[email] = source
+
+    source_facts = [
         {
             "share_link_id": row[0],
             "recipient_key": (
@@ -22254,11 +22304,18 @@ def _load_admin_share_links(
             "requested": bool(row[58]),
             "converted": bool(row[59]),
             "clicked": bool(row[60]),
+            "replied": bool(row[38]),
+            "email_source": (
+                source_by_lead.get(str(row[51] or "").strip())
+                or source_by_email.get(str(row[6] or "").strip().lower())
+                or ""
+            ),
         }
         for row in all_rows
-        if not bool(row[38])
     ]
+    funnel_facts = [row for row in source_facts if not row["replied"]]
     funnel_summary, funnel_side_metrics = _build_admin_share_links_funnel(funnel_facts)
+    outreach_source_comparison = _build_outreach_email_source_comparison(source_facts)
 
     funnel_flag_index = {
         "sent": 52,
@@ -22457,6 +22514,7 @@ def _load_admin_share_links(
         normalized_sort_dir,
         funnel_summary,
         funnel_side_metrics,
+        outreach_source_comparison,
     )
 
 
@@ -25724,6 +25782,7 @@ def admin_share_links():
             normalized_sort_dir,
             funnel_summary,
             funnel_side_metrics,
+            outreach_source_comparison,
         ) = _load_admin_share_links(
             conn,
             email_query=email_query,
@@ -25756,6 +25815,7 @@ def admin_share_links():
         total_pages=total_pages,
         funnel_summary=funnel_summary,
         funnel_side_metrics=funnel_side_metrics,
+        outreach_source_comparison=outreach_source_comparison,
     )
 
 

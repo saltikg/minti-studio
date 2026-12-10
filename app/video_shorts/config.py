@@ -652,7 +652,7 @@ DISCOVERY_TEMP_JANITOR_INTERVAL_SECONDS = max(60, _env_int("DISCOVERY_TEMP_JANIT
 DISCOVERY_SEARCH_RECENCY_DAYS = max(1, min(365, _env_int("DISCOVERY_SEARCH_RECENCY_DAYS", 60)))
 DISCOVERY_SEARCH_VIDEO_DURATIONS = ("medium", "long")
 HUNTER_API_KEY = (os.getenv("HUNTER_API_KEY") or "").strip()
-HUNTER_MONTHLY_CREDIT_LIMIT = max(0, _env_int("HUNTER_MONTHLY_CREDIT_LIMIT", 45))
+HUNTER_MONTHLY_CREDIT_LIMIT = max(0, _env_int("HUNTER_MONTHLY_CREDIT_LIMIT", 48))
 _discovery_website_platform_domains_default = (
     "amazon.com,amzn.to,patreon.com,calendly.com,skool.com,kartra.com,linktr.ee,"
     "beacons.ai,stan.store,instagram.com,tiktok.com,facebook.com,fb.com,x.com,"

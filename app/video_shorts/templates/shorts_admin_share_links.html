@@ -523,6 +523,18 @@
       {% endfor %}
     </div>
 
+    <div class="admin-share-links-table-wrap mb-3">
+      <table class="admin-share-links-table" aria-label="Outreach results by email source">
+        <thead><tr><th>Email source</th><th>Emails sent</th><th>Opens / watch-page visits</th><th>Yes clicks</th><th>Replies tracked</th></tr></thead>
+        <tbody>
+          {% for source in outreach_source_comparison %}
+            <tr><td><strong>{{ source.label }}</strong></td><td>{{ source.sent }}</td><td>{{ source.opened }}</td><td>{{ source.requested }}</td><td>{{ source.replied }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="admin-share-links-meta mt-2">Replies tracked currently means a recipient response manually marked Declined; general inbox replies are not ingested.</div>
+    </div>
+
     <div class="admin-share-links-table-wrap">
       <table class="admin-share-links-table">
         <thead>

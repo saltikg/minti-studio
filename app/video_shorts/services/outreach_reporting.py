@@ -507,6 +507,7 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
             "first_email_queue": first_email_queue,
             "hunter_calls": int(hunter_usage.get("calls") or 0),
             "hunter_credits_used": float(hunter_usage.get("credits_used") or 0),
+            "hunter_credits_reserved": float(hunter_usage.get("credits_reserved") or 0),
             "hunter_credit_guard": float(hunter_usage.get("credits_guarded") or 0),
             "hunter_credit_limit": int(hunter_usage.get("limit") or 0),
             "hunter_limit_reached": bool(hunter_usage.get("limit_reached")),
@@ -537,7 +538,8 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
             "Current status",
             f"Promotable ready pool: {status['promotable_ready_pool']}",
             f"Awaiting email enrichment: {status['awaiting_email_enrichment']}",
-            f"Hunter this month: {status.get('hunter_calls', 0)} calls · {status.get('hunter_credit_guard', 0):g} / {status.get('hunter_credit_limit', 0)} credit guard"
+            f"Hunter this month: {status.get('hunter_calls', 0)} calls · {status.get('hunter_credits_used', 0):g} / {status.get('hunter_credit_limit', 0)} credits used"
+            + (f" · {status.get('hunter_credits_reserved', 0):g} reserved" if status.get("hunter_credits_reserved") else "")
             + (" · Hunter limit reached" if status.get("hunter_limit_reached") else ""),
             f"Queued discovery keywords: {status.get('queued_keywords', 0)}",
             f"Discovery jobs: {status['discovery_jobs_queued']} queued / {status['discovery_jobs_processing']} processing",
@@ -576,7 +578,8 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
             ("Awaiting email enrichment", status["awaiting_email_enrichment"]),
             (
                 "Hunter this month",
-                f"{status.get('hunter_calls', 0)} calls · {status.get('hunter_credit_guard', 0):g} / {status.get('hunter_credit_limit', 0)} credit guard"
+                f"{status.get('hunter_calls', 0)} calls · {status.get('hunter_credits_used', 0):g} / {status.get('hunter_credit_limit', 0)} credits used"
+                + (f" · {status.get('hunter_credits_reserved', 0):g} reserved" if status.get("hunter_credits_reserved") else "")
                 + (" · Hunter limit reached" if status.get("hunter_limit_reached") else ""),
             ),
             ("Queued discovery keywords", status.get("queued_keywords", 0)),

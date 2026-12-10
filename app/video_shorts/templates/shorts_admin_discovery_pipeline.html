@@ -732,7 +732,8 @@
         </div>
         {% set hunter_usage = email_lookup_dashboard.hunter_usage or {} %}
         <div class="discovery-muted mb-2">
-          Hunter this month: {{ hunter_usage.calls or 0 }} calls · {{ hunter_usage.credits_guarded or 0 }} / {{ hunter_usage.limit or 0 }} credit guard
+          Hunter this month: {{ hunter_usage.calls or 0 }} calls · {{ hunter_usage.credits_used or 0 }} / {{ hunter_usage.limit or 0 }} credits used
+          {% if hunter_usage.credits_reserved %}· {{ hunter_usage.credits_reserved }} reserved{% endif %}
           {% if hunter_usage.limit_reached %}<span class="text-warning">· Hunter limit reached</span>{% endif %}
         </div>
         <div class="discovery-muted mb-3">Manual lookup only. No automatic scraping runs from this tab.</div>
