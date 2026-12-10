@@ -79,3 +79,34 @@ def test_monthly_credit_guard_counts_each_reserved_call(monkeypatch) -> None:
     assert usage["credits_used"] == 1
     assert usage["credits_guarded"] == 2
     assert usage["limit_reached"] is True
+
+
+def test_postgres_schema_uses_double_precision(monkeypatch) -> None:
+    class Connection:
+        backend_name = "postgres"
+
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        def execute(self, sql: str, _params=None):
+            self.statements.append(sql)
+            return self
+
+    columns = {
+        "hunter_attempted_at",
+        "hunter_status",
+        "hunter_candidate_email",
+        "hunter_confidence",
+        "hunter_verification",
+        "hunter_source_url",
+    }
+    monkeypatch.setattr(
+        discovery_hunter,
+        "table_columns",
+        lambda _conn, table: columns if table == "discovery_leads" else set(),
+    )
+    conn = Connection()
+    discovery_hunter.ensure_hunter_schema(conn)
+
+    create_sql = next(sql for sql in conn.statements if "CREATE TABLE" in sql)
+    assert "DOUBLE PRECISION" in create_sql

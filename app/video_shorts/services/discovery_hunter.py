@@ -54,6 +54,7 @@ def ensure_hunter_schema(conn) -> None:
     for column, column_type in additions.items():
         if column not in lead_columns:
             conn.execute(f"ALTER TABLE discovery_leads ADD COLUMN {column} {column_type}")
+    credit_type = "DOUBLE PRECISION" if getattr(conn, "backend_name", "") == "postgres" else "DOUBLE"
     conn.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {HUNTER_USAGE_TABLE} (
@@ -61,8 +62,8 @@ def ensure_hunter_schema(conn) -> None:
             month_key VARCHAR NOT NULL,
             lead_id BIGINT,
             domain VARCHAR NOT NULL,
-            credits_reserved DOUBLE NOT NULL DEFAULT 1,
-            credits_used DOUBLE NOT NULL DEFAULT 0,
+            credits_reserved {credit_type} NOT NULL DEFAULT 1,
+            credits_used {credit_type} NOT NULL DEFAULT 0,
             status VARCHAR NOT NULL,
             error TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
