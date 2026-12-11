@@ -3375,6 +3375,74 @@ def _notify_empty_semrush_pool_once(*, day: date | None = None) -> dict[str, Any
     return {"status": "done", "notes": "SMTP accepted", "payload": {"email": email}}
 
 
+def _reviewed_article_changed(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    return any(
+        before.get(key) != after.get(key)
+        for key in ("title", "summary", "content_md", "meta_title", "meta_description", "faq")
+    )
+
+
+def _run_final_review_after_last_revision(
+    *,
+    state: PipelineState,
+    revision_changed_content: bool,
+    current_review: dict[str, Any],
+    article: dict[str, Any],
+    checks: dict[str, Any],
+    topic: dict[str, Any],
+    user_base: dict[str, Any],
+    published: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not revision_changed_content or not checks.get("ok"):
+        return current_review
+    payload = {
+        **user_base,
+        "article": article,
+        "checks": checks,
+        "existing_titles": [item["title"] for item in published],
+    }
+    review, cost = _call_stage(
+        state,
+        "reviewer_final",
+        BLOG_MODEL_REVIEWER,
+        _reviewer_prompt(str(topic.get("cluster_slug") or "general")),
+        payload,
+    )
+    state.seq += 1
+    _record_pipeline_stage(
+        state,
+        stage="reviewer_final",
+        status="done",
+        model=BLOG_MODEL_REVIEWER,
+        output=review,
+        score=_review_score(review),
+        cost_usd=cost,
+        set_current=True,
+    )
+    return review
+
+
+def _pipeline_run_status(
+    *,
+    keyword_faq_issues: list[str],
+    designer_status: str,
+    image_status: str,
+    final_review: dict[str, Any],
+    checks: dict[str, Any],
+) -> str:
+    final_score = _review_score(final_review)
+    if (
+        keyword_faq_issues
+        or designer_status not in {"done", "skipped"}
+        or image_status != "done"
+        or final_score < BLOG_REVIEW_PASS
+        or _blocking_issues(final_review, checks)
+        or not checks.get("ok")
+    ):
+        return "needs_you"
+    return "draft_ready"
+
+
 def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:
     conn = get_db()
     state: PipelineState | None = None
@@ -3467,6 +3535,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         _record_pipeline_stage(state, stage="reviewer_1", status="done", model=BLOG_MODEL_REVIEWER, output=review_1, score=review_1_score, cost_usd=cost, set_current=True)
 
         final_review = review_1
+        last_revision_changed_content = False
         if review_1_score < BLOG_REVIEW_PASS or _blocking_issues(review_1, checks):
             previous_article = dict(article)
             masked_previous, previous_masked_content, previous_blocks = _masked_article(previous_article)
@@ -3515,6 +3584,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                     revision_notes = _join_notes(rejection_reason, token_repairs)
                     revision_output = {"rejected_reason": rejection_reason, "token_repairs": token_repairs, "candidate": candidate_article, "kept_previous": True}
                 else:
+                    last_revision_changed_content = _reviewed_article_changed(previous_article, candidate_article)
                     article = candidate_article
                     revision_status = "done"
                     revision_notes = _join_notes(token_repairs)
@@ -3683,6 +3753,16 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         keyword_faq_issues = _keyword_faq_issues(article, topic)
         state.seq += 1
         _record_pipeline_stage(state, stage="checks", status="done" if checks["ok"] else "failed", output=checks, notes=_checks_notes(checks))
+        final_review = _run_final_review_after_last_revision(
+            state=state,
+            revision_changed_content=last_revision_changed_content,
+            current_review=final_review,
+            article=article,
+            checks=checks,
+            topic=topic,
+            user_base=user_base,
+            published=published,
+        )
         draft_only_meta_failure = meta_retry_failed and set(checks.get("issues") or []) == {META_DESCRIPTION_CHECK_ISSUE}
         if not checks.get("ok") and not draft_only_meta_failure:
             raise RuntimeError("pre-save blog checks failed: " + "; ".join(checks.get("issues") or []))
@@ -3703,10 +3783,14 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             notes="; ".join(f"{item.get('kind')} {item.get('marker') or ''}: {item.get('message')}" for item in image_output.get("errors") or [])[:1000],
             cost_usd=image_cost,
         )
-        run_status = "draft_ready"
         final_score = _review_score(final_review)
-        if keyword_faq_issues or designer_status not in {"done", "skipped"} or image_status != "done" or final_score < BLOG_REVIEW_PASS or _blocking_issues(final_review, checks) or not checks.get("ok"):
-            run_status = "needs_you"
+        run_status = _pipeline_run_status(
+            keyword_faq_issues=keyword_faq_issues,
+            designer_status=designer_status,
+            image_status=image_status,
+            final_review=final_review,
+            checks=checks,
+        )
 
         result = {
             "status": run_status,

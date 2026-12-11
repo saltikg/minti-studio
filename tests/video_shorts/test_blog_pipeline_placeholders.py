@@ -862,6 +862,64 @@ def test_run_52_fixed_wording_and_template_blocks_do_not_leak_from_revision():
     assert len(blog_pipeline._template_placeholder_issues(leaked_examples)) == 3
 
 
+def test_run_52_like_final_review_is_clean_and_publishes(monkeypatch):
+    state = blog_pipeline.PipelineState(topic={"id": 561}, run_id=None, dry_run=True)
+    stale_review = {"total": 85, "blocking_issues": ["Stale issue before revision"], "fixes": []}
+    clean_review = {"total": 85, "blocking_issues": [], "fixes": []}
+    checks = {"ok": True, "issues": [], "blocking_issues": []}
+    article = {
+        "slug": "youtube-shorts-aspect-ratio-size-and-dimensions-2026-guide",
+        "content_md": "## Final guide\n\nThe revised content is clean.",
+        "cover_image_url": "/video_shorts/static/img/blog/example/cover.png",
+    }
+    reviewer_calls = []
+
+    def fake_call_stage(_state, stage, _model, _prompt, payload):
+        reviewer_calls.append((stage, payload["article"]["content_md"]))
+        return clean_review, 0
+
+    monkeypatch.setattr(blog_pipeline, "_call_stage", fake_call_stage)
+    monkeypatch.setattr(blog_pipeline, "_record_pipeline_stage", lambda *_args, **_kwargs: None)
+
+    final_review = blog_pipeline._run_final_review_after_last_revision(
+        state=state,
+        revision_changed_content=True,
+        current_review=stale_review,
+        article=article,
+        checks=checks,
+        topic={"cluster_slug": "general"},
+        user_base={},
+        published=[],
+    )
+    run_status = blog_pipeline._pipeline_run_status(
+        keyword_faq_issues=[],
+        designer_status="done",
+        image_status="done",
+        final_review=final_review,
+        checks=checks,
+    )
+
+    monkeypatch.setattr(blog_pipeline, "BLOG_AUTO_PUBLISH", True)
+    monkeypatch.setattr(blog_pipeline, "update_blog_article_status", lambda _article_id, _status: True)
+    monkeypatch.setattr(blog_pipeline, "_http_status", lambda _url: 200)
+    monkeypatch.setattr(blog_pipeline, "_indexability_status", lambda _url: {"ok": True})
+    monkeypatch.setattr(blog_pipeline, "_sitemap_status", lambda _url: {"ok": True})
+    published, reason, _verification = blog_pipeline._publish_if_clean(
+        article_id=6929,
+        article=article,
+        checks=checks,
+        run_status=run_status,
+        final_score=blog_pipeline._review_score(final_review),
+        image_status="done",
+    )
+
+    assert reviewer_calls == [("reviewer_final", article["content_md"])]
+    assert final_review == clean_review
+    assert run_status == "draft_ready"
+    assert published is True
+    assert reason is None
+
+
 def test_missing_protected_token_is_reinserted():
     content = "\n\n".join(
         [
