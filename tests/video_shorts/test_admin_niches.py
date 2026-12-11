@@ -123,6 +123,56 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert "Last build report" in template
     assert "Needs decision" in template
     assert "Awaiting approval" in template
+    assert "Approve all recommended" in template
+    assert "Reject all recommended" in template
+    assert "Recommend: Approve" in template
+    assert "Recommend: Reject" in template
+    assert "audit v{{ item.audit_identity_version" in template
+
+
+def test_bulk_approval_only_touches_matching_recommendations(monkeypatch):
+    class Result:
+        def fetchone(self):
+            return (7,)
+
+    class Connection:
+        def execute(self, sql, params):
+            assert "SELECT id FROM niches" in sql
+            assert params == ["dental"]
+            return Result()
+
+        def close(self):
+            return None
+
+    queue = [
+        {"channel_id": "UCapprove", "recommendation": "approve", "judge_reason": "Strong fit."},
+        {"channel_id": "UCreject", "recommendation": "reject", "judge_reason": "Excluded focus."},
+        {"channel_id": "UCunsure", "recommendation": "needs_decision", "judge_reason": "Mixed."},
+    ]
+    calls = []
+    monkeypatch.setattr(admin_niches, "get_db_readonly", lambda: Connection())
+    monkeypatch.setattr(admin_niches, "load_approval_queue", lambda _conn, _niche_id: queue)
+    monkeypatch.setattr(
+        admin_niches, "decide_approval",
+        lambda niche_id, channel_ids, decision, user_id, reason="": (
+            calls.append((niche_id, channel_ids, decision, user_id, reason)) or len(channel_ids)
+        ),
+    )
+    client = _app().test_client()
+    response = client.post(
+        "/video_shorts/admin/niches/approval/decide",
+        data={"niche": "dental", "decision": "approve", "bulk_recommended": "1"},
+    )
+    assert response.status_code == 302
+    assert calls == [(7, ["UCapprove"], "approve", "admin-1", "")]
+
+    calls.clear()
+    response = client.post(
+        "/video_shorts/admin/niches/approval/decide",
+        data={"niche": "dental", "decision": "reject", "bulk_recommended": "1"},
+    )
+    assert response.status_code == 302
+    assert calls == [(7, ["UCreject"], "reject", "admin-1", "Excluded focus.")]
 
 
 def test_niche_list_has_build_guide_and_admin_scoped_persistence():

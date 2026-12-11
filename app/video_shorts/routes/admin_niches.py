@@ -77,6 +77,7 @@ from app.video_shorts.services.niche_auditor import (
     load_approval_queue,
     load_audit_dashboard,
     publish_blocked_audit,
+    recommended_approval_rows,
 )
 from app.video_shorts.services.customer_niche import compact_number
 from app.video_shorts.services.niche_policy import (
@@ -636,6 +637,9 @@ def admin_niche_detail(slug: str):
         load_approval_queue(conn, selected["id"])
         if "approval_status" in table_columns(conn, "niche_channels") else []
     )
+    approval_recommendation_counts = Counter(
+        item.get("recommendation") for item in approval_queue
+    )
     anchor_row = all_by_channel.get(str(selected.get("anchor_channel_id") or ""), {})
     anchor_channel = {
         "id": str(selected.get("anchor_channel_id") or ""),
@@ -700,6 +704,7 @@ def admin_niche_detail(slug: str):
         growth_report=growth_report,
         audit_dashboard=audit_dashboard,
         approval_queue=approval_queue,
+        approval_recommendation_counts=approval_recommendation_counts,
     )
 
 
@@ -1099,25 +1104,35 @@ def admin_niche_approval_decide():
     niche_slug = str(request.form.get("niche") or "").strip()
     decision = str(request.form.get("decision") or "").strip()
     channel_ids = request.form.getlist("youtube_channel_id")
+    bulk_recommended = str(request.form.get("bulk_recommended") or "") == "1"
+    approval_rows = []
     conn = get_db_readonly()
     try:
         row = conn.execute("SELECT id FROM niches WHERE slug=?", [niche_slug]).fetchone()
-        if row and str(request.form.get("all") or "") == "1":
-            channel_ids = [item[0] for item in conn.execute(
-                """SELECT DISTINCT youtube_channel_id FROM niche_channels
-                   WHERE niche_id=? AND approval_status='pending' AND audit_status IN ('passed','unsure')""",
-                [row[0]],
-            ).fetchall()]
+        if row and bulk_recommended and decision in {"approve", "reject"}:
+            approval_rows = recommended_approval_rows(
+                load_approval_queue(conn, row[0]), decision,
+            )
+            channel_ids = [item["channel_id"] for item in approval_rows]
     finally:
         conn.close()
     if not row or decision not in {"approve", "reject"}:
         abort(400)
     try:
-        count = decide_approval(
-            row[0], channel_ids, decision,
-            str((getattr(g, "vs_current_user", None) or {}).get("id") or ""),
-            reason=str(request.form.get("reason") or "").strip(),
-        )
+        user_id = str((getattr(g, "vs_current_user", None) or {}).get("id") or "")
+        if bulk_recommended and decision == "reject":
+            count = sum(
+                decide_approval(
+                    row[0], [item["channel_id"]], "reject", user_id,
+                    reason=str(item.get("judge_reason") or "").strip(),
+                )
+                for item in approval_rows
+            )
+        else:
+            count = decide_approval(
+                row[0], channel_ids, decision, user_id,
+                reason=str(request.form.get("reason") or "").strip(),
+            )
         verb = "approved" if decision == "approve" else "rejected"
         flash(f"{count} channel{'s' if count != 1 else ''} {verb}.", "success")
     except NicheAuditError as exc:

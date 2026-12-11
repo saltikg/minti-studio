@@ -641,13 +641,49 @@ def publish_blocked_audit(niche_id: Any, run_id: str) -> int:
         conn.close()
 
 
+def approval_recommendation(
+    judge_verdict: str, audit_status: str, *, audit_is_stale: bool = False,
+) -> str:
+    """Return the admin action recommended by the newest available evidence."""
+    verdict = str(judge_verdict or "").strip().upper()
+    audit = str(audit_status or "").strip().lower()
+    if verdict == "OUT":
+        return "reject"
+    if verdict == "UNSURE":
+        return "needs_decision"
+    if verdict == "IN":
+        return "approve" if audit == "passed" else "needs_decision"
+    if audit_is_stale:
+        return "needs_decision"
+    return "approve" if audit == "passed" else "needs_decision"
+
+
+def recommended_approval_rows(rows: list[dict[str, Any]], decision: str) -> list[dict[str, Any]]:
+    expected = "approve" if decision == "approve" else "reject"
+    return [row for row in rows if str(row.get("recommendation") or "") == expected]
+
+
 def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
     rows = conn.execute(
         """SELECT nc.youtube_channel_id,nc.title,nc.subscriber_count,nc.size_tier,
                   nc.on_topic_share,nc.fit_score,nc.audit_status,nc.audit_reason,
                   nc.outreach_individual_creator,nc.outreach_person_type_ok,
-                  nc.outreach_size_ok,nc.outreach_brand_or_clinic,nc.outreach_eligible
+                  nc.outreach_size_ok,nc.outreach_brand_or_clinic,nc.outreach_eligible,
+                  audit_run.identity_version,
+                  judgment.identity_version,judgment.final_verdict,
+                  COALESCE(NULLIF(judgment.judge_c_reason,''),NULLIF(judgment.judge_b_reason,''),
+                           NULLIF(judgment.judge_a_reason,''),NULLIF(judgment.decision_reason,''),''),
+                  (SELECT MAX(ni.version) FROM niche_identity ni
+                    WHERE ni.niche_id=nc.niche_id)
            FROM niche_channels nc
+           LEFT JOIN niche_audit_runs audit_run ON audit_run.id=nc.audit_run_id
+           LEFT JOIN niche_channel_judgments judgment ON judgment.id=(
+                SELECT newer.id FROM niche_channel_judgments newer
+                LEFT JOIN niche_judge_runs judge_run ON judge_run.id=newer.run_id
+                WHERE newer.niche_id=nc.niche_id
+                  AND newer.youtube_channel_id=nc.youtube_channel_id
+                  AND COALESCE(judge_run.run_type,'')<>'test'
+                ORDER BY newer.identity_version DESC,newer.created_at DESC,newer.id DESC LIMIT 1)
            WHERE nc.niche_id=? AND nc.snapshot_date=(
                  SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=nc.niche_id)
              AND nc.origin='auto' AND nc.approval_status='pending'
@@ -655,16 +691,33 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
            ORDER BY nc.subscriber_count DESC NULLS LAST,lower(nc.title)""",
         [niche_id],
     ).fetchall()
-    return [{
-        "channel_id": str(row[0]), "name": str(row[1] or row[0]),
-        "subscribers": int(row[2] or 0), "tier": str(row[3] or ""),
-        "topic_share": float(row[4]) if row[4] is not None else None,
-        "fit_score": int(row[5]) if row[5] is not None else None,
-        "audit_status": str(row[6] or ""), "audit_reason": str(row[7] or ""),
-        "outreach_individual_creator": row[8], "outreach_person_type_ok": row[9],
-        "outreach_size_ok": row[10], "outreach_brand_or_clinic": row[11],
-        "outreach_eligible": bool(row[12]),
-    } for row in rows]
+    queue = []
+    for row in rows:
+        audit_version = int(row[13]) if row[13] is not None else None
+        judge_version = int(row[14]) if row[14] is not None else None
+        latest_version = int(row[17]) if row[17] is not None else None
+        audit_is_stale = bool(
+            latest_version is not None
+            and (audit_version is None or audit_version < latest_version)
+        )
+        judge_verdict = str(row[15] or "").upper()
+        recommendation = approval_recommendation(
+            judge_verdict, str(row[6] or ""), audit_is_stale=audit_is_stale,
+        )
+        queue.append({
+            "channel_id": str(row[0]), "name": str(row[1] or row[0]),
+            "subscribers": int(row[2] or 0), "tier": str(row[3] or ""),
+            "topic_share": float(row[4]) if row[4] is not None else None,
+            "fit_score": int(row[5]) if row[5] is not None else None,
+            "audit_status": str(row[6] or ""), "audit_reason": str(row[7] or ""),
+            "outreach_individual_creator": row[8], "outreach_person_type_ok": row[9],
+            "outreach_size_ok": row[10], "outreach_brand_or_clinic": row[11],
+            "outreach_eligible": bool(row[12]), "audit_identity_version": audit_version,
+            "judge_identity_version": judge_version, "judge_verdict": judge_verdict,
+            "judge_reason": str(row[16] or ""), "latest_identity_version": latest_version,
+            "audit_is_stale": audit_is_stale, "recommendation": recommendation,
+        })
+    return queue
 
 
 def decide_approval(

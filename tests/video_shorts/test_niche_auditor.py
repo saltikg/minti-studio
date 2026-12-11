@@ -130,6 +130,43 @@ def test_short_only_evidence_uses_thirty_short_titles():
     assert len(evidence["titles"]) == 30
 
 
+def test_approval_recommendation_uses_new_judge_verdict_and_stale_audit():
+    assert niche_auditor.approval_recommendation("IN", "passed") == "approve"
+    assert niche_auditor.approval_recommendation("OUT", "passed") == "reject"
+    assert niche_auditor.approval_recommendation("UNSURE", "passed") == "needs_decision"
+    assert niche_auditor.approval_recommendation("IN", "unsure") == "needs_decision"
+    assert niche_auditor.approval_recommendation(
+        "", "passed", audit_is_stale=True,
+    ) == "needs_decision"
+
+
+def test_approval_queue_marks_old_audit_stale_and_keeps_versions():
+    class Result:
+        def fetchall(self):
+            return [(
+                "UCtest", "Test channel", 12000, "mid", .6, 88, "passed", "Old audit",
+                True, True, True, False, True, 1, 2, "OUT", "New judge reason", 2,
+            )]
+
+    class Connection:
+        def __init__(self):
+            self.sql = ""
+
+        def execute(self, sql, params):
+            self.sql = sql
+            assert params == [7]
+            return Result()
+
+    connection = Connection()
+    queue = niche_auditor.load_approval_queue(connection, 7)
+    assert queue[0]["recommendation"] == "reject"
+    assert queue[0]["audit_is_stale"] is True
+    assert queue[0]["audit_identity_version"] == 1
+    assert queue[0]["judge_identity_version"] == 2
+    assert "audit_run.identity_version" in connection.sql
+    assert "COALESCE(judge_run.run_type,'')<>'test'" in connection.sql
+
+
 def test_scheduled_audit_scopes_to_new_acceptances_or_changed_identity():
     class Result:
         def fetchall(self):
