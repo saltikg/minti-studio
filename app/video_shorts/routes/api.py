@@ -1836,6 +1836,19 @@ def _insert_category_keyword_items_into_queue(conn, items: List[Dict[str, str]],
     already_present = 0
     inserted_keywords: List[str] = []
     rejected: List[Dict[str, str]] = []
+    normalized_source = str(source or "").strip().lower()
+    if normalized_source in {"llm", "category_discovery", "seed"}:
+        from app.video_shorts.services.discovery_automation import discovery_auto_keywords_enabled
+
+        if not discovery_auto_keywords_enabled(conn):
+            return {
+                "newly_enqueued": 0,
+                "already_present": 0,
+                "keywords": [],
+                "rejected": [],
+                "disabled": True,
+                "reason": "auto_keywords_disabled",
+            }
     if medical_focus:
         items, rejected = _filter_medical_category_keyword_items(items, blocked_categories=blocked_categories)
     columns = table_columns(conn, "keyword_queue")
@@ -1884,6 +1897,17 @@ def _insert_category_keyword_items_into_queue(conn, items: List[Dict[str, str]],
 
 def discover_daily_categories_into_queue() -> Dict[str, Any]:
     """Generate and persist daily categories using separate read and write connections."""
+    from app.video_shorts.services.discovery_automation import discovery_auto_keywords_enabled
+
+    if not discovery_auto_keywords_enabled():
+        return {
+            "categories": [],
+            "keywords": [],
+            "newly_enqueued": 0,
+            "already_present": 0,
+            "disabled": True,
+            "errors": [{"error": "auto_keywords_disabled"}],
+        }
     if not _openai_client:
         return {"categories": [], "keywords": [], "newly_enqueued": 0, "already_present": 0, "errors": [{"error": "openai_not_configured"}]}
     read_conn = get_db()
@@ -3795,6 +3819,22 @@ def generate_seed_keywords_into_queue(
     record_dry_run: bool = False,
 ) -> Dict[str, Any]:
     """Generate keywords with no database connection alive during any LLM call."""
+    if persist:
+        from app.video_shorts.services.discovery_automation import discovery_auto_keywords_enabled
+
+        if not discovery_auto_keywords_enabled():
+            return {
+                "success": False,
+                "generated": 0,
+                "generated_raw": 0,
+                "newly_enqueued": 0,
+                "already_present": 0,
+                "keywords": [],
+                "dropped_keywords": [],
+                "seed_pool_count": 0,
+                "disabled": True,
+                "errors": [{"error": "auto_keywords_disabled", "message": "Automatic discovery keywords are disabled."}],
+            }
     read_conn = get_db()
     try:
         ensure_starting_discovery_categories(read_conn)
@@ -3988,36 +4028,25 @@ def _load_queue_keywords(conn, take_n: int) -> List[Dict[str, Any]]:
     category_sql = "q.category_id" if "category_id" in columns else "NULL AS category_id"
     rows = conn.execute(
         f"""
-        SELECT q.id, q.keyword, {category_sql}, c.name
+        SELECT q.id, q.keyword, {category_sql}, c.name, q.source
         FROM keyword_queue q
         LEFT JOIN discovery_categories c ON c.id = q.category_id
         WHERE q.status = 'queued'
-          AND (next_run_at IS NULL OR next_run_at <= CURRENT_TIMESTAMP)
-        ORDER BY q.times_searched ASC, q.priority ASC, q.created_at ASC, q.id ASC
-        """
+          AND q.source = 'manual'
+        ORDER BY q.created_at ASC, q.id ASC
+        LIMIT ?
+        """,
+        [take_n],
     ).fetchall()
-    selected: List[Any] = []
-    deferred: List[Any] = []
-    seen_categories: set[Any] = set()
-    for row in rows:
-        category_key = row[2]
-        if category_key not in seen_categories:
-            seen_categories.add(category_key)
-            selected.append(row)
-        else:
-            deferred.append(row)
-        if len(selected) >= take_n:
-            break
-    if len(selected) < take_n:
-        selected.extend(deferred[: take_n - len(selected)])
     return [
         {
             "id": row[0],
             "keyword": str(row[1] or "").strip(),
             "category_id": row[2],
             "category": str(row[3] or "").strip() if len(row) > 3 else "",
+            "source": str(row[4] or "").strip() if len(row) > 4 else "",
         }
-        for row in selected
+        for row in rows
         if str(row[1] or "").strip()
     ]
 
@@ -4039,15 +4068,6 @@ def _update_keyword_queue_after_run(
     for item in queue_keywords:
         keyword = str(item.get("keyword") or "").strip()
         found_count = int(qualified_by_keyword.get(keyword.lower(), 0))
-        fully_enriched = True
-        if fully_enriched_by_keyword is not None:
-            fully_enriched = bool(fully_enriched_by_keyword.get(keyword.lower(), True))
-        if not fully_enriched:
-            next_status = "queued"
-            next_run_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        else:
-            next_status = "searched"
-            next_run_at = None
         conn.execute(
             """
             UPDATE keyword_queue
@@ -4059,7 +4079,7 @@ def _update_keyword_queue_after_run(
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            [found_count, next_status, next_run_at, item["id"]],
+            [found_count, "searched", None, item["id"]],
         )
     return {str(item["keyword"]): int(qualified_by_keyword.get(str(item["keyword"]).lower(), 0)) for item in queue_keywords}
 
@@ -5494,6 +5514,7 @@ def admin_discovery_automation_caps():
                 "max_channels_enriched_per_cycle": payload.get("max_channels_enriched_per_cycle"),
                 "max_trakk_per_cycle": payload.get("max_trakk_per_cycle"),
                 "max_trakk_per_day": payload.get("max_trakk_per_day"),
+                "discovery_auto_keywords_enabled": payload.get("discovery_auto_keywords_enabled"),
             }
         )
         return jsonify({"success": True, "control": control, "errors": []})

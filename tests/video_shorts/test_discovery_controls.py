@@ -49,6 +49,104 @@ def test_apply_blocklist_marks_rows_excluded_without_deleting():
     assert conn.execute("SELECT COUNT(*) FROM keyword_queue").fetchone()[0] == 2
 
 
+def test_automatic_keyword_insert_is_blocked_when_setting_is_disabled(monkeypatch):
+    monkeypatch.setattr(discovery_automation, "discovery_auto_keywords_enabled", lambda _conn=None: False)
+
+    result = api._insert_category_keyword_items_into_queue(
+        object(),
+        [{"keyword": "generated term", "category": "Health"}],
+        source="llm",
+    )
+
+    assert result["newly_enqueued"] == 0
+    assert result["disabled"] is True
+    assert result["reason"] == "auto_keywords_disabled"
+
+
+def test_searched_keyword_is_never_requeued_when_enrichment_is_capped():
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE keyword_queue (
+            id INTEGER,
+            times_searched INTEGER,
+            last_searched_at TIMESTAMP,
+            found_count INTEGER,
+            status VARCHAR,
+            next_run_at TIMESTAMP,
+            updated_at TIMESTAMP
+        )
+        """
+    )
+    conn.execute("INSERT INTO keyword_queue VALUES (1, 0, NULL, 0, 'queued', CURRENT_TIMESTAMP, NULL)")
+
+    api._update_keyword_queue_after_run(
+        conn,
+        [{"id": 1, "keyword": "gut health after antibiotics"}],
+        [],
+        fully_enriched_by_keyword={"gut health after antibiotics": False},
+    )
+
+    row = conn.execute(
+        "SELECT status, times_searched, next_run_at FROM keyword_queue WHERE id=1"
+    ).fetchone()
+    assert row[0] == "searched"
+    assert row[1] == 1
+    assert row[2] is None
+
+
+class _OpenDuckConnection:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, params=None):
+        return self.conn.execute(sql, params or [])
+
+    def commit(self):
+        self.conn.commit()
+
+    def rollback(self):
+        self.conn.rollback()
+
+    def close(self):
+        pass
+
+
+def test_empty_keyword_queue_email_is_claimed_once_per_pacific_day(monkeypatch):
+    raw_conn = duckdb.connect(":memory:")
+    raw_conn.execute(
+        """
+        CREATE TABLE discovery_automation_control (
+            id INTEGER,
+            last_empty_queue_email_date_pt DATE,
+            updated_at TIMESTAMP
+        )
+        """
+    )
+    raw_conn.execute("INSERT INTO discovery_automation_control VALUES (1, NULL, NULL)")
+    conn = _OpenDuckConnection(raw_conn)
+    sent = []
+    monkeypatch.setattr(discovery_automation, "get_db", lambda: conn)
+    monkeypatch.setattr(
+        discovery_automation,
+        "_utc_now",
+        lambda: datetime(2026, 12, 11, 18, 0, tzinfo=timezone.utc),
+    )
+    monkeypatch.setattr(
+        "app.video_shorts.services.email_verification.send_resend_email",
+        lambda **kwargs: sent.append(kwargs) or {"status": "sent"},
+    )
+
+    first = discovery_automation._send_empty_keyword_queue_email_once()
+    second = discovery_automation._send_empty_keyword_queue_email_once()
+
+    assert first["sent"] is True
+    assert second == {"sent": False, "reason": "already_sent_today", "date_pt": "2026-12-11"}
+    assert [message["subject"] for message in sent] == [
+        "Discovery keyword queue is empty — add keywords"
+    ]
+
+
 def test_discovery_quota_uses_only_reserved_discovery_features(monkeypatch):
     captured = {}
     monkeypatch.setattr(discovery_automation, "ensure_youtube_quota_table", lambda _conn: None)

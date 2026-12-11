@@ -63,36 +63,42 @@ class _Rows:
 class _QueueConn:
     def __init__(self, rows):
         self.rows = rows
+        self.sql = ""
+        self.params = []
 
-    def execute(self, _sql):
+    def execute(self, sql, params=None):
+        self.sql = sql
+        self.params = params or []
         return _Rows(self.rows)
 
 
-def test_queue_spreads_first_pass_across_categories(monkeypatch):
+def test_queue_selects_manual_keywords_oldest_first(monkeypatch):
     monkeypatch.setattr(
         "app.video_shorts.routes.api.table_columns",
         lambda _conn, _table: {"category_id"},
     )
     rows = [
-        (1, "heart query one", 10),
-        (2, "heart query two", 10),
-        (3, "sleep query", 20),
-        (4, "thyroid query", 30),
+        (1, "oldest manual", 10, "Heart", "manual"),
+        (2, "next manual", 10, "Heart", "manual"),
+        (3, "third manual", 20, "Sleep", "manual"),
     ]
-    picked = _load_queue_keywords(_QueueConn(rows), 3)
-    assert [item["id"] for item in picked] == [1, 3, 4]
+    conn = _QueueConn(rows)
+    picked = _load_queue_keywords(conn, 3)
+    assert [item["id"] for item in picked] == [1, 2, 3]
+    assert [item["source"] for item in picked] == ["manual", "manual", "manual"]
+    assert "q.source = 'manual'" in conn.sql
+    assert "ORDER BY q.created_at ASC, q.id ASC" in conn.sql
+    assert conn.params == [3]
 
 
-def test_queue_fills_from_existing_order_when_categories_are_insufficient(monkeypatch):
+def test_queue_selection_uses_limit_without_category_reordering(monkeypatch):
     monkeypatch.setattr(
         "app.video_shorts.routes.api.table_columns",
         lambda _conn, _table: {"category_id"},
     )
     rows = [
-        (1, "heart query one", 10),
-        (2, "heart query two", 10),
-        (3, "sleep query one", 20),
-        (4, "sleep query two", 20),
+        (1, "heart query one", 10, "Heart", "manual"),
+        (2, "heart query two", 10, "Heart", "manual"),
     ]
-    picked = _load_queue_keywords(_QueueConn(rows), 4)
-    assert [item["id"] for item in picked] == [1, 3, 2, 4]
+    picked = _load_queue_keywords(_QueueConn(rows), 2)
+    assert [item["id"] for item in picked] == [1, 2]

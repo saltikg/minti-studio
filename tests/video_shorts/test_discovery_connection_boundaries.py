@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from flask import Flask
 
 from app.video_shorts.routes import api
-from app.video_shorts.services import discovery_promote_queue
+from app.video_shorts.services import discovery_automation, discovery_promote_queue
 
 
 class _Connection:
@@ -40,6 +40,7 @@ def test_daily_category_llm_runs_after_read_connection_closes(monkeypatch):
     write_conn = _Connection()
     connections = iter([read_conn, write_conn])
     monkeypatch.setattr(api, "get_db", lambda: next(connections))
+    monkeypatch.setattr(discovery_automation, "discovery_auto_keywords_enabled", lambda *_args: True)
     monkeypatch.setattr(api, "ensure_starting_discovery_categories", lambda _conn: None)
     monkeypatch.setattr(api, "_load_discovery_category_metrics", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(api, "_load_discovery_exhaustion_signals", lambda *_args, **_kwargs: {})
@@ -81,6 +82,7 @@ def test_keyword_lane_llms_run_after_snapshot_connection_closes(monkeypatch):
     write_conn = _Connection()
     connections = iter([read_conn, write_conn])
     monkeypatch.setattr(api, "get_db", lambda: next(connections))
+    monkeypatch.setattr(discovery_automation, "discovery_auto_keywords_enabled", lambda *_args: True)
     monkeypatch.setattr(api, "ensure_starting_discovery_categories", lambda _conn: None)
     monkeypatch.setattr(api, "load_seed_pool", lambda _conn: [{"channel_id": "seed", "transcript_summary": "summary"}])
     monkeypatch.setattr(api, "_load_recent_llm_keyword_exclusions", lambda *_args, **_kwargs: [])

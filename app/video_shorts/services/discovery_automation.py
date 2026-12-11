@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -31,6 +32,9 @@ AUTO_GENERATE_COLUMN = "last_keyword_auto_generated_at"
 DEFAULT_DISCOVERY_DAILY_YOUTUBE_UNIT_BUDGET = 4000
 DEFAULT_DISCOVERY_RUN_HOURS_PT = [1, 9, 13, 17]
 DEFAULT_DAILY_KEYWORD_PLAN_TARGET = 40
+AUTO_KEYWORDS_ENABLED_COLUMN = "discovery_auto_keywords_enabled"
+EMPTY_QUEUE_EMAIL_DATE_COLUMN = "last_empty_queue_email_date_pt"
+EMPTY_QUEUE_EMAIL_SUBJECT = "Discovery keyword queue is empty — add keywords"
 
 
 def _utc_now() -> datetime:
@@ -132,6 +136,8 @@ def _row_to_control(row: Any) -> Dict[str, Any]:
         "lock_expires_at": row[13] if len(row) > 14 else row[12],
         "updated_at": row[14] if len(row) > 14 else row[13],
         "last_keyword_auto_generated_at": row[15] if len(row) > 15 else None,
+        "discovery_auto_keywords_enabled": bool(row[17]) if len(row) > 17 else False,
+        "last_empty_queue_email_date_pt": row[18] if len(row) > 18 else None,
     }
 
 
@@ -142,6 +148,8 @@ def _select_control(conn) -> Dict[str, Any]:
     max_trakk_per_day_sql = "max_trakk_per_day" if "max_trakk_per_day" in columns else "50"
     auto_generated_at_sql = AUTO_GENERATE_COLUMN if AUTO_GENERATE_COLUMN in columns else "NULL"
     youtube_budget_sql = "youtube_daily_unit_budget" if "youtube_daily_unit_budget" in columns else str(DEFAULT_DISCOVERY_DAILY_YOUTUBE_UNIT_BUDGET)
+    auto_keywords_enabled_sql = AUTO_KEYWORDS_ENABLED_COLUMN if AUTO_KEYWORDS_ENABLED_COLUMN in columns else "FALSE"
+    empty_queue_email_date_sql = EMPTY_QUEUE_EMAIL_DATE_COLUMN if EMPTY_QUEUE_EMAIL_DATE_COLUMN in columns else "NULL"
     row = conn.execute(
         f"""
         SELECT id, enabled, paused_reason, offpeak_hours_pt_json, runs_per_day,
@@ -150,13 +158,33 @@ def _select_control(conn) -> Dict[str, Any]:
                {max_trakk_per_day_sql},
                next_run_at, last_started_at, last_finished_at, lock_expires_at, updated_at,
                {auto_generated_at_sql},
-               {youtube_budget_sql}
+               {youtube_budget_sql},
+               {auto_keywords_enabled_sql},
+               {empty_queue_email_date_sql}
         FROM discovery_automation_control
         WHERE id = 1
         LIMIT 1
         """
     ).fetchone()
     return _row_to_control(row)
+
+
+def discovery_auto_keywords_enabled(conn=None) -> bool:
+    """Return the persisted auto-keyword gate, defaulting safely to disabled."""
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
+    try:
+        columns = table_columns(conn, CONTROL_TABLE)
+        if AUTO_KEYWORDS_ENABLED_COLUMN not in columns:
+            return False
+        row = conn.execute(
+            f"SELECT {AUTO_KEYWORDS_ENABLED_COLUMN} FROM {CONTROL_TABLE} WHERE id = 1 LIMIT 1"
+        ).fetchone()
+        return bool(row and row[0])
+    finally:
+        if owns_conn and conn is not None:
+            conn.close()
 
 
 def _same_pacific_day(value: Any, now_utc: datetime) -> bool:
@@ -343,6 +371,9 @@ def _maybe_auto_generate_seed_keywords(control: Dict[str, Any]) -> Dict[str, Any
         "categories_proposed": [],
         "categories_proposed_detail": [],
     }
+    if not bool(control.get("discovery_auto_keywords_enabled")):
+        metadata["auto_generation_skipped"] = "auto_keywords_disabled"
+        return metadata
     try:
         state_conn = get_db()
         try:
@@ -471,8 +502,19 @@ def update_discovery_automation_control(updates: Dict[str, Any]) -> Dict[str, An
         max_trakk = _parse_int(updates.get("max_trakk_per_cycle", current.get("max_trakk_per_cycle")), 5, minimum=0, maximum=20)
         max_trakk_per_day = _parse_int(updates.get("max_trakk_per_day", current.get("max_trakk_per_day")), 50, minimum=0, maximum=500)
         columns = table_columns(conn, CONTROL_TABLE)
+        auto_keywords_enabled = (
+            bool(updates.get("discovery_auto_keywords_enabled"))
+            if "discovery_auto_keywords_enabled" in updates
+            else bool(current.get("discovery_auto_keywords_enabled"))
+        )
         daily_cap_assignment = ", max_trakk_per_day = ?" if "max_trakk_per_day" in columns else ""
         daily_cap_param = [max_trakk_per_day] if "max_trakk_per_day" in columns else []
+        auto_keywords_assignment = (
+            f", {AUTO_KEYWORDS_ENABLED_COLUMN} = ?"
+            if AUTO_KEYWORDS_ENABLED_COLUMN in columns
+            else ""
+        )
+        auto_keywords_param = [auto_keywords_enabled] if auto_keywords_assignment else []
         conn.execute(
             f"""
             UPDATE discovery_automation_control
@@ -484,11 +526,23 @@ def update_discovery_automation_control(updates: Dict[str, Any]) -> Dict[str, An
                 max_results_per_keyword = ?,
                 max_channels_enriched_per_cycle = ?,
                 max_trakk_per_cycle = ?
-                {daily_cap_assignment},
+                {daily_cap_assignment}
+                {auto_keywords_assignment},
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = 1
             """,
-            [enabled, paused_reason, runs_per_day, _json_hours(hours), max_keywords, max_results, max_channels, max_trakk, *daily_cap_param],
+            [
+                enabled,
+                paused_reason,
+                runs_per_day,
+                _json_hours(hours),
+                max_keywords,
+                max_results,
+                max_channels,
+                max_trakk,
+                *daily_cap_param,
+                *auto_keywords_param,
+            ],
         )
         conn.commit()
         return _select_control(conn)
@@ -610,6 +664,75 @@ def _is_last_daily_run_slot(control: Dict[str, Any]) -> bool:
     return bool(selected_hours and now_pt.hour == selected_hours[-1])
 
 
+def _send_empty_keyword_queue_email_once() -> Dict[str, Any]:
+    """Claim and send the empty manual-keyword queue notice once per PT day."""
+    date_pt = _today_pt_string(_utc_now())
+    conn = get_db()
+    try:
+        columns = table_columns(conn, CONTROL_TABLE)
+        if EMPTY_QUEUE_EMAIL_DATE_COLUMN not in columns:
+            return {"sent": False, "reason": "state_column_missing", "date_pt": date_pt}
+        row = conn.execute(
+            f"""
+            UPDATE {CONTROL_TABLE}
+            SET {EMPTY_QUEUE_EMAIL_DATE_COLUMN} = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = 1
+              AND ({EMPTY_QUEUE_EMAIL_DATE_COLUMN} IS NULL OR {EMPTY_QUEUE_EMAIL_DATE_COLUMN} <> ?)
+            RETURNING id
+            """,
+            [date_pt, date_pt],
+        ).fetchone()
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    if not row:
+        return {"sent": False, "reason": "already_sent_today", "date_pt": date_pt}
+
+    try:
+        from app.video_shorts.services.email_verification import send_resend_email
+
+        recipient = (os.getenv("ADMIN_NOTIFICATION_EMAIL") or "info@mintistudio.com").strip()
+        send_resend_email(
+            to_email=recipient,
+            subject=EMPTY_QUEUE_EMAIL_SUBJECT,
+            html=(
+                "<div style='font-family:Arial,sans-serif;line-height:1.5'>"
+                f"<p>{EMPTY_QUEUE_EMAIL_SUBJECT}</p>"
+                "<p>The scheduled discovery run was skipped because no queued manual keywords are available.</p>"
+                "</div>"
+            ),
+            text=(
+                f"{EMPTY_QUEUE_EMAIL_SUBJECT}\n\n"
+                "The scheduled discovery run was skipped because no queued manual keywords are available.\n"
+            ),
+            error_message="Discovery empty keyword queue notification could not be sent.",
+        )
+        return {"sent": True, "reason": "sent", "date_pt": date_pt, "recipient": recipient}
+    except Exception:
+        reset_conn = get_db()
+        try:
+            reset_conn.execute(
+                f"""
+                UPDATE {CONTROL_TABLE}
+                SET {EMPTY_QUEUE_EMAIL_DATE_COLUMN} = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = 1 AND {EMPTY_QUEUE_EMAIL_DATE_COLUMN} = ?
+                """,
+                [date_pt],
+            )
+            reset_conn.commit()
+        except Exception:
+            reset_conn.rollback()
+            current_app.logger.exception("Could not reset discovery empty-queue email claim")
+        finally:
+            reset_conn.close()
+        raise
+
+
 def run_discovery_automation_cycle(*, manual: bool = False, require_enabled: bool = False) -> Dict[str, Any]:
     conn = get_db()
     run_id: Optional[int] = None
@@ -692,6 +815,21 @@ def run_discovery_automation_cycle(*, manual: bool = False, require_enabled: boo
         result["queue_eligible_before_auto_generate"] = int(auto_generation.get("eligible_before") or 0)
         result["auto_generated_keywords"] = int(auto_generation.get("auto_generated") or 0)
         result["auto_generation"] = auto_generation
+        no_keywords = any(
+            str(item.get("error") or "") == "no_keywords"
+            for item in (result.get("errors") or [])
+            if isinstance(item, dict)
+        )
+        if no_keywords:
+            try:
+                result["empty_queue_email"] = _send_empty_keyword_queue_email_once()
+            except Exception as email_exc:
+                current_app.logger.exception("Discovery empty keyword queue email failed")
+                result["empty_queue_email"] = {
+                    "sent": False,
+                    "reason": "send_failed",
+                    "error": str(email_exc),
+                }
         if status_code >= 500:
             raise RuntimeError((result.get("errors") or [{}])[0].get("message") or "Discovery run failed.")
 
