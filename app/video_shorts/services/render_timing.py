@@ -139,6 +139,8 @@ def begin(job: Dict[str, Any]) -> None:
             "attempt_count": int(job.get("attempts") or prior.get("attempt_count") or 1),
             "encode_settings": dict(prior.get("encode_settings") or {}),
             "peak_rss_mb": float(prior.get("peak_rss_mb") or 0.0),
+            "layout_segment_count": prior.get("layout_segment_count"),
+            "discovery_retry_used": bool(prior.get("discovery_retry_used")),
         }
         _active.set(state)
         _start_rss_monitor(state)
@@ -307,6 +309,8 @@ def retry_accumulator() -> Optional[Dict[str, Any]]:
             "attempt_count": state.get("attempt_count"),
             "encode_settings": dict(state.get("encode_settings") or {}),
             "peak_rss_mb": state.get("peak_rss_mb"),
+            "layout_segment_count": state.get("layout_segment_count"),
+            "discovery_retry_used": bool(state.get("discovery_retry_used")),
             "last_requeued_at": datetime.now(timezone.utc).isoformat(),
         }
     except Exception:
@@ -348,6 +352,8 @@ def terminal_payload() -> Optional[Dict[str, Any]]:
             "source_cache_hit": state.get("source_cache_hit"),
             "attempt_count": int(state.get("attempt_count") or 1),
             "peak_rss_mb": round(float(state.get("peak_rss_mb") or 0.0), 2) or None,
+            "layout_segment_count": state.get("layout_segment_count"),
+            "discovery_retry_used": bool(state.get("discovery_retry_used")),
             "encode_settings": settings,
         }
     except Exception:

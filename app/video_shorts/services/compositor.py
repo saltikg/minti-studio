@@ -40,6 +40,7 @@ from app.video_shorts.config import (
     FACE_AWARE_FILL_CAPTION_LOWER_THIRD_Y,
     FACE_AWARE_FILL_ZOOM_MAX,
     FACE_AWARE_FILL_ZOOM_MIN_FACE_FRAC,
+    FACE_AWARE_MIN_FILL_SEC,
     STATIC_VISUAL_PRESETS,
     SUBTITLE_PRESETS,
     SUB_MARGIN_DEFAULT,
@@ -62,6 +63,57 @@ from app.video_shorts.services.clip_ranges import (
     resolve_clip_ranges,
 )
 from app.video_shorts.services.text_case import normalize_language, uppercase_text
+
+
+def _merge_adjacent_layout_segments(segments: list[Dict[str, Any]]) -> list[Dict[str, Any]]:
+    merged: list[Dict[str, Any]] = []
+    for segment in segments:
+        if (
+            merged
+            and str(merged[-1].get("mode") or "") == str(segment.get("mode") or "")
+            and abs(float(merged[-1].get("end") or 0.0) - float(segment.get("start") or 0.0)) <= 1e-3
+        ):
+            merged[-1]["end"] = float(segment.get("end") or merged[-1]["end"])
+            continue
+        merged.append(dict(segment))
+    return merged
+
+
+def _coalesce_discovery_layout_segments(
+    segments: list[Dict[str, Any]],
+) -> list[Dict[str, Any]]:
+    """Remove unstable Fill slivers without discarding a detected Fit or Split.
+
+    Face-aware generation already applies the normal stability windows. This is a
+    final discovery-worker guard for frame-alignment slivers or legacy plans. A
+    short Fill may be absorbed by a stable neighbor, but a detected Fit or Split
+    is never rewritten as Fill.
+    """
+    coalesced = _merge_adjacent_layout_segments([dict(segment) for segment in segments])
+    for index, segment in enumerate(list(coalesced)):
+        mode = str(segment.get("mode") or "").strip().lower()
+        duration = float(segment.get("end") or 0.0) - float(segment.get("start") or 0.0)
+        if mode != "fill" or duration >= float(FACE_AWARE_MIN_FILL_SEC):
+            continue
+        neighbors = [
+            candidate
+            for candidate in (
+                coalesced[index - 1] if index > 0 else None,
+                coalesced[index + 1] if index + 1 < len(coalesced) else None,
+            )
+            if candidate and str(candidate.get("mode") or "") in {"fit", "split"}
+        ]
+        if not neighbors:
+            continue
+        replacement = max(
+            neighbors,
+            key=lambda candidate: float(candidate.get("end") or 0.0) - float(candidate.get("start") or 0.0),
+        )
+        segment["mode"] = str(replacement.get("mode") or "fit")
+        segment["zoom"] = float(replacement.get("zoom") or 1.0)
+        if segment["mode"] == "split" and isinstance(replacement.get("split_crops"), dict):
+            segment["split_crops"] = dict(replacement["split_crops"])
+    return _merge_adjacent_layout_segments(coalesced)
 
 SUBSCRIBE_OVERLAY_SCALE = DESIGN_GEOMETRY["subscribe_scale"]
 SUBSCRIBE_OVERLAY_BOTTOM_OFFSET = DESIGN_GEOMETRY["subscribe_bottom"]
@@ -4669,6 +4721,7 @@ def _compose_trimmed_with_background(
     outreach_layout: bool = False,
     source_keep_ranges: Optional[list[Dict[str, Any]]] = None,
     low_memory_demo: bool = False,
+    discovery_fill_fallback: bool = False,
     render_target_width: Optional[int] = None,
     render_target_height: Optional[int] = None,
     high_quality_encode: bool = False,
@@ -5613,9 +5666,18 @@ def _compose_trimmed_with_background(
         elif len(layout_segments) == 1:
             layout_segments[0]["start"] = 0.0
             layout_segments[0]["end"] = float(duration)
-    if low_memory_demo and len(layout_segments) > 1:
+    if low_memory_demo and not discovery_fill_fallback and len(layout_segments) > 1:
+        original_count = len(layout_segments)
+        layout_segments = _coalesce_discovery_layout_segments(layout_segments)
+        if len(layout_segments) != original_count:
+            current_app.logger.info(
+                "Discovery demo layout coalesced segments_before=%s segments_after=%s",
+                original_count,
+                len(layout_segments),
+            )
+    if low_memory_demo and discovery_fill_fallback and layout_segments:
         current_app.logger.info(
-            "Discovery demo low-memory layout collapsed segments=%s mode=fill",
+            "Discovery demo OOM fallback layout collapsed segments=%s mode=fill retry_flag=true",
             len(layout_segments),
         )
         layout_segments = [
@@ -5639,6 +5701,16 @@ def _compose_trimmed_with_background(
             layout_segments,
             output_fps=output_fps,
             duration=duration,
+        )
+    if low_memory_demo:
+        render_timing.set_metadata(
+            layout_segment_count=len(layout_segments),
+            discovery_retry_used=bool(discovery_fill_fallback),
+        )
+        current_app.logger.info(
+            "Discovery demo render layout segments=%s retry_flag=%s",
+            len(layout_segments),
+            bool(discovery_fill_fallback),
         )
     face_aware_layout_active = len(layout_segments) >= 1
     manual_split_caption_placement = bool(split_stack_enabled)

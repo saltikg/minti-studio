@@ -17,6 +17,38 @@ FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
 
 
+def test_discovery_coalescing_preserves_fit_and_split_segments() -> None:
+    split_crops = {
+        "top": {"x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0},
+        "bottom": {"x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0},
+    }
+    segments = [
+        {"start": 0.0, "end": 3.0, "mode": "fit", "zoom": 1.0},
+        {"start": 3.0, "end": 3.2, "mode": "fill", "zoom": 1.0},
+        {"start": 3.2, "end": 6.0, "mode": "split", "zoom": 1.0, "split_crops": split_crops},
+    ]
+
+    coalesced = compositor._coalesce_discovery_layout_segments(segments)
+
+    assert [segment["mode"] for segment in coalesced] == ["fit", "split"]
+    assert coalesced[0]["start"] == 0.0
+    assert coalesced[-1]["end"] == 6.0
+    assert coalesced[-1]["split_crops"] == split_crops
+
+
+def test_discovery_coalescing_never_rewrites_short_fit_or_split_to_fill() -> None:
+    segments = [
+        {"start": 0.0, "end": 4.0, "mode": "fill", "zoom": 1.0},
+        {"start": 4.0, "end": 4.2, "mode": "fit", "zoom": 1.0},
+        {"start": 4.2, "end": 4.4, "mode": "split", "zoom": 1.0},
+        {"start": 4.4, "end": 8.0, "mode": "fill", "zoom": 1.0},
+    ]
+
+    coalesced = compositor._coalesce_discovery_layout_segments(segments)
+
+    assert [segment["mode"] for segment in coalesced] == ["fill", "fit", "split", "fill"]
+
+
 @pytest.mark.parametrize(
     ("target_width", "target_height", "custom_position", "expected_split_top", "expected_fill_top"),
     [
@@ -961,6 +993,7 @@ def test_mixed_face_aware_layout_renders_every_segment_on_target_canvas(
             show_subtitle=False,
             crop_settings=crop_settings,
             crop_aspect="landscape",
+            low_memory_demo=True,
             render_target_width=target_width,
             render_target_height=target_height,
         )
@@ -982,6 +1015,11 @@ def test_mixed_face_aware_layout_renders_every_segment_on_target_canvas(
         "format=yuv420p,settb=AVTB[layout_out_0]"
     ) in filter_graph
     assert "concat=n=3:v=1:a=0[ov]" in filter_graph
+    assert [segment["mode"] for segment in crop_settings["resolved_layout_segments"]] == [
+        "fill",
+        "split",
+        "fit",
+    ]
 
     probe = subprocess.run(
         [

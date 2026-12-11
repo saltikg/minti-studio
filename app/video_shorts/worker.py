@@ -110,6 +110,7 @@ from app.video_shorts.services.render_jobs import (
     requeue_job,
     requeue_timed_out_jobs,
     render_job_heartbeat,
+    update_job_payload,
     update_job_result,
 )
 from app.video_shorts.services.free_tool_cache import load_text_cache, write_transcript_cache
@@ -1017,6 +1018,43 @@ def _is_oom_killed_media_process(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _is_discovery_render(job: Dict[str, Any]) -> bool:
+    return bool(
+        job.get("type") == JOB_TYPE_RENDER_SHORT
+        and str((job.get("payload") or {}).get("job_origin") or "").strip() == "discovery_demo"
+    )
+
+
+def _discovery_oom_fallback_available(job: Dict[str, Any]) -> bool:
+    payload = job.get("payload") or {}
+    return bool(
+        _is_discovery_render(job)
+        and not payload.get("discovery_fill_fallback")
+        and int(job.get("attempts") or 0) < int(job.get("max_attempts") or 1)
+    )
+
+
+def _log_discovery_render_metrics(
+    app,
+    job: Dict[str, Any],
+    timing_json: Optional[Dict[str, Any]],
+    *,
+    status: str,
+) -> None:
+    if not _is_discovery_render(job):
+        return
+    timing = timing_json or {}
+    app.logger.info(
+        "Discovery render metrics job_id=%s status=%s peak_rss_mb=%s segment_count=%s retry_flag=%s attempts=%s",
+        job.get("id"),
+        status,
+        timing.get("peak_rss_mb"),
+        timing.get("layout_segment_count"),
+        bool(timing.get("discovery_retry_used")),
+        timing.get("attempt_count") or job.get("attempts"),
+    )
 
 
 def _user_facing_timeout_message(job: Dict[str, Any]) -> str:
@@ -2385,6 +2423,7 @@ def _execute_render_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             "_render_settings_hash": str(payload.get("render_settings_hash") or ""),
             "_render_settings_options": json.dumps(payload.get("options") or {}, separators=(",", ":")),
             "_discovery_demo_job": "1" if str(payload.get("job_origin") or "").strip() == "discovery_demo" else "",
+            "_discovery_fill_fallback": "1" if bool(payload.get("discovery_fill_fallback")) else "",
         },
         request_headers={"X-Requested-With": "XMLHttpRequest"},
         g_values={
@@ -2664,6 +2703,7 @@ def _process_next_job(
                 result = _execute_render_job(app, job)
         try:
             timing_json = render_timing.terminal_payload() if job.get("type") == JOB_TYPE_RENDER_SHORT else None
+            _log_discovery_render_metrics(app, job, timing_json, status="done")
             mark_job_done(job["id"], result, timing_json=timing_json)
             if job.get("type") == JOB_TYPE_NICHE_BUILD:
                 from app.video_shorts.services.brand_owned_niches import (
@@ -2745,10 +2785,30 @@ def _process_next_job(
         return True
     except Exception as exc:
         if job.get("type") == JOB_TYPE_RENDER_SHORT and _is_oom_killed_media_process(exc):
+            if _discovery_oom_fallback_available(job):
+                render_timing.set_metadata(discovery_retry_used=True)
+                timing_accumulator = render_timing.retry_accumulator()
+                _log_discovery_render_metrics(app, job, render_timing.terminal_payload(), status="oom_retry")
+                fallback_payload = dict(job.get("payload") or {})
+                fallback_payload["discovery_fill_fallback"] = True
+                update_job_payload(job["id"], fallback_payload)
+                _update_plan_status(job, "queued")
+                requeue_job(
+                    job["id"],
+                    "Discovery Auto render was killed by the OS; retrying once with single-Fill fallback.",
+                    timing_accumulator=timing_accumulator,
+                )
+                app.logger.warning(
+                    "Discovery render OOM fallback queued job_id=%s retry_flag=true",
+                    job.get("id"),
+                )
+                render_timing.clear()
+                return True
             app.logger.exception(
                 "Render job killed by the OS; failing without retry job_id=%s",
                 job.get("id"),
             )
+            _log_discovery_render_metrics(app, job, render_timing.terminal_payload(), status="oom_failed")
             _mark_job_terminal_failure(
                 job,
                 "Render process was killed by the OS (out of memory).",

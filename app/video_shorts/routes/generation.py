@@ -36120,6 +36120,7 @@ def autoclip_video(video_pk):
     auto_suggest_default = auto_render_job and bool(internal_auto_context.get("default_customer"))
     discovery_pipeline_job = (request.form.get("_discovery_pipeline_job") or "").strip() in {"1", "true", "yes"}
     discovery_demo_job = (request.form.get("_discovery_demo_job") or "").strip() in {"1", "true", "yes"}
+    discovery_fill_fallback = (request.form.get("_discovery_fill_fallback") or "").strip() in {"1", "true", "yes"}
     queued_render_settings_hash = (request.form.get("_render_settings_hash") or "").strip() or None
     try:
         queued_render_settings_options = json.loads(request.form.get("_render_settings_options") or "{}")
@@ -38328,6 +38329,7 @@ def autoclip_video(video_pk):
                 outreach_layout=outreach_render,
                 source_keep_ranges=compose_keep_ranges,
                 low_memory_demo=discovery_demo_job,
+                discovery_fill_fallback=discovery_fill_fallback,
                 render_target_width=render_target_width,
                 render_target_height=render_target_height,
                 high_quality_encode=effective_export_resolution == "1080",

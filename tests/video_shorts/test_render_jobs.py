@@ -2802,3 +2802,28 @@ def test_oom_killed_ffmpeg_is_detected_through_wrapped_exception():
 
     assert worker_module._is_oom_killed_media_process(wrapped) is True
     assert worker_module._is_oom_killed_media_process(RuntimeError("ordinary failure")) is False
+
+
+def test_discovery_oom_fallback_is_available_exactly_once():
+    job = {
+        "type": render_jobs.JOB_TYPE_RENDER_SHORT,
+        "attempts": 1,
+        "max_attempts": 3,
+        "payload": {"job_origin": render_jobs.DISCOVERY_JOB_ORIGIN},
+    }
+
+    assert worker_module._discovery_oom_fallback_available(job) is True
+
+    job["payload"]["discovery_fill_fallback"] = True
+    assert worker_module._discovery_oom_fallback_available(job) is False
+
+
+def test_discovery_oom_fallback_does_not_apply_to_customer_render():
+    job = {
+        "type": render_jobs.JOB_TYPE_RENDER_SHORT,
+        "attempts": 1,
+        "max_attempts": 3,
+        "payload": {"job_origin": render_jobs.CUSTOMER_JOB_ORIGIN},
+    }
+
+    assert worker_module._discovery_oom_fallback_available(job) is False
