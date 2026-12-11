@@ -101,6 +101,9 @@ VISUAL_TYPES = {"screenshot", "flow", "compare", "generate"}
 IMAGE_VISUAL_TYPES = {"screenshot", "generate"}
 FLOW_BLOCK_RE = re.compile(r"(?ms)^:::flow(?:\s+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
 COMPARE_BLOCK_RE = re.compile(r"(?ms)^:::compare(?:\s+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
+PROTECTED_COMPONENT_BLOCK_RE = re.compile(
+    r"(?ms)^:::(?P<type>flow|compare)(?:[ \t]+[^\n]+)?\n.*?^:::[ \t]*(?=\n|$)"
+)
 CARDS_BLOCK_RE = re.compile(r"(?ms)^:::cards(?:[ \t]+[^\n]+)?\n(?P<body>.*?)\n:::\s*$")
 STRUCTURED_LIST_BLOCK_RE = re.compile(
     r"(?ms)^:::(?P<type>steps|checklist)(?:[ \t]+[^\n]+)?\n(?P<body>.*?)\n:::\s*$"
@@ -108,6 +111,11 @@ STRUCTURED_LIST_BLOCK_RE = re.compile(
 IMAGE_COMMENT_RE = re.compile(r"<!--\s*IMAGE_([123])\s*-->")
 MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\([^\)\n]+\)")
 PROTECTED_TOKEN_RE = re.compile(r"\[\[BLOCK_(\d+)\]\]")
+TEMPLATE_PLACEHOLDER_STRINGS = (
+    "Optional short caption",
+    "Qualitative contrasts work best",
+    "Mon, Wed, Fri",
+)
 IMAGE_PLACEHOLDER_VARIANT_RE = re.compile(
     r"<!--\s*IMAGE_([123])\s*-->|"
     r"\{\{\s*IMAGE_([123])\s*\}\}|"
@@ -968,6 +976,47 @@ def _restore_masked_blocks(source_masked: str, candidate_masked: str, blocks: li
     return restored, repairs
 
 
+def _template_placeholder_issues(content: str) -> list[str]:
+    lowered = str(content or "").casefold()
+    return [
+        f"template/example placeholder text is not allowed: {phrase}"
+        for phrase in TEMPLATE_PLACEHOLDER_STRINGS
+        if phrase.casefold() in lowered
+    ]
+
+
+def _restore_placeholder_component_blocks(content: str, blocks: list[MaskedBlock]) -> tuple[str, list[str]]:
+    source_by_type: dict[str, list[str]] = {"flow": [], "compare": []}
+    for block in blocks:
+        match = re.match(r"^:::(flow|compare)\b", block.content)
+        if match and not _template_placeholder_issues(block.content):
+            source_by_type[match.group(1)].append(block.content)
+
+    source_present = {
+        kind: any(source in content for source in sources)
+        for kind, sources in source_by_type.items()
+    }
+    inserted: set[str] = set()
+    repairs: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        block = match.group(0)
+        if not _template_placeholder_issues(block):
+            return block
+        kind = match.group("type")
+        sources = source_by_type.get(kind) or []
+        if not sources:
+            return block
+        repairs.append(f"restored writer's protected :::{kind} block over template placeholder")
+        if source_present.get(kind) or kind in inserted:
+            return ""
+        inserted.add(kind)
+        return sources[0]
+
+    restored = PROTECTED_COMPONENT_BLOCK_RE.sub(replace, str(content or ""))
+    return re.sub(r"\n{3,}", "\n\n", restored).strip(), repairs
+
+
 def _masked_article(article: dict[str, Any]) -> tuple[dict[str, Any], str, list[MaskedBlock]]:
     masked_article = dict(article or {})
     masked_content, blocks = _mask_protected_blocks(str(masked_article.get("content_md") or ""))
@@ -979,6 +1028,8 @@ def _restore_candidate_article(candidate: dict[str, Any], source_masked: str, bl
     restored = dict(candidate or {})
     content = restored.get("content_md") or restored.get("content") or restored.get("content_markdown") or ""
     restored_content, repairs = _restore_masked_blocks(source_masked, str(content), blocks)
+    restored_content, placeholder_repairs = _restore_placeholder_component_blocks(restored_content, blocks)
+    repairs.extend(placeholder_repairs)
     restored["content_md"] = restored_content
     return restored, repairs
 
@@ -1422,8 +1473,8 @@ def _stable_prefix() -> dict[str, Any]:
             "steps": ":::steps\\n### Step title\\nOne or two sentences.\\n\\n### Next step title\\nOne or two sentences.\\n:::",
             "checklist": ":::checklist\\n### Check title\\nOne short sentence.\\n\\n### Next check\\nOne short sentence.\\n:::",
             "cards": ":::cards\\n### Featured option {featured, badge: Done for you, icon: user-check, meta: One short fact, button: Start now -> /path}\\nBody of about 12 words.\\n\\n### Second option {badge: Self-serve, icon: scissors, meta: One short fact, button: Try it -> /path}\\nBody of about 12 words.\\n:::",
-            "flow": ":::flow Optional short caption\\nvideo | Long video | Your full recording\\nclips | 5 Shorts | Best moments, captioned\\ncalendar | Weekly calendar | Mon, Wed, Fri\\n:::",
-            "compare": ":::compare Optional short caption\\neye | Clear focus | Easy to follow | up\\nusers | Mixed signals | Harder to act | down\\nnote: Qualitative contrasts work best unless the exact metric is stated in prose.\\n:::",
+            "flow": "Use :::flow only for an article-specific process. Follow the writer prompt syntax and never copy example wording.",
+            "compare": "Use :::compare only for two article-specific measurable values already stated in prose. Use a Markdown table for qualitative or format comparisons.",
             "specimens": [":::short\\nShort example text.\\n:::", ":::long\\nLong-form example text.\\n:::"],
             "tables": "Markdown pipe tables are allowed and encouraged whenever options are compared.",
             "youtube": "[youtube: https://www.youtube.com/watch?v=VIDEO_ID]",
@@ -2113,6 +2164,7 @@ def _code_checks(
     content = str(article.get("content_md") or "")
     blocking_issues.extend(_semrush_content_issues(content, topic))
     blocking_issues.extend(_structured_list_component_issues(content))
+    blocking_issues.extend(_template_placeholder_issues(content))
     internal_term_fields = _internal_term_fields(article)
     if internal_term_fields:
         blocking_issues.append(
@@ -2933,13 +2985,13 @@ cover.prompt must describe only the scene: 2-4 objects, one visual idea, story, 
 cover.archetypes must be the top 3 archetype letters from stable_context.cover_archetypes that fit the topic. Code chooses the final archetype for variety; do not force one in the prose.
 visuals must contain exactly the planned items with marker values IMAGE_1, IMAGE_2, IMAGE_3. Never return more than {BLOG_MAX_VISUAL_ITEMS} visual items. Valid visual types are screenshot, flow, compare, generate.
 For type=screenshot, screenshot_id is required and must exactly match one of requirements.available_screenshots ids. These ids may represent an active screenshot, graphic, or video; inspect the listed media type and use_for values. Never leave screenshot_id empty. If none fits the section, choose flow, compare, or generate instead.
-Prefer at most two manifest/library visuals and at most one manifest video, but always keep a listed screenshot_id as a screenshot rather than changing it to a generated image. The autopilot-demo video is allowed only when the topic is specifically about Autopilot or done-for-you service. Use flow for a process/workflow and compare for metric or option comparisons. Use active library visuals for product features and finished examples. Use generate at most once per article, only when flow, compare, and an active library visual do not fit.
+Prefer at most two manifest/library visuals and at most one manifest video, but always keep a listed screenshot_id as a screenshot rather than changing it to a generated image. The autopilot-demo video is allowed only when the topic is specifically about Autopilot or done-for-you service. Use flow for a process/workflow. Use :::compare only for two measurable values whose numbers or metrics already appear in the article prose; for qualitative, format, or option comparisons, use a Markdown table instead. Use active library visuals for product features and finished examples. Use generate at most once per article, only when flow, compare, and an active library visual do not fit.
 For screenshot or generate visuals, content_md must include that marker as a standalone HTML comment such as <!-- IMAGE_1 -->. Bare IMAGE_1 text is forbidden.
 For flow or compare visuals, put the full :::flow or :::compare block directly in content_md where that visual belongs; do not also include an IMAGE comment for that slot.
 Produce exactly the visual-bearing body blocks required by the planned visuals, and no more. Do not write standalone or unplanned :::compare or :::flow blocks. One compare visual in the plan means one :::compare block in the article.
 Never insert a visual element between a sentence and the list, bullets, or examples that belong to it. If a sentence introduces a list, such as "Before you publish, you are checking three things:", the list must immediately follow that sentence. Place IMAGE markers and ::: blocks only between complete paragraphs or sections.
 Flow syntax is 2-5 lines of: icon | title max 4 words | subtitle max 8 words. Allowed icons: video, clips, scissors, calendar, clock, eye, users, chart, mic, upload, check, sparkles.
-Compare syntax is exactly two qualitative contrast lines of: icon | value | label | direction. Direction must be up, down, or flat. Prefer non-numeric values such as "One clear focus" vs "Competing elements". Do not put digits, counts, percentages, or number+noun metrics such as "1 clear idea" or "3 crowded elements" in a compare value unless that exact number is already stated in the surrounding article prose. Add an optional note: line.
+Compare syntax is exactly two measurable lines of: icon | value | label | direction. Direction must be up, down, or flat. Each value must be a number or metric already stated in the surrounding article prose. Never use :::compare for qualitative or format comparisons; use a Markdown table instead. Add an optional note: line.
 Each visual must include a short caption, maximum 12 words, suitable for the markdown image title or component caption.
 Visual labels are captions under the media, never Markdown headings. Do not write headings such as "## Screenshot:", "### Screenshot:", or "### Example Short:". For screenshot visuals, put the label in visual.caption; for video visuals, put the description in visual.caption and the pipeline will render it as "Example Short: …" below the video.
 Never use placeholder image text such as "Alt text", "Image", or "Placeholder"; every visual alt must describe the actual visual.
@@ -2979,7 +3031,7 @@ Doctors-cluster safety rule: This post is about growing and operating a channel,
 
 Return JSON with total, scores, blocking_issues, fixes.
 Any deterministic check issue must be copied into blocking_issues.
-Blocking issues regardless of total score: any price mention, including a Minti Studio price, except the required fixed Semrush card meta "Autopilot · first month free"; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles, /autopilot, /tools/youtube-to-shorts, or the register CTA {CTA_URL}; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block.
+Blocking issues regardless of total score: any price mention, including a Minti Studio price, except the required fixed Semrush card meta "Autopilot · first month free"; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles, /autopilot, /tools/youtube-to-shorts, or the register CTA {CTA_URL}; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block. The exact fixed wording "Start free with Minti Studio", "Free to start", and "Try the free tool" is approved UI/CTA wording, not a price claim; do not flag it or ask to change it.
 For Semrush posts, 700–1,300 words is the advisory range. The register CTA may appear only once, at the end; a near-top register CTA is blocking. The fixed /autopilot and /tools/youtube-to-shorts card buttons are allowed in the single required :::cards block.
 {image_rule}
 Facts rule: flow/compare text may only describe Minti Studio features that appear in minti_facts.md. Third-party brand features, limits, or workflow claims are allowed only when they match competitor_facts.md. Any price mention is a blocking issue. Do not allow invented metrics, features, platform logos, or unverified third-party brand claims. For Autopilot, use the editor-led workflow and review-before-live description from minti_facts.md.

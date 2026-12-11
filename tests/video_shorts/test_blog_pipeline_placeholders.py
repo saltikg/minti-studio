@@ -811,6 +811,57 @@ def test_protected_blocks_round_trip():
     assert repairs == []
 
 
+def test_run_52_fixed_wording_and_template_blocks_do_not_leak_from_revision():
+    reviewer = blog_pipeline._reviewer_prompt("general")
+    for wording in ("Start free with Minti Studio", "Free to start", "Try the free tool"):
+        assert wording in reviewer
+    assert "approved UI/CTA wording, not a price claim" in reviewer
+    assert "do not flag it or ask to change it" in reviewer
+
+    writer_content = "\n\n".join(
+        [
+            "## Format choices",
+            ":::compare Format decision",
+            "eye | 9:16 | Full-screen phone view | up",
+            "eyes | 1:1 | Square phone view | flat",
+            "note: Both values are explained in the prose.",
+            ":::",
+            "## Workflow",
+            ":::flow From recording to Short",
+            "video | Start with source | Use one talk or interview",
+            "clips | Find the moment | Choose a clear standalone point",
+            "calendar | Reframe and publish | Send it out vertically",
+            ":::",
+        ]
+    )
+    masked, blocks = blog_pipeline._mask_protected_blocks(writer_content)
+    leaked_examples = "\n\n".join(
+        [
+            ":::compare Optional short caption",
+            "vertical | Full-screen phone view | Easy to follow | up",
+            "landscape | Side bars on phones | Harder to watch on mobile | down",
+            "note: Qualitative contrasts work best unless the exact metric is stated in prose.",
+            ":::",
+            ":::flow Optional short caption",
+            "video | Long video | Your full recording",
+            "clips | Short moment | Best moment, captioned",
+            "calendar | Weekly calendar | Mon, Wed, Fri",
+            ":::",
+        ]
+    )
+    candidate = masked.replace("[[BLOCK_1]]", "").replace("[[BLOCK_2]]", "") + "\n\n" + leaked_examples
+
+    restored, repairs = blog_pipeline._restore_candidate_article(
+        {"content_md": candidate}, masked, blocks
+    )
+
+    assert ":::compare Format decision" in restored["content_md"]
+    assert ":::flow From recording to Short" in restored["content_md"]
+    assert blog_pipeline._template_placeholder_issues(restored["content_md"]) == []
+    assert len([note for note in repairs if "over template placeholder" in note]) == 2
+    assert len(blog_pipeline._template_placeholder_issues(leaked_examples)) == 3
+
+
 def test_missing_protected_token_is_reinserted():
     content = "\n\n".join(
         [
