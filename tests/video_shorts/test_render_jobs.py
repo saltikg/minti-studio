@@ -2827,3 +2827,33 @@ def test_discovery_oom_fallback_does_not_apply_to_customer_render():
     }
 
     assert worker_module._discovery_oom_fallback_available(job) is False
+
+
+def test_read_cgroup_memory_snapshot_reads_v2_memory_files(tmp_path):
+    proc_cgroup = tmp_path / "proc-self-cgroup"
+    cgroup_root = tmp_path / "cgroup"
+    worker_cgroup = cgroup_root / "system.slice" / "minti-discovery.service"
+    worker_cgroup.mkdir(parents=True)
+    proc_cgroup.write_text("0::/system.slice/minti-discovery.service\n")
+    (worker_cgroup / "memory.peak").write_text(str(512 * 1024 * 1024))
+    (worker_cgroup / "memory.current").write_text(str(192 * 1024 * 1024))
+
+    snapshot = worker_module._read_cgroup_memory_snapshot(
+        proc_cgroup_path=proc_cgroup,
+        cgroup_root=cgroup_root,
+    )
+
+    assert snapshot == {
+        "cgroup_memory_peak_mb": 512.0,
+        "cgroup_memory_current_mb": 192.0,
+    }
+
+
+def test_read_cgroup_memory_snapshot_is_best_effort(tmp_path):
+    assert worker_module._read_cgroup_memory_snapshot(
+        proc_cgroup_path=tmp_path / "missing",
+        cgroup_root=tmp_path / "cgroup",
+    ) == {
+        "cgroup_memory_peak_mb": None,
+        "cgroup_memory_current_mb": None,
+    }

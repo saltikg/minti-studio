@@ -1036,6 +1036,37 @@ def _discovery_oom_fallback_available(job: Dict[str, Any]) -> bool:
     )
 
 
+def _read_cgroup_memory_snapshot(
+    *,
+    proc_cgroup_path: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> Dict[str, Optional[float]]:
+    """Best-effort cgroup v2 memory values for the current worker process."""
+    result: Dict[str, Optional[float]] = {
+        "cgroup_memory_peak_mb": None,
+        "cgroup_memory_current_mb": None,
+    }
+    try:
+        cgroup_path = None
+        for raw_line in proc_cgroup_path.read_text(errors="replace").splitlines():
+            hierarchy_id, controllers, relative_path = (raw_line.split(":", 2) + ["", ""])[:3]
+            if hierarchy_id == "0" and not controllers:
+                cgroup_path = cgroup_root / relative_path.lstrip("/")
+                break
+        if cgroup_path is None:
+            return result
+        for filename, result_key in (
+            ("memory.peak", "cgroup_memory_peak_mb"),
+            ("memory.current", "cgroup_memory_current_mb"),
+        ):
+            raw_value = (cgroup_path / filename).read_text(errors="replace").strip()
+            if raw_value and raw_value != "max":
+                result[result_key] = round(int(raw_value) / (1024 * 1024), 2)
+    except (FileNotFoundError, PermissionError, OSError, ValueError):
+        pass
+    return result
+
+
 def _log_discovery_render_metrics(
     app,
     job: Dict[str, Any],
@@ -1046,11 +1077,15 @@ def _log_discovery_render_metrics(
     if not _is_discovery_render(job):
         return
     timing = timing_json or {}
+    cgroup_memory = _read_cgroup_memory_snapshot()
     app.logger.info(
-        "Discovery render metrics job_id=%s status=%s peak_rss_mb=%s segment_count=%s retry_flag=%s attempts=%s",
+        "Discovery render metrics job_id=%s status=%s peak_rss_mb=%s cgroup_memory_peak_mb=%s "
+        "cgroup_memory_current_mb=%s segment_count=%s retry_flag=%s attempts=%s",
         job.get("id"),
         status,
         timing.get("peak_rss_mb"),
+        cgroup_memory.get("cgroup_memory_peak_mb"),
+        cgroup_memory.get("cgroup_memory_current_mb"),
         timing.get("layout_segment_count"),
         bool(timing.get("discovery_retry_used")),
         timing.get("attempt_count") or job.get("attempts"),
