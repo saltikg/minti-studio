@@ -27228,12 +27228,24 @@ def admin_discovery_lead_pipeline():
     lookup_dir = str(request.args.get("lookup_dir") or "asc").strip().lower()
     if lookup_dir not in {"asc", "desc"}:
         lookup_dir = "asc"
-    keyword_sort = str(request.args.get("keyword_sort") or "last_searched").strip().lower()
-    if keyword_sort not in {"keyword", "status", "source", "searches", "found", "last_searched"}:
-        keyword_sort = "last_searched"
-    keyword_dir = str(request.args.get("keyword_dir") or "desc").strip().lower()
+    keyword_status = str(request.args.get("keyword_status") or "").strip().lower()
+    if keyword_status not in {"", "queued", "searched", "excluded", "retired"}:
+        keyword_status = ""
+    keyword_source = str(request.args.get("keyword_source") or "").strip().lower()
+    if keyword_source not in {"", "manual", "llm", "category_discovery", "seed"}:
+        keyword_source = ""
+    keyword_query = str(request.args.get("keyword_q") or "").strip()
+    requested_keyword_sort = str(request.args.get("keyword_sort") or "").strip().lower()
+    keyword_sort_explicit = bool(requested_keyword_sort)
+    default_keyword_sort = "created_at" if keyword_status == "queued" else "last_searched"
+    keyword_sort = requested_keyword_sort or default_keyword_sort
+    if keyword_sort not in {"keyword", "status", "source", "searches", "found", "last_searched", "created_at"}:
+        keyword_sort = default_keyword_sort
+        keyword_sort_explicit = False
+    default_keyword_dir = "asc" if keyword_status == "queued" and not keyword_sort_explicit else "desc"
+    keyword_dir = str(request.args.get("keyword_dir") or default_keyword_dir).strip().lower()
     if keyword_dir not in {"asc", "desc"}:
-        keyword_dir = "desc"
+        keyword_dir = default_keyword_dir
     lead_sort = str(request.args.get("lead_sort") or "found").strip().lower()
     if lead_sort not in {"found", "status", "channel", "subscribers", "longform", "shorts", "sweetspot"}:
         lead_sort = "found"
@@ -27264,6 +27276,8 @@ def admin_discovery_lead_pipeline():
         }
         leads: List[Dict[str, Any]] = []
         keyword_queue_rows: List[Dict[str, Any]] = []
+        keyword_filtered_total = 0
+        keyword_displayed_count = 0
         daily_discovery_rows: List[Dict[str, Any]] = []
         seed_summary = {"promoted_leads": 0, "seed_profiles": 0}
         automation = {"has_automation": False, "control": {}, "runs": []}
@@ -27329,6 +27343,12 @@ def admin_discovery_lead_pipeline():
                     ready_to_promote_count=ready_to_promote_count,
                     keyword_sort=keyword_sort,
                     keyword_dir=keyword_dir,
+                    keyword_sort_explicit=keyword_sort_explicit,
+                    keyword_status=keyword_status,
+                    keyword_source=keyword_source,
+                    keyword_query=keyword_query,
+                    keyword_filtered_total=keyword_filtered_total,
+                    keyword_displayed_count=keyword_displayed_count,
                     lead_sort=lead_sort,
                     lead_dir=lead_dir,
                     filtered_total=filtered_total,
@@ -27724,6 +27744,7 @@ def admin_discovery_lead_pipeline():
                 "searches": "COALESCE(times_searched, 0)",
                 "found": "COALESCE(found_count, 0)",
                 "last_searched": "last_searched_at",
+                "created_at": "created_at",
             }
             keyword_order_column = keyword_sort_sql_map[keyword_sort]
             keyword_order_direction = "ASC" if keyword_dir == "asc" else "DESC"
@@ -27751,13 +27772,50 @@ def admin_discovery_lead_pipeline():
                 "retired": int(keyword_row[4] or 0),
                 "manual_remaining": int(keyword_row[5] or 0),
             }
+            keyword_where_clauses: List[str] = []
+            keyword_filter_params: List[Any] = []
+            if keyword_status:
+                keyword_where_clauses.append("COALESCE(q.status, 'queued') = ?")
+                keyword_filter_params.append(keyword_status)
+            if keyword_source:
+                keyword_where_clauses.append("COALESCE(q.source, '') = ?")
+                keyword_filter_params.append(keyword_source)
+            if keyword_query:
+                keyword_where_clauses.append("lower(q.keyword) LIKE ?")
+                keyword_filter_params.append(f"%{keyword_query.lower()}%")
+            keyword_where_sql = (
+                f"WHERE {' AND '.join(keyword_where_clauses)}" if keyword_where_clauses else ""
+            )
+            keyword_filtered_total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM keyword_queue q {keyword_where_sql}",
+                    keyword_filter_params,
+                ).fetchone()[0]
+                or 0
+            )
+            if keyword_sort == "created_at" and keyword_dir == "asc":
+                keyword_order_sql = "q.created_at ASC NULLS LAST, q.id ASC"
+            else:
+                keyword_order_sql = (
+                    f"{keyword_order_column} {keyword_order_direction} {keyword_nulls}, "
+                    "q.priority ASC, q.created_at DESC, q.id DESC"
+                )
             keyword_rows = conn.execute(
                 f"""
-                SELECT id, keyword, source, status, priority, times_searched, found_count, last_searched_at, created_at
-                FROM keyword_queue
-                ORDER BY {keyword_order_column} {keyword_order_direction} {keyword_nulls}, priority ASC, created_at DESC
+                WITH queue_pick_order AS (
+                    SELECT id, ROW_NUMBER() OVER (ORDER BY created_at ASC NULLS LAST, id ASC) AS pick_order
+                    FROM keyword_queue
+                    WHERE status = 'queued' AND source = 'manual'
+                )
+                SELECT q.id, q.keyword, q.source, q.status, q.priority, q.times_searched,
+                       q.found_count, q.last_searched_at, q.created_at, pick.pick_order
+                FROM keyword_queue q
+                LEFT JOIN queue_pick_order pick ON pick.id = q.id
+                {keyword_where_sql}
+                ORDER BY {keyword_order_sql}
                 LIMIT 50
-                """
+                """,
+                keyword_filter_params,
             ).fetchall()
             keyword_queue_rows = [
                 {
@@ -27770,9 +27828,11 @@ def admin_discovery_lead_pipeline():
                     "found_count": row[6],
                     "last_searched_at": _format_datetime_pst(row[7]),
                     "created_at": _format_datetime_pst(row[8]),
+                    "pick_order": int(row[9]) if row[9] is not None else None,
                 }
                 for row in keyword_rows
             ]
+            keyword_displayed_count = len(keyword_queue_rows)
 
         if active_pipeline_tab == "daily" and has_discovery and "first_seen_at" in discovery_columns:
             if "icp_fit" in discovery_columns:
@@ -28044,6 +28104,12 @@ def admin_discovery_lead_pipeline():
         ready_to_promote_count=ready_to_promote_count,
         keyword_sort=keyword_sort,
         keyword_dir=keyword_dir,
+        keyword_sort_explicit=keyword_sort_explicit,
+        keyword_status=keyword_status,
+        keyword_source=keyword_source,
+        keyword_query=keyword_query,
+        keyword_filtered_total=keyword_filtered_total,
+        keyword_displayed_count=keyword_displayed_count,
         lead_sort=lead_sort,
         lead_dir=lead_dir,
         filtered_total=filtered_total,
