@@ -459,6 +459,11 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             form.querySelector('[data-edit-end-input]').value = String(savedPlan.end);
             document.body.appendChild(form);
             initGenerateV2ClipTitleTimeEditors();
+          } else if (typeof mountGenerateV2ClipEditor === 'function') {
+            mountGenerateV2ClipEditor(form.dataset.planIndex);
+            form = document.querySelector(
+              `#generate-v2-clip-editor-mount [data-edit-title-time-form][data-plan-index='${CSS.escape(String(savedPlan.plan_index))}']`,
+            ) || form;
           }
           document.querySelectorAll('[data-trim-focused-smoke-target]').forEach(candidate => {
             delete candidate.dataset.trimFocusedSmokeTarget;
