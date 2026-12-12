@@ -116,7 +116,7 @@ def _admin_video_context(
         conn.close()
 
 
-def _latest_saved_hook_plan(video_id: int) -> dict:
+def _latest_saved_hook_plan(video_id: int, clip_title: str | None = None) -> dict:
     conn = get_db_readonly()
     try:
         rows = conn.execute(
@@ -132,6 +132,8 @@ def _latest_saved_hook_plan(video_id: int) -> dict:
         ).fetchall()
         for (raw_entry,) in rows:
             entry = raw_entry if isinstance(raw_entry, dict) else json.loads(raw_entry or "{}")
+            if clip_title and str(entry.get("title") or "").strip().casefold() != clip_title.strip().casefold():
+                continue
             ranges = entry.get("edit_keep_ranges") or []
             if any(isinstance(part, dict) and part.get("role") == "hook" for part in ranges):
                 return {
@@ -143,7 +145,8 @@ def _latest_saved_hook_plan(video_id: int) -> dict:
                 }
     finally:
         conn.close()
-    raise RuntimeError(f"No saved hook plan found for video {video_id}")
+    title_note = f" titled {clip_title!r}" if clip_title else ""
+    raise RuntimeError(f"No saved hook plan found for video {video_id}{title_note}")
 
 
 @contextmanager
@@ -1603,13 +1606,17 @@ def run(
     trim_focused_only: bool = False,
     caption_save_only: bool = False,
     allow_customer_scope: bool = False,
+    clip_title: str | None = None,
 ) -> None:
     app = create_app()
     selected_video, user_id, brand_id = _admin_video_context(
         video_id,
         allow_customer_scope=allow_customer_scope,
     )
-    saved_hook_plan = _latest_saved_hook_plan(selected_video) if hook_only or trim_focused_only else None
+    saved_hook_plan = (
+        _latest_saved_hook_plan(selected_video, clip_title)
+        if hook_only or trim_focused_only else None
+    )
     client = app.test_client()
     with client.session_transaction(base_url="http://127.0.0.1") as session:
         session["vs_user_id"] = user_id
@@ -1671,6 +1678,8 @@ def main() -> None:
                         help="Run only the saved-hook focused trim-view regression")
     parser.add_argument("--allow-customer-scope", action="store_true",
                         help="Allow an explicit customer video for read-only focused smoke")
+    parser.add_argument("--clip-title",
+                        help="Select an exact saved clip title for hook/focused smoke")
     parser.add_argument("--caption-save-only", action="store_true",
                         help="Run only the auto-layout caption drag/save regression")
     parser.add_argument(
@@ -1683,7 +1692,8 @@ def main() -> None:
         run(args.video_id, args.headed, hook_only=args.hook_only, trim_hook_only=args.trim_hook_only,
             trim_focused_only=args.trim_focused_only,
             caption_save_only=args.caption_save_only,
-            allow_customer_scope=args.allow_customer_scope)
+            allow_customer_scope=args.allow_customer_scope,
+            clip_title=args.clip_title)
 
 
 if __name__ == "__main__":
