@@ -443,7 +443,7 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
               <input name="end" data-edit-end-input>
               <input name="keep_ranges" data-edit-keep-ranges-input>
               <input name="selection_source" value="transcript_words">
-              <div data-clip-text-trim-editor></div>
+              <div class="clip-text-trim-editor" data-clip-text-trim-editor></div>
               <div data-edit-duration-label></div>
               <div data-edit-duration-warning></div>
               <div data-edit-title-time-error></div>
