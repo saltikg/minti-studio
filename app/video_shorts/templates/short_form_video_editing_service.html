@@ -143,7 +143,7 @@
     }
     .ap-editor-phone {
       position: relative;
-      width: 220px;
+      width: 180px;
       overflow: hidden;
       border: 7px solid #18242d;
       border-radius: 28px;
@@ -152,12 +152,12 @@
     }
     .ap-editor-phone video { width: 100%; aspect-ratio: 9 / 16; display: block; object-fit: cover; }
     .ap-editor-phone::after { content: ""; position: absolute; top: 9px; left: 50%; width: 42px; height: 5px; transform: translateX(-50%); border-radius: 99px; background: rgba(4,8,11,.72); }
-    .ap-editor-pill { position: absolute; display: flex; align-items: center; gap: .55rem; padding: .65rem .75rem; border: 1px solid rgba(255,255,255,.11); border-radius: 13px; background: rgba(12,20,27,.92); color: #cad7da; font-size: .76rem; font-weight: 650; box-shadow: 0 18px 34px rgba(0,0,0,.3); }
+    .ap-editor-pill { position: absolute; z-index: 2; display: flex; align-items: center; gap: .45rem; padding: .58rem .65rem; border: 1px solid rgba(255,255,255,.11); border-radius: 13px; background: rgba(12,20,27,.92); color: #cad7da; font-size: .74rem; font-weight: 650; white-space: nowrap; box-shadow: 0 18px 34px rgba(0,0,0,.3); }
     .ap-editor-pill i { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; background: rgba(101,234,212,.1); color: var(--ap-mint); }
-    .ap-editor-pill.is-captions { top: 18%; left: 7%; }
-    .ap-editor-pill.is-brand { top: 29%; right: 5%; }
-    .ap-editor-pill.is-music { bottom: 22%; left: 5%; }
-    .ap-editor-pill.is-title { bottom: 13%; right: 7%; }
+    .ap-editor-pill.is-captions { top: 18%; right: calc(50% + 100px); }
+    .ap-editor-pill.is-brand { top: 29%; left: calc(50% + 100px); }
+    .ap-editor-pill.is-music { right: calc(50% + 100px); bottom: 22%; }
+    .ap-editor-pill.is-title { bottom: 13%; left: calc(50% + 100px); }
     .sf-service-short {
       position: absolute;
       width: min(42%, 170px);
@@ -305,7 +305,7 @@
     .sf-handle-icon { margin-bottom: 0.85rem; }
     .sf-control-panel {
       display: grid;
-      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       align-items: center;
       gap: clamp(1.5rem, 5vw, 4rem);
       padding: clamp(1.4rem, 4vw, 2.5rem);
@@ -315,7 +315,6 @@
     }
     .ap-editor-loop-card { overflow: hidden; margin: 0; border: 1px solid rgba(255,255,255,.09); border-radius: 21px; background: var(--ap-surface); box-shadow: 0 24px 60px rgba(0,0,0,.2); }
     .ap-editor-loop-card video { width: 100%; aspect-ratio: 16 / 9; display: block; object-fit: cover; background: linear-gradient(145deg,#14202a,#0b1118); }
-    .ap-editor-loop-card figcaption { padding: 1.15rem 1.25rem 1.25rem; color: #edf5f5; font-size: clamp(.95rem,1.8vw,1.08rem); font-weight: 650; text-align: center; }
     .sf-control-preview {
       padding: 1rem;
       border: 1px solid rgba(255, 255, 255, 0.1);
@@ -492,12 +491,14 @@
       .sf-service-visual { min-height: 330px; }
       .sf-service-short { width: min(39%, 135px); }
       .sf-service-review-chip { bottom: 1.4rem; }
-      .ap-editor-visual { min-height: 500px; }
-      .ap-editor-pill i { width: 23px; height: 23px; }
-      .ap-editor-pill.is-captions { top: 13%; left: 3%; }
-      .ap-editor-pill.is-brand { top: 25%; right: 2%; }
-      .ap-editor-pill.is-music { bottom: 18%; left: 2%; }
-      .ap-editor-pill.is-title { bottom: 9%; right: 3%; }
+      .ap-editor-visual { min-height: 410px; }
+      .ap-editor-phone { width: 145px; }
+      .ap-editor-pill { gap: .3rem; padding: .45rem .5rem; font-size: .67rem; }
+      .ap-editor-pill i { width: 20px; height: 20px; }
+      .ap-editor-pill.is-captions { top: 15%; right: calc(50% + 82px); }
+      .ap-editor-pill.is-brand { top: 29%; left: calc(50% + 82px); }
+      .ap-editor-pill.is-music { right: calc(50% + 82px); bottom: 23%; }
+      .ap-editor-pill.is-title { bottom: 10%; left: calc(50% + 82px); }
     }
   </style>
 {% endblock %}
@@ -578,7 +579,6 @@
       <div class="sf-control-panel">
         <figure class="ap-editor-loop-card">
           <video autoplay muted loop playsinline preload="metadata" poster="{{ url_for('video_shorts_bp.static', filename='motion/tab-styles.jpg') }}?v=2" aria-label="Minti Studio caption style editor with a Short preview"><source src="{{ url_for('video_shorts_bp.static', filename='motion/tab-styles.mp4') }}?v=3" type="video/mp4"></video>
-          <figcaption>Your editor does the work. Review, change or remove any Short before it goes live.</figcaption>
         </figure>
         <div class="sf-control-copy">
           <p class="sf-service-eyebrow">You keep control</p>
@@ -619,7 +619,7 @@
       <div class="sf-compare">
         <article class="sf-compare-card is-featured">
           <span class="sf-compare-label">Autopilot</span><h3>Editor-managed short form video editing</h3>
-          <ul class="sf-compare-list"><li><i class="bi bi-check-lg"></i><span>Connect your channel</span></li><li><i class="bi bi-check-lg"></i><span>Minti Studio prepares clips, captions, framing, and titles</span></li><li><i class="bi bi-check-lg"></i><span>Review, change or remove any Short before it goes live</span></li><li><i class="bi bi-check-lg"></i><span>Continue into scheduling and publishing</span></li></ul>
+          <ul class="sf-compare-list"><li><i class="bi bi-check-lg"></i><span>Connect your channel</span></li><li><i class="bi bi-check-lg"></i><span>Our editors prepare clips, captions, framing, and titles</span></li><li><i class="bi bi-check-lg"></i><span>Review, change or remove any Short before it goes live</span></li><li><i class="bi bi-check-lg"></i><span>Continue into scheduling and publishing</span></li></ul>
           <div class="sf-service-actions"><a class="sf-service-primary" href="/autopilot" data-minti-cta data-cta-location="short_form_service_compare">Explore Autopilot</a></div>
         </article>
         <article class="sf-compare-card">
