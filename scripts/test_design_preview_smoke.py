@@ -591,8 +591,10 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                   clone.style.inset = '0 auto auto 0';
                   clone.style.width = `${original.getBoundingClientRect().width}px`;
                   clone.style.zIndex = '2147483647';
+                  clone.style.background = 'rgb(15, 23, 42)';
                   document.body.appendChild(clone);
                   if (cloneScroll && originalScroll) cloneScroll.scrollTop = originalScroll.scrollTop;
+                  clone.scrollTop = 0;
                 }""",
                 result["planIndex"],
             )
