@@ -3221,6 +3221,8 @@
     justify-content: space-between;
   }
   .clip-text-trim-hook-summary {
+    display: block;
+    width: 100%;
     min-width: 0;
     padding: 0;
     border: 0;
@@ -3229,6 +3231,9 @@
     font-size: 0.8rem;
     font-weight: 800;
     text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .clip-text-trim-hook-chip {
     font-size: 0.76rem;

@@ -1594,7 +1594,10 @@ def run(
         browser = playwright.chromium.launch(headless=not headed)
         try:
             if hook_only or trim_hook_only or trim_focused_only:
-                context = browser.new_context(viewport={"width": 1280, "height": 720})
+                context = browser.new_context(viewport={
+                    "width": 1920 if trim_focused_only else 1280,
+                    "height": 1080 if trim_focused_only else 720,
+                })
                 page = None
                 try:
                     context.add_cookies([{"name": cookie_name, "value": cookie.value, "url": base_url}])
