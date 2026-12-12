@@ -63,6 +63,30 @@ Choose the sentences yourself.
     assert 'class="blog-card-button"' not in rendered
 
 
+def test_cards_render_people_branding_and_movie_material_icons():
+    rendered = render_markdown(
+        """:::cards
+### Freelancer {icon: person}
+One editor.
+### Branded {icon: palette}
+Your visual identity.
+### Agency {icon: groups}
+A full team.
+:::
+
+:::cards
+### Heavy edit {icon: movie}
+Motion graphics and sound design.
+### Talking head {icon: mic}
+One clear moment.
+:::"""
+    )
+
+    for material_icon in ("person", "palette", "groups", "movie", "mic"):
+        assert f">{material_icon}</span>" in rendered
+    assert ">auto_awesome</span>" not in rendered
+
+
 def test_cards_have_desktop_columns_and_mobile_stacking_rules():
     styles = Path("app/video_shorts/templates/_vs_blog_article_styles.html").read_text(encoding="utf-8")
 

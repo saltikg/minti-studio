@@ -21,7 +21,16 @@ _COMPONENT_TOKEN_RE = re.compile(r"(?:<p>)?BLOG_COMPONENT_(\d+)(?:</p>)?")
 _CALLOUT_TYPES = {"warning", "tip", "info"}
 _DIAGRAM_TYPES = {"flow", "compare"}
 _DIAGRAM_ICONS = {"video", "clips", "scissors", "calendar", "clock", "eye", "users", "chart", "mic", "upload", "check", "sparkles"}
-_CARD_ICONS = _DIAGRAM_ICONS | {"bulb", "editor", "info", "user-check"}
+_CARD_ICONS = _DIAGRAM_ICONS | {
+    "bulb",
+    "editor",
+    "groups",
+    "info",
+    "movie",
+    "palette",
+    "person",
+    "user-check",
+}
 _CARD_MATERIAL_ICONS = {
     "bulb": "lightbulb",
     "calendar": "calendar_month",
@@ -31,8 +40,12 @@ _CARD_MATERIAL_ICONS = {
     "clock": "schedule",
     "editor": "edit",
     "eye": "visibility",
+    "groups": "groups",
     "info": "info",
     "mic": "mic",
+    "movie": "movie",
+    "palette": "palette",
+    "person": "person",
     "scissors": "content_cut",
     "sparkles": "auto_awesome",
     "upload": "upload",
