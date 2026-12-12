@@ -444,18 +444,56 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
           renderClipTextTrimEditor(form);
           const initial = JSON.parse(form.dataset.initialKeepRanges || '[]');
           const initialHook = initial.find(part => part?.role === 'hook');
+          const expectedSaved = JSON.parse(form.querySelector('[data-edit-keep-ranges-input]')?.value || '[]');
           const highlighted = Array.from(form.querySelectorAll('.clip-text-trim-word.is-hook'))
             .map(word => Number(word.dataset.wordIndex));
           const block = form.querySelector('[data-clip-trim-hook-block]');
           const transition = form.querySelector('[data-edit-hook-transition]');
           const remove = form.querySelector('[data-edit-remove-hook]');
+          const hookToggle = form.querySelector('[data-clip-trim-hook-toggle]');
+          const hookCopy = form.querySelector('[data-clip-trim-hook-copy]');
+          const focusedWordIndexes = Array.from(form.querySelectorAll('.clip-text-trim-word'))
+            .map(word => Number(word.dataset.wordIndex));
+          const expectedIntervals = clipTrimFocusedSentenceIntervals(
+            getGenerateV2WordTimestamps(),
+            expectedSaved,
+            2,
+          );
+          const expectedFocusedIndexes = getGenerateV2WordTimestamps()
+            .map((word, index) => ({sentence: Number(word.sentence || 0), index}))
+            .filter(item => expectedIntervals.some(interval =>
+              item.sentence >= interval.start && item.sentence <= interval.end))
+            .map(item => item.index);
+          const editor = form.querySelector('[data-clip-text-trim-editor]');
+          const firstKept = form.querySelector(".clip-text-trim-word[data-normal-kept='1']");
+          const firstKeptInView = !firstKept || (
+            firstKept.getBoundingClientRect().top >= editor.getBoundingClientRect().top
+            && firstKept.getBoundingClientRect().top < editor.getBoundingClientRect().bottom
+          );
+          const hookCompact = hookToggle?.getAttribute('aria-expanded') === 'false'
+            && hookCopy?.classList.contains('d-none');
+          const viewToggle = form.querySelector('[data-clip-trim-view-toggle]');
+          viewToggle?.click();
+          const fullWordCount = form.querySelectorAll('.clip-text-trim-word').length;
+          const fullToggleText = form.querySelector('[data-clip-trim-view-toggle]')?.textContent || '';
+          form.querySelector('[data-clip-trim-view-toggle]')?.click();
           return {
             planIndex: form.dataset.planIndex,
             initialHook,
+            expectedSaved,
             highlighted,
             blockText: block?.textContent || '',
             transition: transition?.value || '',
             hasRemove: !!remove,
+            focusedWordIndexes,
+            expectedFocusedIndexes,
+            expectedIntervalCount: expectedIntervals.length,
+            gapCount: form.querySelectorAll('[data-clip-trim-gap]').length,
+            firstKeptInView,
+            hookCompact,
+            fullWordCount,
+            transcriptWordCount: getGenerateV2WordTimestamps().length,
+            fullToggleText,
           };
         }""",
         saved_plan,
@@ -467,6 +505,12 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     assert "⚡ Hook" in result["blockText"], result
     assert result["transition"] == hook.get("transition", "flash"), result
     assert result["hasRemove"], result
+    assert result["focusedWordIndexes"] == result["expectedFocusedIndexes"], result
+    assert result["gapCount"] == max(0, result["expectedIntervalCount"] - 1), result
+    assert result["firstKeptInView"], result
+    assert result["hookCompact"], result
+    assert result["fullWordCount"] == result["transcriptWordCount"], result
+    assert result["fullToggleText"] == "Back to focused view", result
 
     page.evaluate(
         """planIndex => {
@@ -489,11 +533,15 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     )
     page.wait_for_function("() => Array.isArray(window.__hookTrimSaveSmoke)", timeout=5_000)
     saved = page.evaluate("() => window.__hookTrimSaveSmoke")
+    assert saved == result["expectedSaved"], (saved, result["expectedSaved"])
     assert saved and saved[0].get("role") == "hook", saved
     assert saved[0].get("start_word_index") == hook["start_word_index"], saved
     assert saved[0].get("end_word_index") == hook["end_word_index"], saved
     assert saved[0].get("transition", "flash") == hook.get("transition", "flash"), saved
-    _print_pass(variant, "saved hook trim shows hook and unchanged save preserves it first")
+    _print_pass(
+        variant,
+        "saved hook trim is focused/compact, scrolls to kept text, and unchanged save preserves the plan",
+    )
 
 
 def _assert_trim_adds_hook_from_removed_words(page: Page, variant: str) -> None:
