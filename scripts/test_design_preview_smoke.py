@@ -500,10 +500,32 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
           const firstHighlight = scrollArea?.querySelector(
             ".clip-text-trim-word.is-hook, .clip-text-trim-word[data-normal-kept='1']",
           );
-          const firstHighlightRatio = firstHighlight && scrollArea
-            ? (firstHighlight.getBoundingClientRect().top - scrollArea.getBoundingClientRect().top)
-              / scrollArea.clientHeight
+          const scrollRect = scrollArea?.getBoundingClientRect();
+          const firstContent = scrollArea?.firstElementChild;
+          const firstContentGap = firstContent && scrollArea
+            ? firstContent.offsetTop - scrollArea.clientTop
+              - (parseFloat(getComputedStyle(scrollArea).paddingTop) || 0)
             : null;
+          const firstHighlightTop = firstHighlight && scrollRect
+            ? firstHighlight.getBoundingClientRect().top - scrollRect.top
+            : null;
+          const initialScrollTop = scrollArea?.scrollTop || 0;
+          const summaryStyle = hookToggle ? getComputedStyle(hookToggle) : null;
+          const summaryEllipsis = !!summaryStyle
+            && summaryStyle.whiteSpace === 'nowrap'
+            && summaryStyle.overflow === 'hidden'
+            && summaryStyle.textOverflow === 'ellipsis';
+          const summaryOverflowing = !!hookToggle
+            && hookToggle.scrollWidth > hookToggle.clientWidth + 1;
+          const expectedHookText = highlighted
+            .map(index => String(getGenerateV2WordTimestamps()[index]?.text || '').trim())
+            .filter(Boolean)
+            .join(' ');
+          hookToggle?.click();
+          const hookExpanded = hookToggle?.getAttribute('aria-expanded') === 'true'
+            && !hookCopy?.classList.contains('d-none')
+            && hookCopy?.textContent === expectedHookText;
+          hookToggle?.click();
           const hookCompact = hookToggle?.getAttribute('aria-expanded') === 'false'
             && hookCopy?.classList.contains('d-none');
           const viewToggle = form.querySelector('[data-clip-trim-view-toggle]');
@@ -551,7 +573,13 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             expectedFocusedIndexes,
             expectedIntervalCount: expectedIntervals.length,
             gapCount: form.querySelectorAll('[data-clip-trim-gap]').length,
-            firstHighlightRatio,
+            viewportWidth: window.innerWidth,
+            firstContentGap,
+            firstHighlightTop,
+            initialScrollTop,
+            summaryEllipsis,
+            summaryOverflowing,
+            hookExpanded,
             hookCompact,
             fullWordCount,
             transcriptWordCount: getGenerateV2WordTimestamps().length,
@@ -571,8 +599,15 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     assert result["hasRemove"], result
     assert result["focusedWordIndexes"] == result["expectedFocusedIndexes"], result
     assert result["gapCount"] == max(0, result["expectedIntervalCount"] - 1), result
-    assert result["firstHighlightRatio"] is not None, result
-    assert 0.15 <= result["firstHighlightRatio"] <= 0.45, result
+    assert result["firstContentGap"] is not None, result
+    assert abs(result["firstContentGap"]) <= 3, result
+    assert result["firstHighlightTop"] is not None, result
+    if result["initialScrollTop"] > 0:
+        assert 8 <= result["firstHighlightTop"] <= 30, result
+    assert result["summaryEllipsis"], result
+    if result["viewportWidth"] <= 1100:
+        assert result["summaryOverflowing"], result
+    assert result["hookExpanded"], result
     assert result["hookCompact"], result
     assert result["fullWordCount"] == result["transcriptWordCount"], result
     assert result["fullToggleText"] == "Back to focused view", result
@@ -1571,6 +1606,7 @@ def run(
     caption_save_only: bool = False,
     allow_customer_scope: bool = False,
     clip_title: str | None = None,
+    viewport_width: int | None = None,
 ) -> None:
     app = create_app()
     selected_video, user_id, brand_id = _admin_video_context(
@@ -1595,7 +1631,7 @@ def run(
         try:
             if hook_only or trim_hook_only or trim_focused_only:
                 context = browser.new_context(viewport={
-                    "width": 1920 if trim_focused_only else 1280,
+                    "width": viewport_width or (1920 if trim_focused_only else 1280),
                     "height": 1080 if trim_focused_only else 720,
                 })
                 page = None
@@ -1647,6 +1683,8 @@ def main() -> None:
                         help="Allow an explicit customer video for read-only focused smoke")
     parser.add_argument("--clip-title",
                         help="Select an exact saved clip title for hook/focused smoke")
+    parser.add_argument("--viewport-width", type=int,
+                        help="Override browser viewport width for focused browser checks")
     parser.add_argument("--caption-save-only", action="store_true",
                         help="Run only the auto-layout caption drag/save regression")
     parser.add_argument(
@@ -1660,7 +1698,8 @@ def main() -> None:
             trim_focused_only=args.trim_focused_only,
             caption_save_only=args.caption_save_only,
             allow_customer_scope=args.allow_customer_scope,
-            clip_title=args.clip_title)
+            clip_title=args.clip_title,
+            viewport_width=args.viewport_width)
 
 
 if __name__ == "__main__":
