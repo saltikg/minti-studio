@@ -420,10 +420,13 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     result = page.evaluate(
         """async savedPlan => {
           const forms = Array.from(document.querySelectorAll('[data-edit-title-time-form]'));
+          const savedHook = (savedPlan.ranges || []).find(part => part?.role === 'hook');
           let form = forms.find(candidate => {
             try {
               return JSON.parse(candidate.dataset.initialKeepRanges || '[]')
-                .some(part => part?.role === 'hook');
+                .some(part => part?.role === 'hook'
+                  && Number(part.start_word_index) === Number(savedHook?.start_word_index)
+                  && Number(part.end_word_index) === Number(savedHook?.end_word_index));
             } catch (_) {
               return false;
             }
@@ -454,6 +457,10 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             document.body.appendChild(form);
             initGenerateV2ClipTitleTimeEditors();
           }
+          document.querySelectorAll('[data-trim-focused-smoke-target]').forEach(candidate => {
+            delete candidate.dataset.trimFocusedSmokeTarget;
+          });
+          form.dataset.trimFocusedSmokeTarget = '1';
           renderClipTextTrimEditor(form);
           await Promise.resolve(document.fonts?.ready);
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -572,17 +579,15 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     if TRIM_FOCUSED_SMOKE_DIR:
         TRIM_FOCUSED_SMOKE_DIR.mkdir(parents=True, exist_ok=True)
         editor = page.locator(
-            f"[data-edit-title-time-form][data-plan-index='{result['planIndex']}'] "
-            "[data-clip-text-trim-editor]"
+            "[data-trim-focused-smoke-target='1'] [data-clip-text-trim-editor]"
         )
         page.wait_for_timeout(150)
         def capture_trim_frame(filename: str) -> None:
             page.evaluate(
-                """async planIndex => {
+                """async () => {
                   document.querySelector('[data-trim-smoke-clone]')?.remove();
                   const original = document.querySelector(
-                    `[data-edit-title-time-form][data-plan-index='${planIndex}'] `
-                    + '[data-clip-text-trim-editor]');
+                    "[data-trim-focused-smoke-target='1'] [data-clip-text-trim-editor]");
                   const clone = original.cloneNode(true);
                   const originalFixed = original.querySelector('[data-clip-trim-fixed]');
                   const cloneFixed = clone.querySelector('[data-clip-trim-fixed]');
@@ -607,7 +612,6 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                   await new Promise(resolve => requestAnimationFrame(resolve));
                   clone.scrollTop = 0;
                 }""",
-                result["planIndex"],
             )
             clone = page.locator('[data-trim-smoke-clone]')
             clone.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / filename))
@@ -615,9 +619,8 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
 
         capture_trim_frame("trim-focused-open.png")
         sticky = page.evaluate(
-            """planIndex => {
-              const form = document.querySelector(
-                `[data-edit-title-time-form][data-plan-index='${planIndex}']`);
+            """() => {
+              const form = document.querySelector('[data-trim-focused-smoke-target="1"]');
               const editor = form?.querySelector('[data-clip-text-trim-editor]');
               const fixed = form?.querySelector('[data-clip-trim-fixed]');
               const scroll = form?.querySelector('[data-clip-trim-scroll]');
@@ -631,7 +634,6 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                 scrollTop: scroll?.scrollTop || 0,
               })));
             }""",
-            result["planIndex"],
         )
         assert sticky["scrollTop"] > 0, sticky
         assert abs(sticky["after"] - sticky["before"]) <= 1, sticky
@@ -640,8 +642,8 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
         capture_trim_frame("trim-focused-scrolled.png")
 
     page.evaluate(
-        """planIndex => {
-          const form = document.querySelector(`[data-edit-title-time-form][data-plan-index='${planIndex}']`);
+        """() => {
+          const form = document.querySelector('[data-trim-focused-smoke-target="1"]');
           const originalFetch = window.fetch.bind(window);
           window.__hookTrimSaveSmoke = null;
           window.fetch = async (input, options = {}) => {
@@ -656,7 +658,6 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
           };
           form.requestSubmit(form.querySelector('[data-edit-title-time-save]'));
         }""",
-        result["planIndex"],
     )
     page.wait_for_function("() => Array.isArray(window.__hookTrimSaveSmoke)", timeout=5_000)
     saved = page.evaluate("() => window.__hookTrimSaveSmoke")
