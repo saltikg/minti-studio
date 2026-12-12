@@ -4033,7 +4033,7 @@ def _load_queue_keywords(conn, take_n: int) -> List[Dict[str, Any]]:
         LEFT JOIN discovery_categories c ON c.id = q.category_id
         WHERE q.status = 'queued'
           AND q.source = 'manual'
-        ORDER BY q.created_at ASC, q.id ASC
+        ORDER BY q.priority DESC, q.created_at ASC, q.id ASC
         LIMIT ?
         """,
         [take_n],

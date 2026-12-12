@@ -72,7 +72,7 @@ class _QueueConn:
         return _Rows(self.rows)
 
 
-def test_queue_selects_manual_keywords_oldest_first(monkeypatch):
+def test_queue_selects_manual_keywords_by_priority_then_oldest(monkeypatch):
     monkeypatch.setattr(
         "app.video_shorts.routes.api.table_columns",
         lambda _conn, _table: {"category_id"},
@@ -87,7 +87,7 @@ def test_queue_selects_manual_keywords_oldest_first(monkeypatch):
     assert [item["id"] for item in picked] == [1, 2, 3]
     assert [item["source"] for item in picked] == ["manual", "manual", "manual"]
     assert "q.source = 'manual'" in conn.sql
-    assert "ORDER BY q.created_at ASC, q.id ASC" in conn.sql
+    assert "ORDER BY q.priority DESC, q.created_at ASC, q.id ASC" in conn.sql
     assert conn.params == [3]
 
 

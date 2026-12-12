@@ -27234,12 +27234,13 @@ def admin_discovery_lead_pipeline():
     keyword_source = str(request.args.get("keyword_source") or "").strip().lower()
     if keyword_source not in {"", "manual", "llm", "category_discovery", "seed"}:
         keyword_source = ""
+    keyword_group = str(request.args.get("keyword_group") or "").strip()[:100]
     keyword_query = str(request.args.get("keyword_q") or "").strip()
     requested_keyword_sort = str(request.args.get("keyword_sort") or "").strip().lower()
     keyword_sort_explicit = bool(requested_keyword_sort)
     default_keyword_sort = "created_at" if keyword_status == "queued" else "last_searched"
     keyword_sort = requested_keyword_sort or default_keyword_sort
-    if keyword_sort not in {"keyword", "status", "source", "searches", "found", "last_searched", "created_at"}:
+    if keyword_sort not in {"keyword", "status", "source", "group", "priority", "searches", "found", "last_searched", "created_at"}:
         keyword_sort = default_keyword_sort
         keyword_sort_explicit = False
     default_keyword_dir = "asc" if keyword_status == "queued" and not keyword_sort_explicit else "desc"
@@ -27276,6 +27277,7 @@ def admin_discovery_lead_pipeline():
         }
         leads: List[Dict[str, Any]] = []
         keyword_queue_rows: List[Dict[str, Any]] = []
+        keyword_groups: List[str] = []
         keyword_filtered_total = 0
         keyword_displayed_count = 0
         daily_discovery_rows: List[Dict[str, Any]] = []
@@ -27346,6 +27348,8 @@ def admin_discovery_lead_pipeline():
                     keyword_sort_explicit=keyword_sort_explicit,
                     keyword_status=keyword_status,
                     keyword_source=keyword_source,
+                    keyword_group=keyword_group,
+                    keyword_groups=keyword_groups,
                     keyword_query=keyword_query,
                     keyword_filtered_total=keyword_filtered_total,
                     keyword_displayed_count=keyword_displayed_count,
@@ -27369,6 +27373,18 @@ def admin_discovery_lead_pipeline():
                 current_app.logger.exception("Could not load discovery promote queue count")
 
         if has_keywords:
+            if "keyword_group" in keyword_columns:
+                keyword_groups = [
+                    str(row[0])
+                    for row in conn.execute(
+                        """
+                        SELECT DISTINCT keyword_group
+                        FROM keyword_queue
+                        WHERE keyword_group IS NOT NULL AND trim(keyword_group) <> ''
+                        ORDER BY lower(keyword_group), keyword_group
+                        """
+                    ).fetchall()
+                ]
             keyword_row = conn.execute(
                 """
                 SELECT COUNT(*),
@@ -27741,6 +27757,8 @@ def admin_discovery_lead_pipeline():
                 "keyword": "lower(keyword)",
                 "status": "lower(COALESCE(status, ''))",
                 "source": "lower(COALESCE(source, ''))",
+                "group": "lower(COALESCE(keyword_group, ''))",
+                "priority": "COALESCE(priority, 0)",
                 "searches": "COALESCE(times_searched, 0)",
                 "found": "COALESCE(found_count, 0)",
                 "last_searched": "last_searched_at",
@@ -27780,6 +27798,9 @@ def admin_discovery_lead_pipeline():
             if keyword_source:
                 keyword_where_clauses.append("COALESCE(q.source, '') = ?")
                 keyword_filter_params.append(keyword_source)
+            if keyword_group:
+                keyword_where_clauses.append("COALESCE(q.keyword_group, '') = ?")
+                keyword_filter_params.append(keyword_group)
             if keyword_query:
                 keyword_where_clauses.append("lower(q.keyword) LIKE ?")
                 keyword_filter_params.append(f"%{keyword_query.lower()}%")
@@ -27793,7 +27814,9 @@ def admin_discovery_lead_pipeline():
                 ).fetchone()[0]
                 or 0
             )
-            if keyword_sort == "created_at" and keyword_dir == "asc":
+            if keyword_status == "queued" and not keyword_sort_explicit:
+                keyword_order_sql = "q.priority DESC, q.created_at ASC NULLS LAST, q.id ASC"
+            elif keyword_sort == "created_at" and keyword_dir == "asc":
                 keyword_order_sql = "q.created_at ASC NULLS LAST, q.id ASC"
             else:
                 keyword_order_sql = (
@@ -27803,12 +27826,15 @@ def admin_discovery_lead_pipeline():
             keyword_rows = conn.execute(
                 f"""
                 WITH queue_pick_order AS (
-                    SELECT id, ROW_NUMBER() OVER (ORDER BY created_at ASC NULLS LAST, id ASC) AS pick_order
+                    SELECT id, ROW_NUMBER() OVER (
+                        ORDER BY priority DESC, created_at ASC NULLS LAST, id ASC
+                    ) AS pick_order
                     FROM keyword_queue
                     WHERE status = 'queued' AND source = 'manual'
                 )
                 SELECT q.id, q.keyword, q.source, q.status, q.priority, q.times_searched,
-                       q.found_count, q.last_searched_at, q.created_at, pick.pick_order
+                       q.found_count, q.last_searched_at, q.created_at, pick.pick_order,
+                       q.keyword_group
                 FROM keyword_queue q
                 LEFT JOIN queue_pick_order pick ON pick.id = q.id
                 {keyword_where_sql}
@@ -27829,6 +27855,7 @@ def admin_discovery_lead_pipeline():
                     "last_searched_at": _format_datetime_pst(row[7]),
                     "created_at": _format_datetime_pst(row[8]),
                     "pick_order": int(row[9]) if row[9] is not None else None,
+                    "keyword_group": str(row[10] or ""),
                 }
                 for row in keyword_rows
             ]
@@ -28107,6 +28134,8 @@ def admin_discovery_lead_pipeline():
         keyword_sort_explicit=keyword_sort_explicit,
         keyword_status=keyword_status,
         keyword_source=keyword_source,
+        keyword_group=keyword_group,
+        keyword_groups=keyword_groups,
         keyword_query=keyword_query,
         keyword_filtered_total=keyword_filtered_total,
         keyword_displayed_count=keyword_displayed_count,
