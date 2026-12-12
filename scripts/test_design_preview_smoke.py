@@ -601,9 +601,11 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
         )
         assert sticky["scrollTop"] > 0, sticky
         assert abs(sticky["after"] - sticky["before"]) <= 1, sticky
+        scrolled_box = editor.bounding_box()
+        assert scrolled_box, "Scrolled trim editor has no screenshot bounds"
         page.screenshot(
             path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-scrolled.png"),
-            clip=editor_box,
+            clip=scrolled_box,
         )
 
     page.evaluate(
