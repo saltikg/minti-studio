@@ -27378,9 +27378,10 @@ def admin_discovery_lead_pipeline():
                     str(row[0])
                     for row in conn.execute(
                         """
-                        SELECT DISTINCT keyword_group
+                        SELECT keyword_group
                         FROM keyword_queue
                         WHERE keyword_group IS NOT NULL AND trim(keyword_group) <> ''
+                        GROUP BY keyword_group
                         ORDER BY lower(keyword_group), keyword_group
                         """
                     ).fetchall()
