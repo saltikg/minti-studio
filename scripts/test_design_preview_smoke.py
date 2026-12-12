@@ -591,48 +591,7 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
         )
         page.wait_for_timeout(150)
         def capture_trim_frame(filename: str) -> None:
-            page.evaluate(
-                """async () => {
-                  document.querySelector('[data-trim-smoke-clone]')?.remove();
-                  const original = document.querySelector(
-                    "[data-trim-focused-smoke-target='1'] [data-clip-text-trim-editor]");
-                  const originalFixed = original.querySelector('[data-clip-trim-fixed]');
-                  const originalScroll = original.querySelector('[data-clip-trim-scroll]');
-                  const clone = document.createElement('div');
-                  const cloneFixed = originalFixed.cloneNode(true);
-                  const cloneScroll = originalScroll.cloneNode(true);
-                  const originalRect = original.getBoundingClientRect();
-                  const fixedHeight = originalFixed.getBoundingClientRect().height;
-                  clone.dataset.trimSmokeClone = '1';
-                  clone.style.position = 'fixed';
-                  clone.style.inset = '0 auto auto 0';
-                  clone.style.width = `${originalRect.width}px`;
-                  clone.style.height = `${originalRect.height}px`;
-                  clone.style.zIndex = '2147483647';
-                  clone.style.background = 'rgb(15, 23, 42)';
-                  clone.style.border = '1px solid rgba(148, 163, 184, 0.18)';
-                  clone.style.borderRadius = '10px';
-                  clone.style.overflow = 'hidden';
-                  cloneFixed.style.position = 'absolute';
-                  cloneFixed.style.inset = '0 0 auto 0';
-                  cloneFixed.style.height = `${fixedHeight}px`;
-                  cloneScroll.style.position = 'absolute';
-                  cloneScroll.style.inset = `${fixedHeight}px 0 0 0`;
-                  clone.append(cloneFixed, cloneScroll);
-                  document.body.appendChild(clone);
-                  cloneScroll.scrollTop = originalScroll.scrollTop;
-                  await new Promise(resolve => requestAnimationFrame(resolve));
-                  clone.scrollTop = 0;
-                }""",
-            )
-            clone = page.locator('[data-trim-smoke-clone]')
-            clone_box = clone.bounding_box()
-            assert clone_box, "trim screenshot clone has no bounding box"
-            page.screenshot(
-                path=str(TRIM_FOCUSED_SMOKE_DIR / filename),
-                clip=clone_box,
-            )
-            clone.evaluate("node => node.remove()")
+            editor.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / filename))
 
         capture_trim_frame("trim-focused-open.png")
         sticky = page.evaluate(
