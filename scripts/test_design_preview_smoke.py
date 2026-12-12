@@ -30,6 +30,10 @@ from app.video_shorts.services.db import get_db_readonly
 VIEWPORTS = ((1280, 720), (1920, 1080), (2560, 1440))
 DPRS = (1, 2)
 SPLIT_FRAME_DIR = Path(os.environ["SPLIT_CAPTION_SMOKE_DIR"]) if os.environ.get("SPLIT_CAPTION_SMOKE_DIR") else None
+TRIM_FOCUSED_SMOKE_DIR = (
+    Path(os.environ["TRIM_FOCUSED_SMOKE_DIR"])
+    if os.environ.get("TRIM_FOCUSED_SMOKE_DIR") else None
+)
 
 
 @contextmanager
@@ -61,10 +65,19 @@ def _close_safely(resource) -> None:
         pass
 
 
-def _admin_video_context(video_id: int | None) -> tuple[int, str, str]:
+def _admin_video_context(
+    video_id: int | None,
+    *,
+    allow_customer_scope: bool = False,
+) -> tuple[int, str, str]:
+    if allow_customer_scope and video_id is None:
+        raise RuntimeError("--allow-customer-scope requires an explicit --video-id")
     conn = get_db_readonly()
     try:
         where = "AND v.id = ?" if video_id is not None else ""
+        role_where = "" if allow_customer_scope else (
+            "AND lower(COALESCE(u.role, '')) IN ('admin', 'superadmin')"
+        )
         params = [video_id] if video_id is not None else []
         row = conn.execute(
             f"""
@@ -72,8 +85,8 @@ def _admin_video_context(video_id: int | None) -> tuple[int, str, str]:
             FROM youtube_videos v
             JOIN shorts_users u
               ON CAST(u.id AS VARCHAR) = CAST(v.owner_user_id AS VARCHAR)
-            WHERE lower(COALESCE(u.role, '')) IN ('admin', 'superadmin')
-              AND COALESCE(v.transcript_status, '') = 'done'
+            WHERE COALESCE(v.transcript_status, '') = 'done'
+              {role_where}
               {where}
             ORDER BY v.id DESC
             LIMIT 1
@@ -405,7 +418,7 @@ def _assert_make_clip_hook_is_first(page: Page, variant: str) -> None:
 
 def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan: dict) -> None:
     result = page.evaluate(
-        """savedPlan => {
+        """async savedPlan => {
           const forms = Array.from(document.querySelectorAll('[data-edit-title-time-form]'));
           let form = forms.find(candidate => {
             try {
@@ -442,6 +455,8 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             initGenerateV2ClipTitleTimeEditors();
           }
           renderClipTextTrimEditor(form);
+          await Promise.resolve(document.fonts?.ready);
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           const initial = JSON.parse(form.dataset.initialKeepRanges || '[]');
           const initialHook = initial.find(part => part?.role === 'hook');
           const expectedSaved = JSON.parse(form.querySelector('[data-edit-keep-ranges-input]')?.value || '[]');
@@ -454,22 +469,25 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
           const hookCopy = form.querySelector('[data-clip-trim-hook-copy]');
           const focusedWordIndexes = Array.from(form.querySelectorAll('.clip-text-trim-word'))
             .map(word => Number(word.dataset.wordIndex));
-          const expectedIntervals = clipTrimFocusedSentenceIntervals(
+          const expectedIntervals = clipTrimFocusedWordIntervals(
             getGenerateV2WordTimestamps(),
             expectedSaved,
             2,
+            35,
           );
           const expectedFocusedIndexes = getGenerateV2WordTimestamps()
-            .map((word, index) => ({sentence: Number(word.sentence || 0), index}))
-            .filter(item => expectedIntervals.some(interval =>
-              item.sentence >= interval.start && item.sentence <= interval.end))
-            .map(item => item.index);
+            .map((_word, index) => index)
+            .filter(index => expectedIntervals.some(interval =>
+              index >= interval.start && index <= interval.end));
           const editor = form.querySelector('[data-clip-text-trim-editor]');
-          const firstKept = form.querySelector(".clip-text-trim-word[data-normal-kept='1']");
-          const firstKeptInView = !firstKept || (
-            firstKept.getBoundingClientRect().top >= editor.getBoundingClientRect().top
-            && firstKept.getBoundingClientRect().top < editor.getBoundingClientRect().bottom
+          const scrollArea = form.querySelector('[data-clip-trim-scroll]');
+          const firstHighlight = scrollArea?.querySelector(
+            ".clip-text-trim-word.is-hook, .clip-text-trim-word[data-normal-kept='1']",
           );
+          const firstHighlightRatio = firstHighlight && scrollArea
+            ? (firstHighlight.getBoundingClientRect().top - scrollArea.getBoundingClientRect().top)
+              / scrollArea.clientHeight
+            : null;
           const hookCompact = hookToggle?.getAttribute('aria-expanded') === 'false'
             && hookCopy?.classList.contains('d-none');
           const viewToggle = form.querySelector('[data-clip-trim-view-toggle]');
@@ -477,6 +495,34 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
           const fullWordCount = form.querySelectorAll('.clip-text-trim-word').length;
           const fullToggleText = form.querySelector('[data-clip-trim-view-toggle]')?.textContent || '';
           form.querySelector('[data-clip-trim-view-toggle]')?.click();
+          const syntheticWords = Array.from({length: 150}, (_, index) => ({
+            start: index,
+            end: index + 0.5,
+            text: `word${index}${index % 30 === 29 ? '.' : ''}`,
+          }));
+          const syntheticRange = {
+            start: 90,
+            end: 94.5,
+            start_word_index: 90,
+            end_word_index: 94,
+          };
+          const contextCapCase = clipTrimFocusedWordIntervals(
+            syntheticWords,
+            [syntheticRange],
+            2,
+            35,
+          );
+          const overlapCase = clipTrimFocusedWordIntervals(
+            syntheticWords,
+            [syntheticRange, {
+              start: 100,
+              end: 104.5,
+              start_word_index: 100,
+              end_word_index: 104,
+            }],
+            2,
+            35,
+          );
           return {
             planIndex: form.dataset.planIndex,
             initialHook,
@@ -489,11 +535,13 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             expectedFocusedIndexes,
             expectedIntervalCount: expectedIntervals.length,
             gapCount: form.querySelectorAll('[data-clip-trim-gap]').length,
-            firstKeptInView,
+            firstHighlightRatio,
             hookCompact,
             fullWordCount,
             transcriptWordCount: getGenerateV2WordTimestamps().length,
             fullToggleText,
+            contextCapCase,
+            overlapCase,
           };
         }""",
         saved_plan,
@@ -507,10 +555,46 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     assert result["hasRemove"], result
     assert result["focusedWordIndexes"] == result["expectedFocusedIndexes"], result
     assert result["gapCount"] == max(0, result["expectedIntervalCount"] - 1), result
-    assert result["firstKeptInView"], result
+    assert result["firstHighlightRatio"] is not None, result
+    assert 0.15 <= result["firstHighlightRatio"] <= 0.45, result
     assert result["hookCompact"], result
     assert result["fullWordCount"] == result["transcriptWordCount"], result
     assert result["fullToggleText"] == "Back to focused view", result
+    assert result["contextCapCase"] == [{
+        "start": 55,
+        "end": 129,
+        "leadingEllipsis": True,
+        "trailingEllipsis": True,
+    }], result
+    assert len(result["overlapCase"]) == 1, result
+
+    if TRIM_FOCUSED_SMOKE_DIR:
+        TRIM_FOCUSED_SMOKE_DIR.mkdir(parents=True, exist_ok=True)
+        editor = page.locator(
+            f"[data-edit-title-time-form][data-plan-index='{result['planIndex']}'] "
+            "[data-clip-text-trim-editor]"
+        )
+        page.wait_for_timeout(150)
+        editor.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-open.png"))
+        sticky = page.evaluate(
+            """planIndex => {
+              const form = document.querySelector(
+                `[data-edit-title-time-form][data-plan-index='${planIndex}']`);
+              const fixed = form?.querySelector('[data-clip-trim-fixed]');
+              const scroll = form?.querySelector('[data-clip-trim-scroll]');
+              const before = fixed?.getBoundingClientRect().top;
+              if (scroll) scroll.scrollTop = scroll.scrollHeight;
+              return new Promise(resolve => requestAnimationFrame(() => resolve({
+                before,
+                after: fixed?.getBoundingClientRect().top,
+                scrollTop: scroll?.scrollTop || 0,
+              })));
+            }""",
+            result["planIndex"],
+        )
+        assert sticky["scrollTop"] > 0, sticky
+        assert abs(sticky["after"] - sticky["before"]) <= 1, sticky
+        editor.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-scrolled.png"))
 
     page.evaluate(
         """planIndex => {
@@ -1465,9 +1549,13 @@ def run(
     trim_hook_only: bool = False,
     trim_focused_only: bool = False,
     caption_save_only: bool = False,
+    allow_customer_scope: bool = False,
 ) -> None:
     app = create_app()
-    selected_video, user_id, brand_id = _admin_video_context(video_id)
+    selected_video, user_id, brand_id = _admin_video_context(
+        video_id,
+        allow_customer_scope=allow_customer_scope,
+    )
     saved_hook_plan = _latest_saved_hook_plan(selected_video) if hook_only or trim_focused_only else None
     client = app.test_client()
     with client.session_transaction(base_url="http://127.0.0.1") as session:
@@ -1528,6 +1616,8 @@ def main() -> None:
                         help="Run only the trim-view add-hook/save regression")
     parser.add_argument("--trim-focused-only", action="store_true",
                         help="Run only the saved-hook focused trim-view regression")
+    parser.add_argument("--allow-customer-scope", action="store_true",
+                        help="Allow an explicit customer video for read-only focused smoke")
     parser.add_argument("--caption-save-only", action="store_true",
                         help="Run only the auto-layout caption drag/save regression")
     parser.add_argument(
@@ -1539,7 +1629,8 @@ def main() -> None:
     with _hard_timeout(args.timeout_seconds):
         run(args.video_id, args.headed, hook_only=args.hook_only, trim_hook_only=args.trim_hook_only,
             trim_focused_only=args.trim_focused_only,
-            caption_save_only=args.caption_save_only)
+            caption_save_only=args.caption_save_only,
+            allow_customer_scope=args.allow_customer_scope)
 
 
 if __name__ == "__main__":

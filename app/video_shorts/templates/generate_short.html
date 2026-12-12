@@ -3134,15 +3134,32 @@
   }
   .clip-text-trim-editor {
     position: relative;
+    display: flex;
+    flex-direction: column;
     max-height: 230px;
-    overflow: auto;
-    padding: 10px;
+    overflow: hidden;
+    padding: 0;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 10px;
     background: rgba(15, 23, 42, 0.62);
     color: rgba(226, 232, 240, 0.92);
     font-size: 0.86rem;
     line-height: 1.55;
+  }
+  .clip-text-trim-fixed {
+    position: relative;
+    z-index: 2;
+    flex: 0 0 auto;
+    padding: 9px 10px 0;
+    background: rgb(15, 23, 42);
+  }
+  .clip-text-trim-scroll {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 2px 10px 10px;
+    scroll-behavior: auto;
   }
   .clip-text-trim-editor.has-more-before {
     box-shadow: inset 0 24px 18px -22px rgba(94, 234, 212, 0.5);
@@ -3180,7 +3197,7 @@
   .clip-text-trim-hook-block {
     display: grid;
     gap: 6px;
-    margin: 0 0 10px;
+    margin: 0 0 8px;
     padding: 10px;
     border: 1px solid rgba(250, 204, 21, 0.4);
     border-radius: 10px;
@@ -14917,7 +14934,7 @@ const syncGenerateV2KaraokeHighlight = (seconds) => {
       const container = el.closest("[data-generate-v2-text-document], [data-clip-text-trim-editor]");
       return container && container.offsetParent !== null;
     });
-    const container = visibleWord?.closest("[data-generate-v2-text-document], [data-clip-text-trim-editor]");
+    const container = visibleWord?.closest("[data-clip-trim-scroll], [data-generate-v2-text-document], [data-clip-text-trim-editor]");
     if (visibleWord && container) {
       const wordRect = visibleWord.getBoundingClientRect();
       const containerRect = container.getBoundingClientRect();
@@ -15992,43 +16009,66 @@ const updateGenerateV2ClipEditorTranscriptState = (form, { saveFailed = false } 
   }
 };
 
-const loadClipTextTrimContext = (form, direction = "after") => {
-  const editor = form?.querySelector("[data-clip-text-trim-editor]");
-  if (!editor || form.dataset.contextLoading === "1") return;
-  const hasMore = direction === "before" ? form.dataset.hasMoreBefore === "1" : form.dataset.hasMoreAfter === "1";
-  if (!hasMore) return;
-  const key = direction === "before" ? "contextBefore" : "contextAfter";
-  const previousHeight = editor.scrollHeight;
-  const previousTop = editor.scrollTop;
-  form.dataset.contextLoading = "1";
-  form.dataset[key] = String((Number(form.dataset[key] || 3) || 3) + 3);
-  renderClipTextTrimEditor(form, { preserveScroll: true });
-  if (direction === "before") {
-    editor.scrollTop = Math.max(0, editor.scrollHeight - previousHeight + previousTop);
-  } else {
-    editor.scrollTop = previousTop;
-  }
-  window.setTimeout(() => {
-    form.dataset.contextLoading = "0";
-  }, 0);
+const clipTrimRealSentenceIds = (words) => {
+  let sentenceId = 0;
+  return words.map((word) => {
+    const text = String(word?.text || "");
+    const currentId = sentenceId;
+    if (/[.!?]+[\s\"'’”’)}\]]*$/.test(text) || /[\r\n]/.test(text)) {
+      sentenceId += 1;
+    }
+    return currentId;
+  });
 };
 
-const clipTrimFocusedSentenceIntervals = (words, ranges, contextSentences = 2) => {
+const clipTrimFocusedWordIntervals = (
+  words,
+  ranges,
+  contextSentences = 2,
+  maxContextWords = 35,
+) => {
   if (!words.length) return [];
-  const maxSentence = words.reduce((max, word) => Math.max(max, Number(word.sentence || 0)), 0);
+  const sentenceIds = clipTrimRealSentenceIds(words);
   const intervals = normalizeClipKeepRanges(ranges).map((range) => {
     const indexes = Array.from(rangesToWordIndexSet(words, [range]));
     if (!indexes.length) return null;
-    const sentences = indexes.map((index) => Number(words[index]?.sentence || 0));
+    const first = Math.min(...indexes);
+    const last = Math.max(...indexes);
+    const beforeSentenceIds = [];
+    for (let index = first - 1; index >= 0 && beforeSentenceIds.length < contextSentences; index -= 1) {
+      const sentenceId = sentenceIds[index];
+      if (!beforeSentenceIds.includes(sentenceId)) beforeSentenceIds.push(sentenceId);
+    }
+    const afterSentenceIds = [];
+    for (let index = last + 1; index < words.length && afterSentenceIds.length < contextSentences; index += 1) {
+      const sentenceId = sentenceIds[index];
+      if (!afterSentenceIds.includes(sentenceId)) afterSentenceIds.push(sentenceId);
+    }
+    let contextStart = first;
+    while (contextStart > 0 && beforeSentenceIds.includes(sentenceIds[contextStart - 1])) contextStart -= 1;
+    let contextEnd = last;
+    while (contextEnd + 1 < words.length && afterSentenceIds.includes(sentenceIds[contextEnd + 1])) contextEnd += 1;
+    const cappedStart = Math.max(contextStart, first - maxContextWords);
+    const cappedEnd = Math.min(contextEnd, last + maxContextWords);
     return {
-      start: Math.max(0, Math.min(...sentences) - contextSentences),
-      end: Math.min(maxSentence, Math.max(...sentences) + contextSentences),
+      start: cappedStart,
+      end: cappedEnd,
+      leadingEllipsis: cappedStart > contextStart,
+      trailingEllipsis: cappedEnd < contextEnd,
     };
   }).filter(Boolean).sort((left, right) => left.start - right.start);
   return intervals.reduce((merged, interval) => {
     const previous = merged[merged.length - 1];
     if (previous && interval.start <= previous.end + 1) {
-      previous.end = Math.max(previous.end, interval.end);
+      if (interval.start === previous.start) {
+        previous.leadingEllipsis = previous.leadingEllipsis && interval.leadingEllipsis;
+      }
+      if (interval.end > previous.end) {
+        previous.end = interval.end;
+        previous.trailingEllipsis = interval.trailingEllipsis;
+      } else if (interval.end === previous.end) {
+        previous.trailingEllipsis = previous.trailingEllipsis && interval.trailingEllipsis;
+      }
     } else {
       merged.push({ ...interval });
     }
@@ -16044,7 +16084,7 @@ const renderClipTextTrimEditor = (form, options = {}) => {
   const editUrl = document.getElementById("transcript-range-selector")?.dataset.editUrl || "";
   if (!editor || !startInput || !endInput) return;
   const preserveScroll = !!options.preserveScroll;
-  const previousScrollTop = editor.scrollTop;
+  const previousScrollTop = editor.querySelector("[data-clip-trim-scroll]")?.scrollTop || 0;
   const words = getGenerateV2WordTimestamps();
   const keepRanges = getClipKeepRangesFromForm(form, words);
   const hook = keepRanges.find((range) => range.role === "hook") || null;
@@ -16058,14 +16098,20 @@ const renderClipTextTrimEditor = (form, options = {}) => {
     editor.textContent = "Word timestamps are not available for this clip.";
     return;
   }
-  const maxSentenceIndex = words.reduce((max, word) => Math.max(max, Number(word.sentence || 0)), 0);
   const fullTranscript = form.dataset.trimTranscriptView === "full";
-  const focusedIntervals = clipTrimFocusedSentenceIntervals(words, keepRanges, 2);
-  const visibleIntervals = fullTranscript ? [{ start: 0, end: maxSentenceIndex }] : focusedIntervals;
+  const sentenceIds = clipTrimRealSentenceIds(words);
+  const focusedIntervals = clipTrimFocusedWordIntervals(words, keepRanges, 2, 35);
+  const visibleIntervals = fullTranscript ? [{ start: 0, end: words.length - 1 }] : focusedIntervals;
   const expandedGaps = form.__clipTrimExpandedGaps instanceof Set
     ? form.__clipTrimExpandedGaps : new Set();
   form.__clipTrimExpandedGaps = expandedGaps;
-  const fragment = document.createDocumentFragment();
+  const fixed = document.createElement("div");
+  fixed.className = "clip-text-trim-fixed";
+  fixed.dataset.clipTrimFixed = "1";
+  const scrollArea = document.createElement("div");
+  scrollArea.className = "clip-text-trim-scroll";
+  scrollArea.dataset.clipTrimScroll = "1";
+  const transcriptFragment = document.createDocumentFragment();
   const viewToggle = document.createElement("button");
   viewToggle.type = "button";
   viewToggle.className = "clip-text-trim-view-toggle";
@@ -16075,7 +16121,7 @@ const renderClipTextTrimEditor = (form, options = {}) => {
     form.dataset.trimTranscriptView = fullTranscript ? "focused" : "full";
     renderClipTextTrimEditor(form);
   });
-  fragment.appendChild(viewToggle);
+  fixed.appendChild(viewToggle);
   if (hook) {
     const hookBlock = document.createElement("div");
     hookBlock.className = "clip-text-trim-hook-block";
@@ -16154,7 +16200,7 @@ const renderClipTextTrimEditor = (form, options = {}) => {
     actions.append(replayLabel, transitionLabel, remove);
     head.append(summary, actions);
     hookBlock.append(head, copy);
-    fragment.appendChild(hookBlock);
+    fixed.appendChild(hookBlock);
   }
   const appendWord = (word, index) => {
     const span = document.createElement("span");
@@ -16191,7 +16237,13 @@ const renderClipTextTrimEditor = (form, options = {}) => {
         onAfterFailure: () => updateGenerateV2ClipEditorTranscriptState(form, { saveFailed: true }),
       });
     });
-    fragment.appendChild(span);
+    transcriptFragment.appendChild(span);
+  };
+  const appendEllipsis = (position = "leading") => {
+    const ellipsis = document.createElement("span");
+    ellipsis.className = `clip-text-trim-context-ellipsis is-${position}`;
+    ellipsis.textContent = "… ";
+    transcriptFragment.appendChild(ellipsis);
   };
   visibleIntervals.forEach((interval, intervalIndex) => {
     if (intervalIndex > 0) {
@@ -16200,46 +16252,54 @@ const renderClipTextTrimEditor = (form, options = {}) => {
       const gapEnd = interval.start - 1;
       const gapKey = `${gapStart}:${gapEnd}`;
       if (expandedGaps.has(gapKey)) {
-        words.forEach((word, index) => {
-          const sentence = Number(word.sentence || 0);
-          if (sentence >= gapStart && sentence <= gapEnd) appendWord(word, index);
-        });
+        for (let index = gapStart; index <= gapEnd; index += 1) appendWord(words[index], index);
       } else if (gapEnd >= gapStart) {
         const gap = document.createElement("button");
         gap.type = "button";
         gap.className = "clip-text-trim-gap";
         gap.dataset.clipTrimGap = gapKey;
-        const hiddenCount = gapEnd - gapStart + 1;
+        const hiddenCount = new Set(sentenceIds.slice(gapStart, gapEnd + 1)).size;
         gap.textContent = `··· ${hiddenCount} sentence${hiddenCount === 1 ? "" : "s"} hidden · show`;
         gap.addEventListener("click", () => {
           expandedGaps.add(gapKey);
           renderClipTextTrimEditor(form, { preserveScroll: true });
         });
-        fragment.appendChild(gap);
+        transcriptFragment.appendChild(gap);
       }
     }
-    words.forEach((word, index) => {
-      const sentence = Number(word.sentence || 0);
-      if (sentence >= interval.start && sentence <= interval.end) appendWord(word, index);
-    });
+    if (interval.leadingEllipsis) appendEllipsis("leading");
+    for (let index = interval.start; index <= interval.end; index += 1) appendWord(words[index], index);
+    if (interval.trailingEllipsis) appendEllipsis("trailing");
   });
-  editor.replaceChildren(fragment);
-  bindGenerateV2KaraokeInteractionTracking(editor);
+  scrollArea.appendChild(transcriptFragment);
+  editor.replaceChildren(fixed, scrollArea);
+  bindGenerateV2KaraokeInteractionTracking(scrollArea);
   const hasMoreBefore = !fullTranscript && (visibleIntervals[0]?.start || 0) > 0;
   const hasMoreAfter = !fullTranscript
-    && (visibleIntervals[visibleIntervals.length - 1]?.end ?? maxSentenceIndex) < maxSentenceIndex;
+    && (visibleIntervals[visibleIntervals.length - 1]?.end ?? words.length - 1) < words.length - 1;
   form.dataset.hasMoreBefore = hasMoreBefore ? "1" : "0";
   form.dataset.hasMoreAfter = hasMoreAfter ? "1" : "0";
   editor.classList.toggle("has-more-before", hasMoreBefore);
   editor.classList.toggle("has-more-after", hasMoreAfter);
   if (preserveScroll) {
-    editor.scrollTop = previousScrollTop;
+    scrollArea.scrollTop = previousScrollTop;
   } else {
-    const firstKept = editor.querySelector(".clip-text-trim-word[data-normal-kept='1']")
-      || editor.querySelector(".clip-text-trim-word.is-hook");
-    if (firstKept) {
-      editor.scrollTop = Math.max(0, firstKept.offsetTop - 10);
-    }
+    const scrollToken = String((Number(form.dataset.trimScrollToken || 0) + 1));
+    form.dataset.trimScrollToken = scrollToken;
+    const alignFirstHighlight = () => {
+      if (!scrollArea.isConnected || form.dataset.trimScrollToken !== scrollToken) return;
+      const firstHighlight = scrollArea.querySelector(
+        ".clip-text-trim-word.is-hook, .clip-text-trim-word[data-normal-kept='1']",
+      );
+      if (!firstHighlight) return;
+      const scrollRect = scrollArea.getBoundingClientRect();
+      const wordRect = firstHighlight.getBoundingClientRect();
+      const wordTop = scrollArea.scrollTop + wordRect.top - scrollRect.top;
+      scrollArea.scrollTop = Math.max(0, wordTop - (scrollArea.clientHeight / 3));
+    };
+    Promise.resolve(document.fonts?.ready).catch(() => null).then(() => {
+      window.requestAnimationFrame(() => window.requestAnimationFrame(alignFirstHighlight));
+    });
   }
   if (keepRangesInput) {
     keepRangesInput.value = JSON.stringify(keepRanges);
