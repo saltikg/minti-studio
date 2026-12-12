@@ -588,11 +588,11 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                   document.querySelector('[data-trim-smoke-clone]')?.remove();
                   const original = document.querySelector(
                     "[data-trim-focused-smoke-target='1'] [data-clip-text-trim-editor]");
-                  const clone = original.cloneNode(true);
                   const originalFixed = original.querySelector('[data-clip-trim-fixed]');
-                  const cloneFixed = clone.querySelector('[data-clip-trim-fixed]');
                   const originalScroll = original.querySelector('[data-clip-trim-scroll]');
-                  const cloneScroll = clone.querySelector('[data-clip-trim-scroll]');
+                  const clone = document.createElement('div');
+                  const cloneFixed = originalFixed.cloneNode(true);
+                  const cloneScroll = originalScroll.cloneNode(true);
                   const originalRect = original.getBoundingClientRect();
                   const fixedHeight = originalFixed.getBoundingClientRect().height;
                   clone.dataset.trimSmokeClone = '1';
@@ -602,13 +602,17 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                   clone.style.height = `${originalRect.height}px`;
                   clone.style.zIndex = '2147483647';
                   clone.style.background = 'rgb(15, 23, 42)';
+                  clone.style.border = '1px solid rgba(148, 163, 184, 0.18)';
+                  clone.style.borderRadius = '10px';
+                  clone.style.overflow = 'hidden';
                   cloneFixed.style.position = 'absolute';
                   cloneFixed.style.inset = '0 0 auto 0';
                   cloneFixed.style.height = `${fixedHeight}px`;
                   cloneScroll.style.position = 'absolute';
                   cloneScroll.style.inset = `${fixedHeight}px 0 0 0`;
+                  clone.append(cloneFixed, cloneScroll);
                   document.body.appendChild(clone);
-                  if (cloneScroll && originalScroll) cloneScroll.scrollTop = originalScroll.scrollTop;
+                  cloneScroll.scrollTop = originalScroll.scrollTop;
                   await new Promise(resolve => requestAnimationFrame(resolve));
                   clone.scrollTop = 0;
                 }""",
