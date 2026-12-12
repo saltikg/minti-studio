@@ -576,17 +576,36 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             "[data-clip-text-trim-editor]"
         )
         page.wait_for_timeout(150)
-        editor.scroll_into_view_if_needed()
-        editor_box = editor.bounding_box()
-        assert editor_box, "Focused trim editor has no screenshot bounds"
-        page.screenshot(
-            path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-open.png"),
-            clip=editor_box,
-        )
+        def capture_trim_frame(filename: str) -> None:
+            page.evaluate(
+                """planIndex => {
+                  document.querySelector('[data-trim-smoke-clone]')?.remove();
+                  const original = document.querySelector(
+                    `[data-edit-title-time-form][data-plan-index='${planIndex}'] `
+                    + '[data-clip-text-trim-editor]');
+                  const clone = original.cloneNode(true);
+                  const originalScroll = original.querySelector('[data-clip-trim-scroll]');
+                  const cloneScroll = clone.querySelector('[data-clip-trim-scroll]');
+                  clone.dataset.trimSmokeClone = '1';
+                  clone.style.position = 'fixed';
+                  clone.style.inset = '0 auto auto 0';
+                  clone.style.width = `${original.getBoundingClientRect().width}px`;
+                  clone.style.zIndex = '2147483647';
+                  document.body.appendChild(clone);
+                  if (cloneScroll && originalScroll) cloneScroll.scrollTop = originalScroll.scrollTop;
+                }""",
+                result["planIndex"],
+            )
+            clone = page.locator('[data-trim-smoke-clone]')
+            clone.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / filename))
+            clone.evaluate("node => node.remove()")
+
+        capture_trim_frame("trim-focused-open.png")
         sticky = page.evaluate(
             """planIndex => {
               const form = document.querySelector(
                 `[data-edit-title-time-form][data-plan-index='${planIndex}']`);
+              const editor = form?.querySelector('[data-clip-text-trim-editor]');
               const fixed = form?.querySelector('[data-clip-trim-fixed]');
               const scroll = form?.querySelector('[data-clip-trim-scroll]');
               const before = fixed?.getBoundingClientRect().top;
@@ -594,6 +613,8 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
               return new Promise(resolve => requestAnimationFrame(() => resolve({
                 before,
                 after: fixed?.getBoundingClientRect().top,
+                editorTop: editor?.getBoundingClientRect().top,
+                editorScrollTop: editor?.scrollTop || 0,
                 scrollTop: scroll?.scrollTop || 0,
               })));
             }""",
@@ -601,12 +622,9 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
         )
         assert sticky["scrollTop"] > 0, sticky
         assert abs(sticky["after"] - sticky["before"]) <= 1, sticky
-        scrolled_box = editor.bounding_box()
-        assert scrolled_box, "Scrolled trim editor has no screenshot bounds"
-        page.screenshot(
-            path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-scrolled.png"),
-            clip=scrolled_box,
-        )
+        assert sticky["editorScrollTop"] == 0, sticky
+        assert abs(sticky["after"] - sticky["editorTop"]) <= 1, sticky
+        capture_trim_frame("trim-focused-scrolled.png")
 
     page.evaluate(
         """planIndex => {
