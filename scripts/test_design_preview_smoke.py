@@ -1463,11 +1463,12 @@ def run(
     *,
     hook_only: bool = False,
     trim_hook_only: bool = False,
+    trim_focused_only: bool = False,
     caption_save_only: bool = False,
 ) -> None:
     app = create_app()
     selected_video, user_id, brand_id = _admin_video_context(video_id)
-    saved_hook_plan = _latest_saved_hook_plan(selected_video) if hook_only else None
+    saved_hook_plan = _latest_saved_hook_plan(selected_video) if hook_only or trim_focused_only else None
     client = app.test_client()
     with client.session_transaction(base_url="http://127.0.0.1") as session:
         session["vs_user_id"] = user_id
@@ -1480,7 +1481,7 @@ def run(
     with _test_server(app) as base_url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=not headed)
         try:
-            if hook_only or trim_hook_only:
+            if hook_only or trim_hook_only or trim_focused_only:
                 context = browser.new_context(viewport={"width": 1280, "height": 720})
                 page = None
                 try:
@@ -1491,13 +1492,18 @@ def run(
                     _ensure_smoke_active_clip(page)
                     if trim_hook_only:
                         _assert_trim_adds_hook_from_removed_words(page, "trim-hook-only")
+                    elif trim_focused_only:
+                        _assert_saved_hook_trim_preserves_hook(page, "trim-focused-only", saved_hook_plan)
                     else:
                         _assert_make_clip_hook_is_first(page, "hook-only")
                         _assert_saved_hook_trim_preserves_hook(page, "hook-only", saved_hook_plan)
                 finally:
                     _close_safely(page)
                     _close_safely(context)
-                label = "TRIM_HOOK_SMOKE_OK" if trim_hook_only else "HOOK_SMOKE_OK"
+                label = (
+                    "TRIM_HOOK_SMOKE_OK" if trim_hook_only
+                    else ("TRIM_FOCUSED_SMOKE_OK" if trim_focused_only else "HOOK_SMOKE_OK")
+                )
                 print(f"{label} video={selected_video} user={user_id} brand={brand_id}")
                 return
             for width, height in VIEWPORTS:
@@ -1520,6 +1526,8 @@ def main() -> None:
     parser.add_argument("--hook-only", action="store_true", help="Run the Make a Clip hook ordering smoke only")
     parser.add_argument("--trim-hook-only", action="store_true",
                         help="Run only the trim-view add-hook/save regression")
+    parser.add_argument("--trim-focused-only", action="store_true",
+                        help="Run only the saved-hook focused trim-view regression")
     parser.add_argument("--caption-save-only", action="store_true",
                         help="Run only the auto-layout caption drag/save regression")
     parser.add_argument(
@@ -1530,6 +1538,7 @@ def main() -> None:
     args = parser.parse_args()
     with _hard_timeout(args.timeout_seconds):
         run(args.video_id, args.headed, hook_only=args.hook_only, trim_hook_only=args.trim_hook_only,
+            trim_focused_only=args.trim_focused_only,
             caption_save_only=args.caption_save_only)
 
 
