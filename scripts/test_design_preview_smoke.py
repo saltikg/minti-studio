@@ -584,14 +584,24 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                     `[data-edit-title-time-form][data-plan-index='${planIndex}'] `
                     + '[data-clip-text-trim-editor]');
                   const clone = original.cloneNode(true);
+                  const originalFixed = original.querySelector('[data-clip-trim-fixed]');
+                  const cloneFixed = clone.querySelector('[data-clip-trim-fixed]');
                   const originalScroll = original.querySelector('[data-clip-trim-scroll]');
                   const cloneScroll = clone.querySelector('[data-clip-trim-scroll]');
+                  const originalRect = original.getBoundingClientRect();
+                  const fixedHeight = originalFixed.getBoundingClientRect().height;
                   clone.dataset.trimSmokeClone = '1';
                   clone.style.position = 'fixed';
                   clone.style.inset = '0 auto auto 0';
-                  clone.style.width = `${original.getBoundingClientRect().width}px`;
+                  clone.style.width = `${originalRect.width}px`;
+                  clone.style.height = `${originalRect.height}px`;
                   clone.style.zIndex = '2147483647';
                   clone.style.background = 'rgb(15, 23, 42)';
+                  cloneFixed.style.position = 'absolute';
+                  cloneFixed.style.inset = '0 0 auto 0';
+                  cloneFixed.style.height = `${fixedHeight}px`;
+                  cloneScroll.style.position = 'absolute';
+                  cloneScroll.style.inset = `${fixedHeight}px 0 0 0`;
                   document.body.appendChild(clone);
                   if (cloneScroll && originalScroll) cloneScroll.scrollTop = originalScroll.scrollTop;
                   await new Promise(resolve => requestAnimationFrame(resolve));
