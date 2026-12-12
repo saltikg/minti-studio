@@ -576,7 +576,13 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             "[data-clip-text-trim-editor]"
         )
         page.wait_for_timeout(150)
-        editor.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-open.png"))
+        editor.scroll_into_view_if_needed()
+        editor_box = editor.bounding_box()
+        assert editor_box, "Focused trim editor has no screenshot bounds"
+        page.screenshot(
+            path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-open.png"),
+            clip=editor_box,
+        )
         sticky = page.evaluate(
             """planIndex => {
               const form = document.querySelector(
@@ -595,7 +601,10 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
         )
         assert sticky["scrollTop"] > 0, sticky
         assert abs(sticky["after"] - sticky["before"]) <= 1, sticky
-        editor.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-scrolled.png"))
+        page.screenshot(
+            path=str(TRIM_FOCUSED_SMOKE_DIR / "trim-focused-scrolled.png"),
+            clip=editor_box,
+        )
 
     page.evaluate(
         """planIndex => {
