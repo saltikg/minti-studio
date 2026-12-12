@@ -457,6 +457,7 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
           renderClipTextTrimEditor(form);
           await Promise.resolve(document.fonts?.ready);
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          await new Promise(resolve => setTimeout(resolve, 150));
           const initial = JSON.parse(form.dataset.initialKeepRanges || '[]');
           const initialHook = initial.find(part => part?.role === 'hook');
           const expectedSaved = JSON.parse(form.querySelector('[data-edit-keep-ranges-input]')?.value || '[]');
