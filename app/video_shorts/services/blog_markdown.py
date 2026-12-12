@@ -544,12 +544,18 @@ def _cards_html(body: str) -> str:
                 f'{escape(button_label)}<span class="material-symbols-outlined" '
                 'aria-hidden="true">arrow_forward</span></a>'
             )
+        agency_link_html = ""
+        if button_href.rstrip("/") == "/autopilot":
+            agency_link_html = (
+                '<a class="blog-card-agency-link" href="/services/short-form-video-editing">'
+                'How Autopilot compares to an agency</a>'
+            )
         rendered.append(
             f'<article class="blog-card{featured_class}">'
             f'{badge_html}<div class="blog-card-icon"><span class="material-symbols-outlined" '
             f'aria-hidden="true">{material_icon}</span></div>'
             f'<h3>{escape(str(attributes["title"]))}</h3>'
-            f'<div class="blog-card-body">{body_html}</div>{meta_html}{button_html}</article>'
+            f'<div class="blog-card-body">{body_html}</div>{meta_html}{button_html}{agency_link_html}</article>'
         )
     return (
         f'<div class="blog-cards blog-cards--{len(cards)}" data-blog-component="cards">'

@@ -244,6 +244,7 @@ def create_app():
             },
             {
                 "loc": _absolute_public_url("/services/short-form-video-editing"),
+                "lastmod": "2026-12-12T00:00:00+00:00",
             },
             {
                 "loc": _absolute_public_url(url_for("video_shorts_bp.privacy_page")),

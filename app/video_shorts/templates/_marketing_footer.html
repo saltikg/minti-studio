@@ -55,6 +55,7 @@
         <span class="footer-tool-title">Autopilot</span>
         <span class="footer-tool-desc">Short-form video editing from your long videos</span>
       </a>
+      <a class="footer-link" href="/services/short-form-video-editing">Short-form video editing service</a>
       {% if free_tool_enabled %}
         {% set free_tool_is_tr = locale|default('en') == 'tr' or request.path.startswith('/tr/') %}
         <span class="footer-link-disabled">{{ 'Ücretsiz araçlar' if free_tool_is_tr else 'Free tools' }}</span>

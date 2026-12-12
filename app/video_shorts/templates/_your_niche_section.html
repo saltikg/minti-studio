@@ -115,9 +115,9 @@
 
   <div class="niche-wrap">
     <div class="niche-head">
-      <p class="niche-eyebrow">Your niche</p>
-      <h2 id="niche-title">We watch your niche, so you don't have to.</h2>
-      <p>See where you stand, what's taking off, and your version of it — every week.</p>
+      <p class="niche-eyebrow">{{ niche_eyebrow|default('Your niche') }}</p>
+      <h2 id="niche-title">{{ niche_title|default("We watch your niche, so you don't have to.") }}</h2>
+      <p>{{ niche_subtitle|default("See where you stand, what's taking off, and your version of it — every week.") }}</p>
     </div>
 
     <div class="niche-demo">

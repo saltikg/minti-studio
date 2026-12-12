@@ -1,8 +1,10 @@
 {% extends "vs_marketing_base.html" %}
 
-{% set page_title = "Autopilot Short Form Video Editing | Minti Studio" %}
-{% set page_description = "We turn your long videos into captioned vertical Shorts and schedule them for you. Remove or tweak any clip; no editing workflow to manage." %}
+{% set page_title = "Short-Form Video Editing Service That Works Like an Agency | Minti Studio" %}
+{% set page_description = "Our editors turn your long videos into Shorts, agency-style, inside our own tool. You approve every Short. First month free." %}
 {% set faq_items = [
+  ('Is Minti Studio an agency?', 'Minti Studio is a tool. Autopilot is our agency-style service: our editors use the tool to prepare your Shorts, and you approve each one.'),
+  ('Do I need to hire a short-form video editor?', 'No. With Autopilot, our editors handle clip selection, cuts, captions and framing. You only review and approve.'),
   ('What is short-form video editing?', 'Short-form video editing turns useful moments from a longer recording into focused vertical clips. For Minti Studio Autopilot, that includes clip selection, vertical framing, captions, titles, and preparation for your publishing workflow.'),
   ('Can Minti Studio turn my existing YouTube videos into Shorts?', 'Yes. Connect your YouTube channel so Minti Studio can use the long-form videos you already publish as source material for prepared Shorts.'),
   ('Do I need to edit every clip myself?', 'No. Autopilot is the editor-managed path. Minti Studio prepares the clips, captions, framing, and titles. Review, change or remove any Short before it goes live.'),
@@ -29,7 +31,7 @@
     href="{{ autopilot_register_url }}"
     data-minti-cta
     data-cta-location="short_form_service_topnav"
-  >Start Autopilot</a>
+  >Start your free month</a>
 {% endblock %}
 
 {% block extra_styles %}
@@ -124,6 +126,38 @@
       background: radial-gradient(circle at 50% 30%, rgba(43, 179, 163, 0.23), rgba(15, 23, 42, 0.2) 62%, transparent 72%);
       filter: blur(4px);
     }
+    .sf-service-page {
+      --ap-mint: #65ead4;
+      --ap-surface: #0d151d;
+      --ap-ink: #f4f8f8;
+    }
+    .ap-editor-visual {
+      position: relative;
+      min-height: 540px;
+      display: grid;
+      place-items: center;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 30px;
+      background: linear-gradient(rgba(255,255,255,.028) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.028) 1px, transparent 1px), radial-gradient(circle at center, rgba(41,185,165,.12), transparent 52%), #0a1016;
+      background-size: 28px 28px, 28px 28px, auto, auto;
+    }
+    .ap-editor-phone {
+      position: relative;
+      width: 220px;
+      overflow: hidden;
+      border: 7px solid #18242d;
+      border-radius: 28px;
+      background: #121a21;
+      box-shadow: 0 30px 70px rgba(0,0,0,.42);
+    }
+    .ap-editor-phone video { width: 100%; aspect-ratio: 9 / 16; display: block; object-fit: cover; }
+    .ap-editor-phone::after { content: ""; position: absolute; top: 9px; left: 50%; width: 42px; height: 5px; transform: translateX(-50%); border-radius: 99px; background: rgba(4,8,11,.72); }
+    .ap-editor-pill { position: absolute; display: flex; align-items: center; gap: .55rem; padding: .65rem .75rem; border: 1px solid rgba(255,255,255,.11); border-radius: 13px; background: rgba(12,20,27,.92); color: #cad7da; font-size: .76rem; font-weight: 650; box-shadow: 0 18px 34px rgba(0,0,0,.3); }
+    .ap-editor-pill i { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; background: rgba(101,234,212,.1); color: var(--ap-mint); }
+    .ap-editor-pill.is-captions { top: 18%; left: 7%; }
+    .ap-editor-pill.is-brand { top: 29%; right: 5%; }
+    .ap-editor-pill.is-music { bottom: 22%; left: 5%; }
+    .ap-editor-pill.is-title { bottom: 13%; right: 7%; }
     .sf-service-short {
       position: absolute;
       width: min(42%, 170px);
@@ -279,6 +313,9 @@
       border-radius: 26px;
       background: linear-gradient(135deg, rgba(43, 179, 163, 0.11), rgba(15, 23, 42, 0.66));
     }
+    .ap-editor-loop-card { overflow: hidden; margin: 0; border: 1px solid rgba(255,255,255,.09); border-radius: 21px; background: var(--ap-surface); box-shadow: 0 24px 60px rgba(0,0,0,.2); }
+    .ap-editor-loop-card video { width: 100%; aspect-ratio: 16 / 9; display: block; object-fit: cover; background: linear-gradient(145deg,#14202a,#0b1118); }
+    .ap-editor-loop-card figcaption { padding: 1.15rem 1.25rem 1.25rem; color: #edf5f5; font-size: clamp(.95rem,1.8vw,1.08rem); font-weight: 650; text-align: center; }
     .sf-control-preview {
       padding: 1rem;
       border: 1px solid rgba(255, 255, 255, 0.1);
@@ -363,6 +400,13 @@
       line-height: 1.5;
     }
     .sf-compare-list i { color: #5dd8c7; }
+    .sf-agency-table-wrap { overflow-x: auto; border: 1px solid rgba(255,255,255,.1); border-radius: 22px; background: rgba(15,23,42,.56); box-shadow: 0 20px 52px rgba(0,0,0,.17); }
+    .sf-agency-table { width: 100%; min-width: 760px; border-collapse: collapse; color: rgba(226,232,240,.84); }
+    .sf-agency-table th, .sf-agency-table td { padding: 1rem 1.1rem; border-bottom: 1px solid rgba(255,255,255,.08); text-align: left; vertical-align: top; line-height: 1.5; }
+    .sf-agency-table thead th { color: #f8fafc; font-size: .9rem; }
+    .sf-agency-table tbody th { width: 17%; color: #8cf1e1; font-size: .86rem; }
+    .sf-agency-table th:last-child, .sf-agency-table td:last-child { background: rgba(43,179,163,.075); }
+    .sf-agency-table tr:last-child th, .sf-agency-table tr:last-child td { border-bottom: 0; }
     .sf-inline-link,
     .sf-guide-card a {
       color: #78e8d7;
@@ -414,6 +458,12 @@
       background: radial-gradient(circle at 50% 0%, rgba(43, 179, 163, 0.18), rgba(15, 23, 42, 0.7) 62%);
       text-align: center;
     }
+    .ap-final-card { position: relative; overflow: hidden; padding: clamp(3rem,7vw,6rem) 1.5rem; border: 1px solid rgba(101,234,212,.2); border-radius: 32px; background: radial-gradient(circle at 50% 0%,rgba(101,234,212,.18),transparent 46%),linear-gradient(145deg,#101b23,#090e14); text-align: center; }
+    .ap-final-card::after { content: ""; position: absolute; right: -4rem; bottom: -7rem; width: 20rem; height: 20rem; border: 1px solid rgba(101,234,212,.08); border-radius: 50%; box-shadow: 0 0 0 40px rgba(101,234,212,.025),0 0 0 80px rgba(101,234,212,.018); }
+    .ap-final-card h2, .ap-final-card p, .ap-final-card .sf-service-actions { position: relative; z-index: 1; }
+    .ap-final-card h2 { max-width: 820px; margin-inline: auto; }
+    .ap-final-card p { max-width: 520px; margin: 1.1rem auto 0; color: #8fa3ac; font-size: 1.03rem; }
+    .ap-final-card .sf-service-actions { justify-content: center; }
     .sf-final-cta p {
       max-width: 620px;
       margin: 0.9rem auto 0;
@@ -442,6 +492,12 @@
       .sf-service-visual { min-height: 330px; }
       .sf-service-short { width: min(39%, 135px); }
       .sf-service-review-chip { bottom: 1.4rem; }
+      .ap-editor-visual { min-height: 500px; }
+      .ap-editor-pill i { width: 23px; height: 23px; }
+      .ap-editor-pill.is-captions { top: 13%; left: 3%; }
+      .ap-editor-pill.is-brand { top: 25%; right: 2%; }
+      .ap-editor-pill.is-music { bottom: 18%; left: 2%; }
+      .ap-editor-pill.is-title { bottom: 9%; right: 3%; }
     }
   </style>
 {% endblock %}
@@ -451,19 +507,20 @@
     <section class="sf-service-hero">
       <div>
         <p class="sf-service-eyebrow">Minti Studio Autopilot</p>
-        <h1>Autopilot Short Form Video Editing</h1>
-        <p class="sf-service-lede"><strong>You already create the long videos. Minti Studio turns them into Shorts.</strong> Get AI-assisted clip selection, vertical reframing, captions, titles, and publishing preparation without managing every editing step yourself.</p>
+        <h1>Short-form video editing that works like an agency</h1>
+        <p class="sf-service-lede"><strong>You already create the long videos. Our editors turn them into Shorts.</strong> Minti Studio is a tool. Autopilot is the agency-style service on top of it: our editors use Minti's AI to find the moments, check every clip, fix the cuts, then add captions, framing and your branding. You approve every Short before it goes live.</p>
         <div class="sf-service-actions">
           <a class="sf-service-primary" href="/autopilot" data-minti-cta data-cta-location="short_form_service_hero">Explore Autopilot</a>
           <a class="sf-service-secondary" href="{{ free_tool_url }}">Try the DIY clipping tool</a>
-          <p class="sf-service-note">Uses the existing Minti Studio signup and Autopilot onboarding flow.</p>
+          <p class="sf-service-note">No freelancer to find. No agency retainer. First month free.</p>
         </div>
       </div>
-      <div class="sf-service-visual" aria-label="Examples of vertical Shorts prepared from long-form video">
-        <div class="sf-service-short"><img src="{{ url_for('video_shorts_bp.static', filename='img/sample-short-1.png') }}" alt="Example captioned vertical Short" width="180" height="320"></div>
-        <div class="sf-service-short"><img src="{{ url_for('video_shorts_bp.static', filename='img/sample-short-3.png') }}" alt="Example short-form video prepared by Minti Studio" width="180" height="320"></div>
-        <div class="sf-service-short"><img src="{{ url_for('video_shorts_bp.static', filename='img/sample-short-5.png') }}" alt="Example vertically framed Short" width="180" height="320"></div>
-        <div class="sf-service-review-chip"><i class="bi bi-eye" aria-hidden="true"></i> Ready for your review</div>
+      <div class="ap-editor-visual" aria-label="A finished vertical video surrounded by the production details Minti Studio handles">
+        <span class="ap-editor-pill is-captions"><i class="bi bi-badge-cc"></i> Captions</span>
+        <span class="ap-editor-pill is-brand"><i class="bi bi-palette2"></i> Your brand</span>
+        <span class="ap-editor-pill is-music"><i class="bi bi-music-note-beamed"></i> Music</span>
+        <span class="ap-editor-pill is-title"><i class="bi bi-type"></i> Titles</span>
+        <div class="ap-editor-phone"><video autoplay muted loop playsinline preload="metadata" poster="{{ url_for('video_shorts_bp.static', filename='motion/real-short-3.jpg') }}?v=2" aria-label="A finished branded coaching Short with captions"><source src="{{ url_for('video_shorts_bp.static', filename='motion/real-short-3-preview.mp4') }}?v=3" type="video/mp4"></video></div>
       </div>
     </section>
 
@@ -492,7 +549,7 @@
       </div>
       <ol class="sf-steps">
         <li class="sf-step"><h3>Share your YouTube channel</h3><p>Choose the Autopilot path during signup and connect the channel that contains your long-form videos.</p></li>
-        <li class="sf-step"><h3>Minti Studio prepares the Shorts</h3><p>The workflow identifies useful moments and prepares short clips with vertical framing, captions, and titles.</p></li>
+        <li class="sf-step"><h3>Our editors prepare the Shorts</h3><p>Editors pick the strongest moments, fix the cuts, and add vertical framing, captions and titles.</p></li>
         <li class="sf-step"><h3>Review and publish</h3><p>Review, change or remove any Short before it goes live.</p></li>
       </ol>
     </section>
@@ -501,11 +558,11 @@
       <div class="sf-service-section-head is-left">
         <p class="sf-service-eyebrow">What Minti Studio handles</p>
         <h2 id="sf-handles-title">The production steps between recording and publishing</h2>
-        <p class="sf-service-section-copy">Autopilot is a software-led alternative to coordinating a traditional short form video editing agency workflow.</p>
+        <p class="sf-service-section-copy">Everything a short-form video agency does, handled by our editors inside our own tool.</p>
       </div>
       <div class="sf-handles-grid">
         {% for icon, title, copy in [
-          ('stars', 'Promising moment selection', 'AI-assisted analysis helps identify focused moments that can stand on their own.'),
+          ('stars', 'Promising moment selection', "Our editors use Minti's AI to find moments that stand on their own, then choose the best ones."),
           ('scissors', 'Short clip preparation', 'Selected moments are shaped into focused short-form clips.'),
           ('aspect-ratio', 'Vertical reframing', 'Wide source video is prepared for vertical short-form viewing.'),
           ('badge-cc', 'Captions', 'Spoken content is transcribed and turned into readable on-screen captions.'),
@@ -519,10 +576,10 @@
 
     <section class="sf-service-section" aria-labelledby="sf-control-title">
       <div class="sf-control-panel">
-        <div class="sf-control-preview" aria-hidden="true">
-          <div class="sf-control-preview-head"><span>Your prepared Shorts</span><span class="sf-control-status"><i class="bi bi-check-circle-fill"></i> Ready to review</span></div>
-          {% for _ in range(3) %}<div class="sf-control-row"><div class="sf-control-thumb"></div><div class="sf-control-lines"><span></span><span></span><span></span></div></div>{% endfor %}
-        </div>
+        <figure class="ap-editor-loop-card">
+          <video autoplay muted loop playsinline preload="metadata" poster="{{ url_for('video_shorts_bp.static', filename='motion/tab-styles.jpg') }}?v=2" aria-label="Minti Studio caption style editor with a Short preview"><source src="{{ url_for('video_shorts_bp.static', filename='motion/tab-styles.mp4') }}?v=3" type="video/mp4"></video>
+          <figcaption>Your editor does the work. Review, change or remove any Short before it goes live.</figcaption>
+        </figure>
         <div class="sf-control-copy">
           <p class="sf-service-eyebrow">You keep control</p>
           <h2 id="sf-control-title">Autopilot keeps you in control</h2>
@@ -530,6 +587,29 @@
         </div>
       </div>
     </section>
+
+    <section class="sf-service-section" aria-labelledby="sf-agency-title">
+      <div class="sf-service-section-head">
+        <h2 id="sf-agency-title">Freelancer, agency or Autopilot?</h2>
+        <p class="sf-service-section-copy">Three ways to get Shorts made without editing them yourself.</p>
+      </div>
+      <div class="sf-agency-table-wrap">
+        <table class="sf-agency-table">
+          <thead><tr><th scope="col"></th><th scope="col">Freelancer</th><th scope="col">Traditional agency</th><th scope="col">Minti Autopilot</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Finding help</th><td>You search, test and manage</td><td>Contracts and onboarding</td><td>Connect your channel</td></tr>
+            <tr><th scope="row">Who edits</th><td>One person</td><td>A team</td><td>Our editors, using our own tool</td></tr>
+            <tr><th scope="row">Your approval</th><td>Depends on the freelancer</td><td>Rounds of feedback</td><td>Approve or remove every Short before it goes live</td></tr>
+            <tr><th scope="row">Publishing</th><td>Usually yours to do</td><td>Varies</td><td>Scheduled to YouTube and Instagram</td></tr>
+            <tr><th scope="row">Niche insights</th><td>—</td><td>—</td><td>Weekly view of what's working in your niche</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    {% set niche_title = "An agency edits. We also show you what's working in your niche." %}
+    {% set niche_subtitle = "See where you stand, what's taking off, and your version of it — every week." %}
+    {% include "_your_niche_section.html" %}
 
     <section class="sf-service-section" aria-labelledby="sf-compare-title">
       <div class="sf-service-section-head">
@@ -575,11 +655,11 @@
       </div>
     </section>
 
-    <section class="sf-service-section sf-final-cta" aria-labelledby="sf-final-title">
-      <p class="sf-service-eyebrow">Minti Studio Autopilot</p>
-      <h2 id="sf-final-title">Keep making the long videos. Let Minti Studio prepare the Shorts.</h2>
-      <p>Start through the existing Autopilot signup flow and connect the channel you want to repurpose.</p>
-      <div class="sf-service-actions"><a class="sf-service-primary" href="/autopilot" data-minti-cta data-cta-location="short_form_service_final">Explore Autopilot</a></div>
+    <section class="sf-service-section ap-final-card" aria-labelledby="sf-final-title">
+      <p class="sf-service-eyebrow">Ready when you are</p>
+      <h2 id="sf-final-title">Your next upload is all we need.</h2>
+      <p>First month free · No card required · Cancel anytime</p>
+      <div class="sf-service-actions"><a class="sf-service-primary" href="{{ autopilot_register_url }}" data-minti-cta data-cta-location="short_form_service_final">Start your free month <i class="bi bi-arrow-up-right" aria-hidden="true"></i></a></div>
     </section>
   </main>
 {% endblock %}
