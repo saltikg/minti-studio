@@ -618,7 +618,12 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                 }""",
             )
             clone = page.locator('[data-trim-smoke-clone]')
-            clone.screenshot(path=str(TRIM_FOCUSED_SMOKE_DIR / filename))
+            clone_box = clone.bounding_box()
+            assert clone_box, "trim screenshot clone has no bounding box"
+            page.screenshot(
+                path=str(TRIM_FOCUSED_SMOKE_DIR / filename),
+                clip=clone_box,
+            )
             clone.evaluate("node => node.remove()")
 
         capture_trim_frame("trim-focused-open.png")
