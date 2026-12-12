@@ -862,6 +862,52 @@ def test_run_52_fixed_wording_and_template_blocks_do_not_leak_from_revision():
     assert len(blog_pipeline._template_placeholder_issues(leaked_examples)) == 3
 
 
+def test_run_53_normalizes_youtube_fields_and_allows_site_page_links():
+    article = _normalize_article_payload(
+        {
+            "title": "youtube editing guide",
+            "summary": "A youtube summary at https://youtube.com/youtube.",
+            "content_md": "Read the youtube guide at [youtube](https://youtube.com/youtube).",
+            "meta_description": "A youtube description.",
+            "faq": [
+                {
+                    "question": "Who edits youtube Shorts?",
+                    "answer": "A youtube editor. See https://youtube.com/youtube.",
+                }
+            ],
+        }
+    )
+
+    assert article["title"] == "YouTube editing guide"
+    assert article["summary"] == "A YouTube summary at https://youtube.com/youtube."
+    assert article["content_md"].startswith(
+        "Read the YouTube guide at [YouTube](https://youtube.com/youtube)."
+    )
+    assert article["meta_description"] == "A YouTube description."
+    assert article["faq"] == [
+        {
+            "question": "Who edits YouTube Shorts?",
+            "answer": "A YouTube editor. See https://youtube.com/youtube.",
+        }
+    ]
+    assert blog_pipeline._lowercase_youtube_fields(article) == []
+
+    links = " ".join(
+        [
+            "[Pricing](/pricing)",
+            "[Service](https://mintistudio.com/services/short-form-video-editing)",
+        ]
+    )
+    allowed_paths = blog_pipeline._allowed_internal_site_paths([])
+    assert all(
+        blog_pipeline._internal_site_path(url) in allowed_paths
+        for url in blog_pipeline._article_links(links)
+    )
+    reviewer = blog_pipeline._reviewer_prompt("general")
+    for path in blog_pipeline.ALLOWED_INTERNAL_SITE_PATHS:
+        assert path in reviewer
+
+
 def test_run_52_like_final_review_is_clean_and_publishes(monkeypatch):
     state = blog_pipeline.PipelineState(topic={"id": 561}, run_id=None, dry_run=True)
     stale_review = {"total": 85, "blocking_issues": ["Stale issue before revision"], "fixes": []}

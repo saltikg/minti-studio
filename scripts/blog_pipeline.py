@@ -74,6 +74,13 @@ MANIFEST_PATH = LIBRARY_ROOT / "screenshot_manifest.json"
 CONTEXT_ROOT = ROOT / "app" / "video_shorts" / "blog_pipeline"
 COVER_ARCHETYPES_PATH = CONTEXT_ROOT / "style" / "cover_archetypes.md"
 CTA_URL = "https://mintistudio.com/video_shorts/register"
+ALLOWED_INTERNAL_SITE_PATHS = frozenset({
+    "/pricing",
+    "/autopilot",
+    "/tools/youtube-to-shorts",
+    "/services/short-form-video-editing",
+    "/video_shorts/register",
+})
 BASE_URL = (os.getenv("BLOG_PUBLIC_BASE_URL") or "https://mintistudio.com").rstrip("/")
 COMPETITOR_FACTS_PATHS = (
     CONTEXT_ROOT / "competitor_facts.md",
@@ -1098,12 +1105,14 @@ def _normalize_article_payload(article: dict[str, Any], topic: dict[str, Any] | 
     article = dict(article or {})
     if topic and str(topic.get("title") or "").strip():
         article["title"] = str(topic["title"]).strip()
+    article["title"] = _normalize_youtube_brand(str(article.get("title") or ""))
     if not article.get("content_md"):
         article["content_md"] = article.get("content") or article.get("content_markdown")
     if not article.get("summary") and article.get("excerpt"):
         article["summary"] = article.get("excerpt")
     article["slug"] = _slugify(article.get("slug") or article.get("title") or "article")
-    content = str(article.get("content_md") or "")
+    article["summary"] = _normalize_youtube_brand(str(article.get("summary") or ""))
+    content = _normalize_youtube_brand(str(article.get("content_md") or ""))
     content = _strip_leading_title_line(content, str(article.get("title") or ""))
     visuals: list[dict[str, Any]] = []
     for visual in article.get("visuals") or []:
@@ -1122,12 +1131,20 @@ def _normalize_article_payload(article: dict[str, Any], topic: dict[str, Any] | 
         article["meta_title"] = article.get("title") or ""
     if not article.get("meta_description"):
         article["meta_description"] = article.get("summary") or ""
-    article["meta_title"] = re.sub(r"\s+", " ", str(article.get("meta_title") or "")).strip()
-    article["meta_description"] = re.sub(r"\s+", " ", str(article.get("meta_description") or "")).strip()
+    article["meta_title"] = _normalize_youtube_brand(
+        re.sub(r"\s+", " ", str(article.get("meta_title") or "")).strip()
+    )
+    article["meta_description"] = _normalize_youtube_brand(
+        re.sub(r"\s+", " ", str(article.get("meta_description") or "")).strip()
+    )
     article["faq"] = [
         {
-            "question": re.sub(r"\s+", " ", str(item.get("question") or "")).strip(),
-            "answer": re.sub(r"\s+", " ", str(item.get("answer") or "")).strip(),
+            "question": _normalize_youtube_brand(
+                re.sub(r"\s+", " ", str(item.get("question") or "")).strip()
+            ),
+            "answer": _normalize_youtube_brand(
+                re.sub(r"\s+", " ", str(item.get("answer") or "")).strip()
+            ),
         }
         for item in (article.get("faq") or [])
         if isinstance(item, dict)
@@ -1218,6 +1235,7 @@ def _internal_heading_labels(markdown_text: str) -> list[str]:
 def _lowercase_youtube_fields(article: dict[str, Any]) -> list[str]:
     fields = {
         "content_md": article.get("content_md"),
+        "summary": article.get("summary"),
         "meta_title": article.get("meta_title"),
         "meta_description": article.get("meta_description"),
         "faq": "\n".join(
@@ -1245,6 +1263,26 @@ def _without_urls_for_case_check(value: str) -> str:
         text,
     )
     return text
+
+
+URL_CASE_EXCLUSION_RE = re.compile(
+    r"(?i)(?:https?://|www\.)[^\s<>()\[\]{}]+|"
+    r"(?<![\w:/])/(?!/)[^\s<>()\[\]{}]+|"
+    r"\b(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?:/[^\s<>()\[\]{}]*)?"
+)
+
+
+def _normalize_youtube_brand(value: str) -> str:
+    """Normalize the YouTube brand in prose while leaving URL text untouched."""
+    text = str(value or "")
+    parts: list[str] = []
+    cursor = 0
+    for match in URL_CASE_EXCLUSION_RE.finditer(text):
+        parts.append(re.sub(r"\byoutube\b", "YouTube", text[cursor : match.start()], flags=re.I))
+        parts.append(match.group(0))
+        cursor = match.end()
+    parts.append(re.sub(r"\byoutube\b", "YouTube", text[cursor:], flags=re.I))
+    return "".join(parts)
 
 
 def _revision_rejection_reason(previous: dict[str, Any], candidate: dict[str, Any]) -> str | None:
@@ -1637,6 +1675,29 @@ def _internal_link_urls(articles: list[dict[str, Any]]) -> set[str]:
     return {str(article["url"]) for article in articles}
 
 
+def _internal_site_path(url: str) -> str | None:
+    value = str(url or "").strip()
+    if value.startswith("/") and not value.startswith("//"):
+        path = urlparse(value).path
+    else:
+        parsed = urlparse(value)
+        hostname = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or hostname not in {"mintistudio.com", "www.mintistudio.com"}:
+            return None
+        path = parsed.path
+    normalized = "/" + path.lstrip("/")
+    return normalized.rstrip("/") or "/"
+
+
+def _allowed_internal_site_paths(articles: list[dict[str, Any]]) -> set[str]:
+    paths = set(ALLOWED_INTERNAL_SITE_PATHS)
+    for url in _internal_link_urls(articles):
+        path = _internal_site_path(url)
+        if path:
+            paths.add(path)
+    return paths
+
+
 def _canonical_blog_url(slug: str) -> str:
     from app import create_app
     from flask import url_for
@@ -1647,7 +1708,7 @@ def _canonical_blog_url(slug: str) -> str:
 
 
 def _article_links(markdown_text: str) -> list[str]:
-    return re.findall(r"\[[^\]]+\]\((https?://[^)]+)\)", markdown_text or "")
+    return re.findall(r"\[[^\]]+\]\(([^)\s]+)(?:\s+['\"][^'\"]*['\"])?\)", markdown_text or "")
 
 
 def _http_status(url: str, *, timeout: int = 5) -> int | None:
@@ -2226,12 +2287,13 @@ def _code_checks(
             fix_items.append(f"word count {word_count} is outside 700-1300")
     elif word_count < 1100 or word_count > 2000:
         fix_items.append(f"word count {word_count} is outside 1100-2000")
-    allowed_urls = _internal_link_urls(published) | {CTA_URL}
+    allowed_paths = _allowed_internal_site_paths(published)
     for url in _article_links(content):
-        if "mintistudio.com" in url and url not in allowed_urls:
+        internal_path = _internal_site_path(url)
+        if internal_path is not None and internal_path not in allowed_paths:
             blocking_issues.append(f"internal link not in published list: {url}")
-        if "mintistudio.com" in url and "/video_shorts/blog/" in url:
-            status = _http_status(url)
+        if internal_path is not None and internal_path.startswith("/video_shorts/blog/"):
+            status = _http_status(url if url.startswith(("http://", "https://")) else f"{BASE_URL}{url}")
             if status != 200:
                 blocking_issues.append(f"internal blog link returned {status or 'error'}: {url}")
     if SELF_DISCLAIMER_RE.search(content):
@@ -2995,7 +3057,7 @@ Compare syntax is exactly two measurable lines of: icon | value | label | direct
 Each visual must include a short caption, maximum 12 words, suitable for the markdown image title or component caption.
 Visual labels are captions under the media, never Markdown headings. Do not write headings such as "## Screenshot:", "### Screenshot:", or "### Example Short:". For screenshot visuals, put the label in visual.caption; for video visuals, put the description in visual.caption and the pipeline will render it as "Example Short: …" below the video.
 Never use placeholder image text such as "Alt text", "Image", or "Placeholder"; every visual alt must describe the actual visual.
-Use only the supplied published_articles URLs for internal links. Do not invent blog URLs.
+Use only the supplied published_articles URLs for blog links. These site-page links are also allowed, as relative paths or absolute mintistudio.com URLs: /pricing, /autopilot, /tools/youtube-to-shorts, /services/short-form-video-editing, /video_shorts/register. Do not invent blog URLs.
 Never claim anything about Minti Studio unless it is in minti_facts.md.
 Any third-party (competitor) pricing, features, limits, or comparison claims may ONLY use competitor_facts.md. If a competitor detail is not in competitor_facts.md, omit it; never invent or guess competitor pricing or features. You may name and compare competitors when their data is present in competitor_facts.md.
 Do not state prices for Minti Studio or competitors. Compare products on features and workflow only, and link readers to the relevant pricing page for current plan details.
@@ -3031,7 +3093,7 @@ Doctors-cluster safety rule: This post is about growing and operating a channel,
 
 Return JSON with total, scores, blocking_issues, fixes.
 Any deterministic check issue must be copied into blocking_issues.
-Blocking issues regardless of total score: any price mention, including a Minti Studio price, except the required fixed Semrush card meta "Autopilot · first month free"; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not exactly in published_articles, /autopilot, /tools/youtube-to-shorts, or the register CTA {CTA_URL}; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block. The exact fixed wording "Start free with Minti Studio", "Free to start", and "Try the free tool" is approved UI/CTA wording, not a price claim; do not flag it or ask to change it.
+Blocking issues regardless of total score: any price mention, including a Minti Studio price, except the required fixed Semrush card meta "Autopilot · first month free"; a rewritten article title that does not exactly equal topic.title; a meta title over 60 characters; a meta description over 155 characters or ending mid-sentence; more than one product pitch section before the final CTA; Minti Studio self-disclaimers or hedges; any internal link not in published_articles or this site-page allowlist (relative paths or absolute mintistudio.com URLs): /pricing, /autopilot, /tools/youtube-to-shorts, /services/short-form-video-editing, /video_shorts/register; bare IMAGE_n placeholder text; more than {BLOG_MAX_VISUAL_ITEMS} visual items after code repair; invalid flow/compare syntax; compare metric numbers not present in the article prose outside the compare block. The exact fixed wording "Start free with Minti Studio", "Free to start", and "Try the free tool" is approved UI/CTA wording, not a price claim; do not flag it or ask to change it.
 For Semrush posts, 700–1,300 words is the advisory range. The register CTA may appear only once, at the end; a near-top register CTA is blocking. The fixed /autopilot and /tools/youtube-to-shorts card buttons are allowed in the single required :::cards block.
 {image_rule}
 Facts rule: flow/compare text may only describe Minti Studio features that appear in minti_facts.md. Third-party brand features, limits, or workflow claims are allowed only when they match competitor_facts.md. Any price mention is a blocking issue. Do not allow invented metrics, features, platform logos, or unverified third-party brand claims. For Autopilot, use the editor-led workflow and review-before-live description from minti_facts.md.

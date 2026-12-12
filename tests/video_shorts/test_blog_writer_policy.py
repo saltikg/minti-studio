@@ -126,7 +126,7 @@ def test_writer_and_reviewer_prompts_make_policy_blocking():
     assert "near-top register CTA is blocking" in reviewer
 
 
-def test_leading_title_is_removed_and_internal_labels_and_lowercase_youtube_are_blocked(monkeypatch):
+def test_leading_title_is_removed_and_lowercase_youtube_is_normalized(monkeypatch):
     title = "YouTube Shorts Planning Guide"
     article = blog_pipeline._normalize_article_payload(
         {
@@ -156,13 +156,11 @@ def test_leading_title_is_removed_and_internal_labels_and_lowercase_youtube_are_
 
     assert not article["content_md"].startswith(f"# {title}")
     assert "internal section labels are not allowed as headings: Final CTA" in checks["blocking_issues"]
-    capitalization_issue = next(
-        issue for issue in checks["blocking_issues"] if 'must use proper capitalization as "YouTube"' in issue
-    )
-    assert "content_md" in capitalization_issue
-    assert "meta_title" in capitalization_issue
-    assert "meta_description" in capitalization_issue
-    assert "faq" in capitalization_issue
+    assert not any('must use proper capitalization as "YouTube"' in issue for issue in checks["blocking_issues"])
+    assert "Use YouTube to plan" in article["content_md"]
+    assert article["meta_title"] == "YouTube Shorts Planning Guide"
+    assert article["meta_description"] == "Plan YouTube Shorts with a complete workflow."
+    assert article["faq"][0]["question"] == "Can YouTube help?"
 
 
 def test_prompts_forbid_internal_headings_and_lowercase_youtube():
