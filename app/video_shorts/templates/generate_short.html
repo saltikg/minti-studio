@@ -3204,7 +3204,6 @@
     background: rgba(120, 53, 15, 0.2);
     color: #fef3c7;
   }
-  .clip-text-trim-hook-head,
   .clip-text-trim-hook-actions {
     display: flex;
     align-items: center;
@@ -3212,12 +3211,14 @@
     gap: 8px;
   }
   .clip-text-trim-hook-head {
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
     min-width: 0;
   }
   .clip-text-trim-hook-summary {
     display: block;
-    flex: 1 1 0;
     width: 100%;
     max-width: 100%;
     min-width: 0;

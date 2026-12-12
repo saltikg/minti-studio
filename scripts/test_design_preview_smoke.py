@@ -519,11 +519,21 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             && hookToggle.scrollWidth > hookToggle.clientWidth + 1;
           const summaryRect = hookToggle?.getBoundingClientRect();
           const hookHeadRect = hookToggle?.parentElement?.getBoundingClientRect();
+          const hookActionsRect = form.querySelector('.clip-text-trim-hook-actions')
+            ?.getBoundingClientRect();
           const summarySingleLine = !!summaryStyle && !!summaryRect
             && summaryRect.height <= (parseFloat(summaryStyle.lineHeight) || 20) * 1.5;
           const summaryWithinHook = !!summaryRect && !!hookHeadRect
             && summaryRect.left >= hookHeadRect.left - 1
             && summaryRect.right <= hookHeadRect.right + 1;
+          const summaryFullWidth = !!summaryRect && !!hookHeadRect
+            && Math.abs(summaryRect.left - hookHeadRect.left) <= 1
+            && Math.abs(summaryRect.right - hookHeadRect.right) <= 1
+            && summaryRect.width > 40;
+          const controlsOnSecondRow = !!summaryRect && !!hookActionsRect
+            && hookActionsRect.top >= summaryRect.bottom - 1;
+          const summaryPresent = String(hookToggle?.textContent || '').startsWith('⚡ Hook ')
+            && (hookToggle?.clientWidth || 0) > 40;
           const expectedHookText = highlighted
             .map(index => String(getGenerateV2WordTimestamps()[index]?.text || '').trim())
             .filter(Boolean)
@@ -588,6 +598,9 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             summaryOverflowing,
             summarySingleLine,
             summaryWithinHook,
+            summaryFullWidth,
+            controlsOnSecondRow,
+            summaryPresent,
             hookExpanded,
             hookCompact,
             fullWordCount,
@@ -616,6 +629,9 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     assert result["summaryEllipsis"], result
     assert result["summarySingleLine"], result
     assert result["summaryWithinHook"], result
+    assert result["summaryFullWidth"], result
+    assert result["controlsOnSecondRow"], result
+    assert result["summaryPresent"], result
     assert result["hookExpanded"], result
     assert result["hookCompact"], result
     assert result["fullWordCount"] == result["transcriptWordCount"], result
