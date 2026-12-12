@@ -517,6 +517,13 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             && summaryStyle.textOverflow === 'ellipsis';
           const summaryOverflowing = !!hookToggle
             && hookToggle.scrollWidth > hookToggle.clientWidth + 1;
+          const summaryRect = hookToggle?.getBoundingClientRect();
+          const hookHeadRect = hookToggle?.parentElement?.getBoundingClientRect();
+          const summarySingleLine = !!summaryStyle && !!summaryRect
+            && summaryRect.height <= (parseFloat(summaryStyle.lineHeight) || 20) * 1.5;
+          const summaryWithinHook = !!summaryRect && !!hookHeadRect
+            && summaryRect.left >= hookHeadRect.left - 1
+            && summaryRect.right <= hookHeadRect.right + 1;
           const expectedHookText = highlighted
             .map(index => String(getGenerateV2WordTimestamps()[index]?.text || '').trim())
             .filter(Boolean)
@@ -579,6 +586,8 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             initialScrollTop,
             summaryEllipsis,
             summaryOverflowing,
+            summarySingleLine,
+            summaryWithinHook,
             hookExpanded,
             hookCompact,
             fullWordCount,
@@ -605,8 +614,8 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     if result["initialScrollTop"] > 0:
         assert 8 <= result["firstHighlightTop"] <= 30, result
     assert result["summaryEllipsis"], result
-    if result["viewportWidth"] <= 1100:
-        assert result["summaryOverflowing"], result
+    assert result["summarySingleLine"], result
+    assert result["summaryWithinHook"], result
     assert result["hookExpanded"], result
     assert result["hookCompact"], result
     assert result["fullWordCount"] == result["transcriptWordCount"], result
