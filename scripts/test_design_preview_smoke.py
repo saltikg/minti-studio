@@ -578,7 +578,7 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
         page.wait_for_timeout(150)
         def capture_trim_frame(filename: str) -> None:
             page.evaluate(
-                """planIndex => {
+                """async planIndex => {
                   document.querySelector('[data-trim-smoke-clone]')?.remove();
                   const original = document.querySelector(
                     `[data-edit-title-time-form][data-plan-index='${planIndex}'] `
@@ -594,6 +594,7 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
                   clone.style.background = 'rgb(15, 23, 42)';
                   document.body.appendChild(clone);
                   if (cloneScroll && originalScroll) cloneScroll.scrollTop = originalScroll.scrollTop;
+                  await new Promise(resolve => requestAnimationFrame(resolve));
                   clone.scrollTop = 0;
                 }""",
                 result["planIndex"],
