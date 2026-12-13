@@ -296,6 +296,36 @@ def test_human_policy_uses_visual_audience_and_does_not_force_low_share_out(monk
     assert "low share cannot force" in calls[0][0][1].lower()
 
 
+def test_human_judge_forces_brand_channel_out_and_distinguishes_person_led_seller(monkeypatch):
+    outputs = iter([
+        ({"score": 90, "verdict": "IN", "reason": "Topic fit."}, .01),
+        ({"topic_match": 38, "audience_match": 28, "person_format_match": 8,
+          "exclusion_hit": 0, "commercial_marketing": -35, "language": 20,
+          "brand_channel": True, "brand_reason": "Commercial app brand, not a creator.",
+          "reason": "Commercial app."}, .02),
+    ])
+    monkeypatch.setattr(niche_judges, "_judge", lambda *args, **kwargs: next(outputs))
+    brand = niche_judges._run_judges(
+        _channel(), _identity(), settings={"review_policy_version": "human_v2"},
+    )
+    assert brand["final_verdict"] == "OUT"
+    assert brand["brand_channel"] is True
+    assert "Brand channel" in brand["decision_reason"]
+
+    outputs = iter([
+        ({"score": 90, "verdict": "IN", "reason": "Person-led fit."}, .01),
+        ({"topic_match": 38, "audience_match": 28, "person_format_match": 8,
+          "exclusion_hit": 0, "commercial_marketing": -5, "language": 20,
+          "brand_channel": False, "brand_reason": "Person-led creator with a side program.",
+          "reason": "Person-led."}, .02),
+    ])
+    creator = niche_judges._run_judges(
+        _channel(), _identity(), settings={"review_policy_version": "human_v2"},
+    )
+    assert creator["final_verdict"] == "IN"
+    assert creator["brand_channel"] is False
+
+
 def test_text_policy_does_not_receive_admin_calibration_examples(monkeypatch):
     seen = []
 

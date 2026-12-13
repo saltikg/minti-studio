@@ -140,12 +140,50 @@ def test_approval_recommendation_uses_new_judge_verdict_and_stale_audit():
     ) == "needs_decision"
 
 
+def test_reject_recommendation_requires_explicit_approval_override_reason():
+    try:
+        niche_auditor._approval_override_values("approve", "reject")
+    except niche_auditor.NicheAuditError as exc:
+        assert "explicit override" in str(exc).lower()
+    else:
+        raise AssertionError("Reject recommendations must not be approved silently")
+    assert niche_auditor._approval_override_values(
+        "approve", "reject", override=True, override_reason="Known peer exception.",
+    ) == (True, "Known peer exception.")
+    assert niche_auditor._approval_override_values("approve", "approve") == (False, None)
+
+
+def test_auditor_forces_brand_channel_to_fail_but_allows_person_led_seller(monkeypatch):
+    monkeypatch.setattr(niche_auditor, "_channel_input", lambda *_args: _channel())
+    monkeypatch.setattr(
+        niche_visual_evidence, "visual_evidence",
+        lambda _channel: {"summary": {}, "model": "vision", "cost_usd": 0},
+    )
+    outputs = iter([
+        ({"verdict": "PASS", "failed_check": "none", "reason": "Topic fit.",
+          "brand_channel": True, "brand_reason": "Paid app brand, not a person-led creator.",
+          "outreach": {"individual_creator": False, "person_type_ok": False, "reason": "Brand."}}, .01),
+        ({"verdict": "PASS", "failed_check": "none", "reason": "Topic fit.",
+          "brand_channel": False, "brand_reason": "Person-led creator with a side course.",
+          "outreach": {"individual_creator": True, "person_type_ok": True, "reason": "Creator."}}, .01),
+    ])
+    monkeypatch.setattr(niche_auditor, "_judge", lambda *args, **kwargs: next(outputs))
+    brand = niche_auditor._audit_channel("UCbrand", {}, policy_version="human_v2")
+    creator = niche_auditor._audit_channel("UCcreator", {}, policy_version="human_v2")
+    assert brand["verdict"] == "FAIL"
+    assert brand["failed_check"] == "exclusion"
+    assert brand["brand_channel"] is True
+    assert creator["verdict"] == "PASS"
+    assert creator["brand_channel"] is False
+
+
 def test_approval_queue_marks_old_audit_stale_and_keeps_versions():
     class Result:
         def fetchall(self):
             return [(
                 "UCtest", "Test channel", 12000, "mid", .6, 88, "passed", "Old audit",
                 True, True, True, False, True, 1, 2, "OUT", "New judge reason", 2,
+                True, "Commercial app brand.",
             )]
 
     class Connection:
@@ -163,6 +201,7 @@ def test_approval_queue_marks_old_audit_stale_and_keeps_versions():
     assert queue[0]["audit_is_stale"] is True
     assert queue[0]["audit_identity_version"] == 1
     assert queue[0]["judge_identity_version"] == 2
+    assert queue[0]["brand_channel"] is True
     assert "audit_run.identity_version" in connection.sql
     assert "COALESCE(judge_run.run_type,'')<>'test'" in connection.sql
 

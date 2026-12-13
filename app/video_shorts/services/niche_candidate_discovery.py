@@ -579,11 +579,11 @@ def _insert_auto_channel(
                  classification_status,classification_title_count,channel_type,added_by,
                  added_at,origin,role,size_tier,fit_score,fit_reason,fit_model_version,pending_audit,discovery_source,
                  audit_status,audit_failed_check,audit_reason,audit_run_id,audit_override,approval_status,
-                 outreach_brand_or_clinic)
+                 outreach_brand_or_clinic,brand_channel,brand_channel_reason)
                VALUES (?,?,?,?,?,'none','yes','real_person','',?,0,0,NULL,NULL,?,FALSE,'',CURRENT_TIMESTAMP,
                        'customer',?,0,'individual',?,0,FALSE,TRUE,'',?,'','customer','classified',0,NULL,
                        'admin',CURRENT_TIMESTAMP,'auto',NULL,?,?,?,?,TRUE,?,'pending',NULL,NULL,NULL,FALSE,
-                       'pending',?)
+                       'pending',?,?,?)
                ON CONFLICT(niche_id,youtube_channel_id,snapshot_date) DO UPDATE SET
                  title=EXCLUDED.title,subscriber_count=EXCLUDED.subscriber_count,source=EXCLUDED.source,
                  on_topic_share=EXCLUDED.on_topic_share,reclass_reason=EXCLUDED.reclass_reason,
@@ -591,13 +591,15 @@ def _insert_auto_channel(
                  fit_reason=EXCLUDED.fit_reason,fit_model_version=EXCLUDED.fit_model_version,
                  pending_audit=TRUE,discovery_source=EXCLUDED.discovery_source,audit_status='pending',
                  approval_status='pending',outreach_brand_or_clinic=EXCLUDED.outreach_brand_or_clinic,
+                 brand_channel=EXCLUDED.brand_channel,brand_channel_reason=EXCLUDED.brand_channel_reason,
                  audit_failed_check=NULL,audit_reason=NULL,audit_run_id=NULL,
                  updated_at=CURRENT_TIMESTAMP""",
             [niche_id, channel["channel_id"], snapshot, channel["name"],
              f"https://youtube.com/channel/{channel['channel_id']}", channel["subscribers"],
              f"growth_{source}", result.get("on_topic_share"), result.get("decision_reason"),
              channel.get("country") or "", tier, score, result.get("decision_reason"),
-             f"identity-v{identity_version}:stage3", source, _outreach_brand_or_clinic(channel)],
+             f"identity-v{identity_version}:stage3", source, _outreach_brand_or_clinic(channel),
+             bool(result.get("brand_channel")), result.get("brand_channel_reason") or None],
         )
         conn.commit()
     except Exception:

@@ -132,10 +132,14 @@ def _audit_channel(
         "Shorts-only channels are valid peer "
         "members and must not fail merely because they lack long-form videos; use the supplied Shorts as the "
         "content evidence in that case. Do not create additional checks from the identity format field. "
-        + human_rule + " Use PASS only when all checks pass, "
+        + human_rule + " Independently set brand_channel=true only when the channel itself is presented as a "
+        "product, app, program, clinic, course, or company brand rather than a person-led creator. A person-led "
+        "creator who sells a program, book, clinic service, or course on the side is not a brand channel. A true "
+        "brand_channel must FAIL membership under the commercial exclusion. Use PASS only when all checks pass, "
         "FAIL when a check clearly fails, and UNSURE when the evidence is genuinely insufficient or mixed. "
         "Return JSON only: {\"verdict\":\"PASS|FAIL|UNSURE\",\"failed_check\":"
         "\"primary_focus|exclusion|language|evidence|none\",\"reason\":\"one concise line\","
+        "\"brand_channel\":true|false,\"brand_reason\":\"one concise line\","
         "\"outreach\":{\"individual_creator\":true|false|null,\"person_type_ok\":true|false|null,"
         "\"reason\":\"one concise line\"}}.",
         {
@@ -162,18 +166,27 @@ def _audit_channel(
     verdict = str(payload.get("verdict") or "").strip().upper()
     if verdict not in AUDIT_VERDICTS:
         raise NicheAuditError(f"Auditor returned invalid verdict: {verdict or 'empty'}")
+    brand_channel = bool(payload.get("brand_channel") is True)
+    brand_reason = _clean_reason(payload.get("brand_reason")) if brand_channel else ""
     failed_check = str(payload.get("failed_check") or "none").strip().lower()[:80]
     if failed_check not in AUDIT_CHECKS:
         raise NicheAuditError(f"Auditor returned invalid failed_check: {failed_check or 'empty'}")
     if verdict == "PASS":
         failed_check = "none"
+    if brand_channel:
+        verdict = "FAIL"
+        failed_check = "exclusion"
+        payload["reason"] = (
+            f"Brand channel: {brand_reason}"
+            if brand_reason else "Brand channel: commercial product, app, program, clinic, course, or company brand."
+        )
     outreach_payload = payload.get("outreach") if isinstance(payload.get("outreach"), dict) else {}
     individual_creator = outreach_payload.get("individual_creator")
     person_type_ok = outreach_payload.get("person_type_ok")
     size_ok = 1000 <= int(channel.get("subscribers") or 0) <= 100000
     brand_or_clinic = bool(_BRAND_OR_CLINIC_RE.search(str(channel.get("name") or "")))
     outreach_eligible = bool(
-        verdict == "PASS" and individual_creator is True and person_type_ok is True
+        verdict == "PASS" and not brand_channel and individual_creator is True and person_type_ok is True
         and size_ok and not brand_or_clinic and evidence["active"]
     )
     return {
@@ -184,6 +197,7 @@ def _audit_channel(
         "visual_evidence": visual.get("summary") or {},
         "visual_model": visual.get("model"),
         "visual_cost_usd": float(visual.get("cost_usd") or 0),
+        "brand_channel": brand_channel, "brand_channel_reason": brand_reason,
         "latency_seconds": time.monotonic() - started,
         "outreach": {
             "individual_creator": individual_creator if isinstance(individual_creator, bool) else None,
@@ -235,8 +249,9 @@ def _save_result(run_id: str, niche_id: Any, expected_label: str | None, result:
                 reason,evidence_format,subscriber_count,last_upload_at,model,cost_usd,latency_seconds,
                 outreach_individual_creator,outreach_person_type_ok,outreach_size_ok,
                 outreach_brand_or_clinic,outreach_eligible,outreach_reason,
-                visual_evidence_json,visual_model,visual_cost_usd,activity_ok)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?)""",
+                visual_evidence_json,visual_model,visual_cost_usd,activity_ok,
+                brand_channel,brand_channel_reason)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?,?)""",
             [run_id, niche_id, channel["channel_id"], channel["name"], expected_label,
              result["verdict"], result["failed_check"], result["reason"], evidence["format"],
              channel.get("subscribers"), evidence.get("last_upload_at"), result["model"],
@@ -244,7 +259,8 @@ def _save_result(run_id: str, niche_id: Any, expected_label: str | None, result:
              outreach.get("individual_creator"), outreach.get("person_type_ok"), outreach.get("size_ok"),
              outreach.get("brand_or_clinic"), outreach.get("eligible"), outreach.get("reason"),
              json.dumps(result.get("visual_evidence") or {}), result.get("visual_model"),
-             float(result.get("visual_cost_usd") or 0), bool(result.get("activity_ok"))],
+             float(result.get("visual_cost_usd") or 0), bool(result.get("activity_ok")),
+             bool(result.get("brand_channel")), result.get("brand_channel_reason") or None],
         )
         conn.commit()
     except Exception:
@@ -386,14 +402,20 @@ def _execute(niche_id: Any, run_id: str, scope: str, growth_revision: int | None
             result_rows = conn.execute(
                 """SELECT youtube_channel_id,verdict,failed_check,reason,
                           outreach_individual_creator,outreach_person_type_ok,outreach_size_ok,
-                          outreach_brand_or_clinic,outreach_eligible
+                          outreach_brand_or_clinic,outreach_eligible,brand_channel,brand_channel_reason
                    FROM niche_channel_audits WHERE run_id=?""",
                 [run_id],
             ).fetchall()
             for (channel_id, verdict, failed_check, reason, individual_creator, person_type_ok,
-                 outreach_size_ok, brand_or_clinic, outreach_eligible) in result_rows:
+                 outreach_size_ok, brand_or_clinic, outreach_eligible, brand_channel,
+                 brand_channel_reason) in result_rows:
                 outreach_values = [individual_creator, person_type_ok, outreach_size_ok,
                                    brand_or_clinic, outreach_eligible]
+                conn.execute(
+                    """UPDATE niche_channels SET brand_channel=?,brand_channel_reason=?
+                       WHERE niche_id=? AND youtube_channel_id=?""",
+                    [bool(brand_channel), brand_channel_reason, niche_id, channel_id],
+                )
                 approval = conn.execute(
                     "SELECT COALESCE(approval_status,'') FROM niche_channels WHERE niche_id=? AND youtube_channel_id=? LIMIT 1",
                     [niche_id, channel_id],
@@ -658,6 +680,41 @@ def approval_recommendation(
     return "approve" if audit == "passed" else "needs_decision"
 
 
+def _approval_override_values(
+    decision: str, recommendation: str, *, override: bool = False,
+    override_reason: str = "",
+) -> tuple[bool, str | None]:
+    """Require an explicit, explained override before approving a reject recommendation."""
+    if decision != "approve" or recommendation != "reject":
+        return False, None
+    reason = _clean_reason(override_reason)
+    if not override or not reason:
+        raise NicheAuditError(
+            "Approving a Recommend: Reject channel requires an explicit override and reason."
+        )
+    return True, reason
+
+
+def _latest_channel_recommendation(conn: Any, niche_id: Any, channel_id: str) -> str:
+    row = conn.execute(
+        """SELECT judgment.final_verdict,nc.audit_status
+             FROM niche_channels nc
+             LEFT JOIN niche_channel_judgments judgment ON judgment.id=(
+                  SELECT newer.id FROM niche_channel_judgments newer
+                  LEFT JOIN niche_judge_runs judge_run ON judge_run.id=newer.run_id
+                  WHERE newer.niche_id=nc.niche_id
+                    AND newer.youtube_channel_id=nc.youtube_channel_id
+                    AND COALESCE(judge_run.run_type,'')<>'test'
+                  ORDER BY newer.identity_version DESC,newer.created_at DESC,newer.id DESC LIMIT 1)
+            WHERE nc.niche_id=? AND nc.youtube_channel_id=?
+            ORDER BY nc.snapshot_date DESC LIMIT 1""",
+        [niche_id, channel_id],
+    ).fetchone()
+    if not row:
+        return "needs_decision"
+    return approval_recommendation(str(row[0] or ""), str(row[1] or ""))
+
+
 def recommended_approval_rows(rows: list[dict[str, Any]], decision: str) -> list[dict[str, Any]]:
     expected = "approve" if decision == "approve" else "reject"
     return [row for row in rows if str(row.get("recommendation") or "") == expected]
@@ -674,7 +731,8 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
                   COALESCE(NULLIF(judgment.judge_c_reason,''),NULLIF(judgment.judge_b_reason,''),
                            NULLIF(judgment.judge_a_reason,''),NULLIF(judgment.decision_reason,''),''),
                   (SELECT MAX(ni.version) FROM niche_identity ni
-                    WHERE ni.niche_id=nc.niche_id)
+                    WHERE ni.niche_id=nc.niche_id),COALESCE(nc.brand_channel,FALSE),
+                  COALESCE(nc.brand_channel_reason,'')
            FROM niche_channels nc
            LEFT JOIN niche_audit_runs audit_run ON audit_run.id=nc.audit_run_id
            LEFT JOIN niche_channel_judgments judgment ON judgment.id=(
@@ -716,12 +774,14 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
             "judge_identity_version": judge_version, "judge_verdict": judge_verdict,
             "judge_reason": str(row[16] or ""), "latest_identity_version": latest_version,
             "audit_is_stale": audit_is_stale, "recommendation": recommendation,
+            "brand_channel": bool(row[18]), "brand_channel_reason": str(row[19] or ""),
         })
     return queue
 
 
 def decide_approval(
     niche_id: Any, channel_ids: list[str], decision: str, user_id: str, *, reason: str = "",
+    override: bool = False, override_reason: str = "",
 ) -> int:
     if decision not in {"approve", "reject"}:
         raise NicheAuditError("Unknown approval decision.")
@@ -740,14 +800,19 @@ def decide_approval(
             if not row:
                 continue
             approved = decision == "approve"
+            recommendation = _latest_channel_recommendation(conn, niche_id, channel_id)
+            did_override, stored_override_reason = _approval_override_values(
+                decision, recommendation, override=override, override_reason=override_reason,
+            )
             conn.execute(
                 """UPDATE niche_channels SET approval_status=?,approval_decided_at=CURRENT_TIMESTAMP,
                           approval_decided_by_user_id=?,pending_audit=FALSE,admin_exclude=?,admin_include=?,
+                          approval_override=?,approval_override_reason=?,
                           exclude_reason=CASE WHEN ? THEN '' ELSE 'Rejected in niche approval' END,
                           updated_at=CURRENT_TIMESTAMP
                    WHERE niche_id=? AND youtube_channel_id=?""",
                 ["approved" if approved else "rejected", user_id, not approved, approved,
-                 approved, niche_id, channel_id],
+                 did_override, stored_override_reason, approved, niche_id, channel_id],
             )
             review_reason = _clean_reason(reason) or (
                 "Approved by admin" if approved else "Rejected by admin"
@@ -772,7 +837,7 @@ def decide_approval(
 
 def apply_admin_review(
     niche_id: Any, channel_id: str, decision: str, reason: str, user_id: str,
-    *, source: str = "admin_review",
+    *, source: str = "admin_review", override: bool = False, override_reason: str = "",
 ) -> bool:
     """Record an explicit admin decision even when the channel is no longer pending."""
     if decision not in {"approve", "reject"}:
@@ -789,14 +854,19 @@ def apply_admin_review(
         if not exists:
             return False
         approved = decision == "approve"
+        recommendation = _latest_channel_recommendation(conn, niche_id, channel_id)
+        did_override, stored_override_reason = _approval_override_values(
+            decision, recommendation, override=override, override_reason=override_reason,
+        )
         conn.execute(
             """UPDATE niche_channels SET approval_status=?,approval_decided_at=CURRENT_TIMESTAMP,
                       approval_decided_by_user_id=?,pending_audit=FALSE,admin_exclude=?,admin_include=?,
+                      approval_override=?,approval_override_reason=?,
                       exclude_reason=CASE WHEN ? THEN '' ELSE 'Rejected in niche approval' END,
                       updated_at=CURRENT_TIMESTAMP
                WHERE niche_id=? AND youtube_channel_id=?""",
             ["approved" if approved else "rejected", user_id, not approved, approved,
-             approved, niche_id, channel_id],
+             did_override, stored_override_reason, approved, niche_id, channel_id],
         )
         conn.execute(
             """INSERT INTO niche_labels

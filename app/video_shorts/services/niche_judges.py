@@ -347,7 +347,10 @@ def _run_judges(
             "and no identity exclusion. Topic share is a signal, never a hard gate in either direction. Score and "
             "return JSON only with topic_match 0-40, audience_match 0-30, person_format_match 0-10, "
             "exclusion_hit -40 to 0, commercial_marketing -40 to 0, language exactly 0 or 20, verdict IN or OUT, "
-            "and a one-line reason. Total 60+ is IN only when audience_match is at least 15 and "
+            "brand_channel true or false, brand_reason, and a one-line reason. brand_channel is true only when "
+            "the channel itself is presented as a product, app, program, clinic, course, or company brand rather "
+            "than a person-led creator. A person-led creator who sells a program, book, or service on the side is "
+            "not a brand channel. Total 60+ is IN only when audience_match is at least 15 and "
             "commercial_marketing is greater than -30; otherwise OUT. Use same-niche admin examples only as "
             "calibration. Do not consider subscriber size or activity."
         )
@@ -359,6 +362,8 @@ def _run_judges(
     format_score = _bounded(b.get("person_format_match"), 0, 10 if human_review else 30)
     exclusion_score = _bounded(b.get("exclusion_hit"), -40 if human_review else -50, 0)
     commercial_score = _bounded(b.get("commercial_marketing"), -40, 0) if human_review else 0
+    brand_channel = bool(b.get("brand_channel") is True) if human_review else False
+    brand_reason = _clean_reason(b.get("brand_reason")) if brand_channel else ""
     language_score = 20 if _bounded(b.get("language"), 0, 20) >= 20 else 0
     b_score = max(0, min(100, topic_score + audience_score + format_score + exclusion_score + commercial_score + language_score))
     b_verdict = "IN" if b_score >= 60 and (not human_review or (audience_score >= 15 and commercial_score > -30)) else "OUT"
@@ -374,7 +379,12 @@ def _run_judges(
         "model_a": MODEL_A, "model_b": MODEL_B, "model_c": None,
         "on_topic_share": on_topic_share, "title_topic_results": topic_results or [],
         "decision_reason": "", "cost_usd": cost_a + cost_b,
+        "brand_channel": brand_channel, "brand_channel_reason": brand_reason,
     }
+    if brand_channel:
+        result["final_verdict"] = "OUT"
+        result["decision_reason"] = f"Brand channel: {brand_reason or 'Product, app, program, clinic, course, or company brand.'}"
+        return result
     if not human_review and on_topic_share is not None and on_topic_share < out_threshold:
         result["final_verdict"] = "OUT"
         result["decision_reason"] = f"Forced OUT: on-topic share {on_topic_share:.0%} is below {out_threshold:.0%}."
@@ -590,8 +600,8 @@ def _save_judgment(
                  model_a,model_b,model_c,cost_usd,title_topic_results_json,on_topic_share,
                  topic_model,topic_cost_usd,decision_reason,niche_member,outreach_eligible,
                  evidence_format,has_long_form_last_60,latency_seconds,
-                 visual_evidence_json,visual_model,visual_cost_usd)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?,?,?,?,?,?,{json_sql},?,?)
+                 visual_evidence_json,visual_model,visual_cost_usd,brand_channel,brand_channel_reason)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?,?,?,?,?,?,{json_sql},?,?,?,?)
                ON CONFLICT(run_id,youtube_channel_id) DO NOTHING RETURNING id""",
             [niche_id, channel["channel_id"], channel["name"], expected_label, identity_version, run_id,
              result.get("judge_a_score"), result.get("judge_a_verdict"), result.get("judge_a_reason"),
@@ -608,7 +618,8 @@ def _save_judgment(
              bool(result.get("outreach_eligible")), result.get("evidence_format"),
              bool(result.get("has_long_form_last_60")), result.get("latency_seconds"),
              json.dumps(result.get("visual_evidence") or {}), result.get("visual_model"),
-             float(result.get("visual_cost_usd") or 0)],
+             float(result.get("visual_cost_usd") or 0), bool(result.get("brand_channel")),
+             result.get("brand_channel_reason") or None],
         ).fetchone()
         created = bool(inserted)
         judgment_id = int(inserted[0]) if inserted else None

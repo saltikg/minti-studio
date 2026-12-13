@@ -128,6 +128,8 @@ def test_settings_has_anchor_identity_and_label_import_controls():
     assert "Recommend: Approve" in template
     assert "Recommend: Reject" in template
     assert "audit v{{ item.audit_identity_version" in template
+    assert "Approve with override" in template
+    assert 'name="override_reason" required' in template
 
 
 def test_bulk_approval_only_touches_matching_recommendations(monkeypatch):

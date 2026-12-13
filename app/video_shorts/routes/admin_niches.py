@@ -1128,10 +1128,18 @@ def admin_niche_approval_decide():
                 )
                 for item in approval_rows
             )
-        else:
+        elif bulk_recommended:
             count = decide_approval(
                 row[0], channel_ids, decision, user_id,
                 reason=str(request.form.get("reason") or "").strip(),
+            )
+        else:
+            override = str(request.form.get("override") or "") == "1"
+            count = decide_approval(
+                row[0], channel_ids, decision, user_id,
+                reason=str(request.form.get("reason") or "").strip(),
+                override=override,
+                override_reason=str(request.form.get("override_reason") or "").strip(),
             )
         verb = "approved" if decision == "approve" else "rejected"
         flash(f"{count} channel{'s' if count != 1 else ''} {verb}.", "success")
