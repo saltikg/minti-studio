@@ -16,7 +16,12 @@ from app.video_shorts.services import discovery_health, media_utils
 def test_scheduled_source_cache_eviction_is_lru_and_preserves_lease(tmp_path, monkeypatch):
     monkeypatch.setattr(media_utils, "SOURCE_CACHE_DIR", tmp_path)
     monkeypatch.setattr(media_utils, "SOURCE_CACHE_MAX_GB", 1)
-    monkeypatch.setattr(media_utils, "_SOURCE_CACHE_MIN_FREE_BYTES", 10**30)
+    monkeypatch.setattr(media_utils, "_SOURCE_CACHE_LOW_FREE_TARGET_BYTES", 0)
+    monkeypatch.setattr(
+        media_utils.shutil,
+        "disk_usage",
+        lambda _path: shutil._ntuple_diskusage(total=100, used=86, free=14),
+    )
     old = tmp_path / "old.mp4"
     new = tmp_path / "new.mp4"
     leased = tmp_path / "leased.mp4"
@@ -34,6 +39,8 @@ def test_scheduled_source_cache_eviction_is_lru_and_preserves_lease(tmp_path, mo
 
     preview = media_utils.evict_source_cache(dry_run=True)
     assert preview["removed"] == [str(old), str(new)]
+    assert preview["low_free_space"] is True
+    assert preview["max_bytes"] == 0
     assert all(path.exists() for path in (old, new, leased))
 
     result = media_utils.evict_source_cache()

@@ -1,4 +1,6 @@
 from threading import Event, Thread
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from flask import Flask
 
@@ -70,6 +72,29 @@ def test_maintenance_loop_runs_weekly_niche_refresh(monkeypatch):
         return None
 
     monkeypatch.setattr(scheduler_worker.niche_outliers, "run_weekly_refresh_if_due", refresh)
+    monkeypatch.setattr(scheduler_worker, "run_daily_source_cache_eviction_if_due", lambda: None)
     scheduler_worker._maintenance_loop(app, stop)
 
+    assert calls == [True]
+
+
+def test_daily_source_cache_eviction_runs_once_after_0430_pacific(monkeypatch):
+    calls = []
+    pacific = ZoneInfo("America/Los_Angeles")
+    monkeypatch.setattr(scheduler_worker, "_last_source_cache_eviction_day", None)
+    monkeypatch.setattr(
+        scheduler_worker.media_utils,
+        "evict_source_cache",
+        lambda: calls.append(True) or {"removed": [], "bytes_freed": 0, "total_after": 0},
+    )
+
+    assert scheduler_worker.run_daily_source_cache_eviction_if_due(
+        now=datetime(2026, 12, 13, 4, 29, tzinfo=pacific)
+    ) is None
+    assert scheduler_worker.run_daily_source_cache_eviction_if_due(
+        now=datetime(2026, 12, 13, 4, 30, tzinfo=pacific)
+    ) is not None
+    assert scheduler_worker.run_daily_source_cache_eviction_if_due(
+        now=datetime(2026, 12, 13, 12, 0, tzinfo=pacific)
+    ) is None
     assert calls == [True]

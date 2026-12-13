@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 SOURCE_FASTSTART_TIMEOUT_SECONDS = 120
 _FASTSTART_COMPATIBLE_SUFFIXES = {".mp4", ".mov", ".m4v"}
 _SOURCE_SUFFIXES = (".mp4", ".mov", ".mkv", ".webm", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
-_SOURCE_CACHE_MIN_FREE_BYTES = 10 * 1024**3
+_SOURCE_CACHE_LOW_FREE_PERCENT = 15.0
+_SOURCE_CACHE_LOW_FREE_TARGET_BYTES = 2 * 1024**3
 _SOURCE_CACHE_ACTIVE_LEASES: dict[Path, list[Path]] = {}
 _SOURCE_CACHE_LEASE_LOCK = threading.Lock()
 
@@ -634,15 +635,23 @@ def evict_source_cache(*, keep: Optional[Path] = None, dry_run: bool = False) ->
     eviction triggered while resolving a source on demand.
     """
     root, _, _ = _source_cache_dirs()
-    max_bytes = max(1, int(SOURCE_CACHE_MAX_GB or 8)) * 1024**3
+    configured_max_bytes = max(1, int(SOURCE_CACHE_MAX_GB or 8)) * 1024**3
+    free_percent: Optional[float] = None
+    low_free_space = False
+    try:
+        disk = shutil.disk_usage("/")
+        if disk.total > 0:
+            free_percent = (float(disk.free) / float(disk.total)) * 100.0
+            low_free_space = free_percent < _SOURCE_CACHE_LOW_FREE_PERCENT
+    except Exception:
+        logger.warning("source_cache could not read root free space", exc_info=True)
+    max_bytes = (
+        min(configured_max_bytes, _SOURCE_CACHE_LOW_FREE_TARGET_BYTES)
+        if low_free_space
+        else configured_max_bytes
+    )
     keep_path = keep.resolve() if keep else None
     active = _active_source_cache_paths()
-
-    def free_bytes() -> int:
-        try:
-            return shutil.disk_usage(root).free
-        except Exception:
-            return _SOURCE_CACHE_MIN_FREE_BYTES
 
     candidates = []
     for item in root.iterdir():
@@ -665,7 +674,7 @@ def evict_source_cache(*, keep: Optional[Path] = None, dry_run: bool = False) ->
     removed: list[str] = []
     bytes_freed = 0
     for _, _, item, size in candidates:
-        if total <= max_bytes and free_bytes() >= _SOURCE_CACHE_MIN_FREE_BYTES:
+        if total <= max_bytes:
             break
         if dry_run:
             removed.append(str(item))
@@ -682,7 +691,10 @@ def evict_source_cache(*, keep: Optional[Path] = None, dry_run: bool = False) ->
             continue
     result = {
         "dry_run": bool(dry_run),
+        "configured_max_bytes": configured_max_bytes,
         "max_bytes": max_bytes,
+        "free_percent": round(free_percent, 2) if free_percent is not None else None,
+        "low_free_space": low_free_space,
         "total_before": total_before,
         "total_after": total,
         "bytes_freed": bytes_freed,

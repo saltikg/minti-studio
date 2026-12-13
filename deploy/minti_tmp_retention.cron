@@ -1,0 +1,5 @@
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Check both possible UTC hours; the guard runs this only at 04:45 America/Los_Angeles.
+45 11,12 * * * root /home/ubuntu/apps/minti_studio/.venv/bin/python /home/ubuntu/apps/minti_studio/scripts/run_at_pacific_time.py --name minti-tmp-retention --hour 4 --minute 45 -- /home/ubuntu/apps/minti_studio/scripts/cleanup_minti_tmp.sh >> /var/log/minti-tmp-retention.log 2>&1

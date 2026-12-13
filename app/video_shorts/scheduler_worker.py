@@ -9,16 +9,19 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, time as datetime_time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from app.video_shorts.config import (
     DISCOVERY_IDLE_MEM_AVAILABLE_MB_MIN,
     JOB_POLL_INTERVAL_SECONDS,
 )
 from app.video_shorts.services import (
-    niche_growth_schedule, niche_monthly_report, niche_outliers, scheduler_reachability, youtube_scheduling,
+    media_utils, niche_growth_schedule, niche_monthly_report, niche_outliers, scheduler_reachability,
+    youtube_scheduling,
 )
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.render_jobs import JOB_TYPE_PUBLISH_SHORT
@@ -31,6 +34,37 @@ MAINTENANCE_INTERVAL_SECONDS = max(
     30.0,
     float(os.getenv("SCHEDULER_MAINTENANCE_SECONDS", "60") or "60"),
 )
+PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
+SOURCE_CACHE_EVICTION_TIME = datetime_time(hour=4, minute=30)
+_last_source_cache_eviction_day = None
+
+
+def run_daily_source_cache_eviction_if_due(*, now: Optional[datetime] = None):
+    """Run lease-aware source-cache eviction once per Pacific day after 04:30."""
+    global _last_source_cache_eviction_day
+    now_pt = now or datetime.now(PACIFIC_TZ)
+    if now_pt.tzinfo is None:
+        now_pt = now_pt.replace(tzinfo=PACIFIC_TZ)
+    else:
+        now_pt = now_pt.astimezone(PACIFIC_TZ)
+    today = now_pt.date()
+    if now_pt.time().replace(tzinfo=None) < SOURCE_CACHE_EVICTION_TIME:
+        return None
+    if _last_source_cache_eviction_day == today:
+        return None
+    result = media_utils.evict_source_cache()
+    _last_source_cache_eviction_day = today
+    logger.info(
+        "Daily source-cache eviction complete date=%s removed=%s bytes_freed=%s "
+        "total_after=%s low_free_space=%s free_percent=%s",
+        today,
+        len(result.get("removed") or []),
+        result.get("bytes_freed"),
+        result.get("total_after"),
+        result.get("low_free_space"),
+        result.get("free_percent"),
+    )
+    return result
 
 
 def _mem_available_mb() -> int:
@@ -119,6 +153,10 @@ def _publish_loop(app, stop_event: threading.Event, worker_id: str) -> None:
 
 def _maintenance_loop(app, stop_event: threading.Event) -> None:
     while not stop_event.is_set():
+        try:
+            run_daily_source_cache_eviction_if_due()
+        except Exception:
+            app.logger.exception("Daily source-cache eviction failed")
         try:
             period_result = niche_monthly_report.run_report_period_snapshots_if_due()
             if period_result:
