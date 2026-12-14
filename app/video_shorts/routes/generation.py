@@ -541,6 +541,7 @@ BRAND_SUBSCRIBE_OVERLAY_DIR = Path(__file__).resolve().parent.parent / "static" 
 HIDE_CLIP_COACHMARK_PREFERENCE_KEY = "hide_clip_coachmark"
 SHORT_EDITOR_DEFAULTS_PREFERENCE_KEY = "short_editor_defaults"
 FACE_AWARE_DEFAULT_PREFERENCE_KEY = "face_aware_layout_default"
+INSTAGRAM_ALLOWED_ACCOUNT_TYPES = frozenset({"BUSINESS", "CREATOR", "MEDIA_CREATOR"})
 SHORT_EDITOR_STYLE_FIELD_NAMES = (
     "font",
     "sub_font",
@@ -32383,11 +32384,11 @@ def _validate_instagram_connection(info: Optional[Dict[str, Any]]) -> bool:
     account_type = str(info.get("instagram_account_type") or "").upper()
     if not token or not business_id:
         return False
-    return account_type in {"BUSINESS", "CREATOR"}
+    return account_type in INSTAGRAM_ALLOWED_ACCOUNT_TYPES
 
 
 def _instagram_account_upgrade_message() -> str:
-    return "Instagram bağlamak için Business veya Creator hesabı gerekiyor — Instagram ayarlarından ücretsiz geçebilirsin."
+    return "A Business or Creator Instagram account is required. You can switch account type in Instagram settings."
 
 
 def _validate_facebook_page_connection(info: Optional[Dict[str, Any]]) -> bool:
@@ -32774,8 +32775,8 @@ def instagram_oauth_callback():
         flash("Could not load the Instagram profile. Please reconnect.", "danger")
         return redirect(next_url)
 
-    account_type = str(instagram_profile.get("account_type") or "").upper()
-    if account_type not in {"BUSINESS", "CREATOR"}:
+    account_type = str(instagram_profile.get("account_type") or "").strip()
+    if account_type.upper() not in INSTAGRAM_ALLOWED_ACCOUNT_TYPES:
         flash(_instagram_account_upgrade_message(), "warning")
         return redirect(next_url)
 
