@@ -5,6 +5,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.video_shorts.services.trial_copy import trial_duration_text
 
@@ -279,6 +280,50 @@ _NAME_SUFFIX_TOKENS = {
     "team",
 }
 
+_MINTISTUDIO_URL_RE = re.compile(
+    r"https?://(?:www\.)?mintistudio\.com(?:/[^\s<>\"']*)?",
+    re.IGNORECASE,
+)
+
+
+def normalize_outreach_utm_campaign(value: object) -> str:
+    normalized = re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower()).strip("-")
+    return normalized[:100] or "outreach"
+
+
+def add_outreach_utms_to_url(url: object, *, campaign: object) -> str:
+    clean_url = str(url or "").strip()
+    parsed = urlsplit(clean_url)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return clean_url
+    if (parsed.hostname or "").lower() not in {"mintistudio.com", "www.mintistudio.com"}:
+        return clean_url
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in {"utm_source", "utm_medium", "utm_campaign"}
+    ]
+    query.extend(
+        [
+            ("utm_source", "outreach"),
+            ("utm_medium", "email"),
+            ("utm_campaign", normalize_outreach_utm_campaign(campaign)),
+        ]
+    )
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+
+
+def add_outreach_utms_to_text(text: object, *, campaign: object) -> str:
+    def replace(match: re.Match[str]) -> str:
+        raw_url = match.group(0)
+        trailing = ""
+        while raw_url and raw_url[-1] in ".,;:!?)":
+            trailing = raw_url[-1] + trailing
+            raw_url = raw_url[:-1]
+        return add_outreach_utms_to_url(raw_url, campaign=campaign) + trailing
+
+    return _MINTISTUDIO_URL_RE.sub(replace, str(text or ""))
+
 
 def outreach_greeting_name(recipient_name: object, *, language: object = "EN") -> str:
     """Return a safe first name for outreach greetings, or a generic fallback."""
@@ -408,6 +453,19 @@ def _simple_html_email(*, subject: str, body_text: str) -> str:
     return "\n".join(paragraphs)
 
 
+def _finalize_outreach_email(rendered: dict[str, str], *, utm_campaign: object) -> dict[str, str]:
+    finalized = dict(rendered)
+    finalized["text"] = add_outreach_utms_to_text(
+        finalized.get("text", ""),
+        campaign=utm_campaign,
+    )
+    finalized["html"] = _simple_html_email(
+        subject=finalized.get("subject", ""),
+        body_text=finalized["text"],
+    )
+    return finalized
+
+
 def shorten_outreach_video_title(value: object, *, max_chars: int = 40) -> str:
     title = re.sub(r"\s+", " ", str(value or "")).strip() or "your video"
     if len(title) <= max_chars:
@@ -450,6 +508,7 @@ def render_first_outreach_email_variant(
     short_title: object,
     postal_address: object = "",
     variant_ids: object = None,
+    utm_campaign: object = "outreach",
 ) -> dict[str, str]:
     first_name = outreach_greeting_name(recipient_name, language="EN")
     subject_id, open_id, link_id, what_id, close_id = _first_outreach_variant_selection(
@@ -478,7 +537,7 @@ def render_first_outreach_email_variant(
     blocks.append('Not interested? Just reply "no" and we won\'t email you again.')
     text = "\n\n".join(blocks)
     selected_ids = "/".join((subject_id, open_id, link_id, what_id, close_id))
-    return {
+    return _finalize_outreach_email({
         "key": "FIRST_EN_VARIANT",
         "stage": "first",
         "language": "EN",
@@ -487,7 +546,7 @@ def render_first_outreach_email_variant(
         "html": _simple_html_email(subject=subject, body_text=text),
         "subject_id": subject_id,
         "variant_ids": selected_ids,
-    }
+    }, utm_campaign=utm_campaign)
 
 
 def _format_followup_generated_shorts_phrase(value: object) -> str:
@@ -527,6 +586,7 @@ def _render_followup_en_email(
     free_tool_url: object = "",
     sequence_number: object = None,
     channel_name: object = "",
+    utm_campaign: object = "outreach",
 ) -> dict[str, str]:
     safe_name = outreach_greeting_name(recipient_name, language="EN")
     greeting_line = f"Hi {safe_name}," if safe_name else "Hi there,"
@@ -558,14 +618,14 @@ Minti Studio"""
         .replace("[free_tool_url]", str(free_tool_url or "").strip())
         .replace("[video_title]", safe_video_title)
     )
-    return {
+    return _finalize_outreach_email({
         "key": template.key,
         "stage": "followup",
         "language": "EN",
         "subject": subject,
         "text": text,
         "html": _simple_html_email(subject=subject, body_text=text),
-    }
+    }, utm_campaign=utm_campaign)
 
 
 def render_outreach_email(
@@ -584,6 +644,7 @@ def render_outreach_email(
     short_title: object = "",
     postal_address: object = "",
     variant_ids: object = None,
+    utm_campaign: object = "outreach",
 ) -> dict[str, str]:
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_language = normalize_outreach_template_language(language)
@@ -597,6 +658,7 @@ def render_outreach_email(
             short_title=short_title,
             postal_address=postal_address,
             variant_ids=variant_ids,
+            utm_campaign=utm_campaign,
         )
     if normalized_stage == "followup" and normalized_language == "EN":
         return _render_followup_en_email(
@@ -607,6 +669,7 @@ def render_outreach_email(
             generated_count=generated_count,
             free_tool_url=free_tool_url,
             channel_name=channel_name,
+            utm_campaign=utm_campaign,
         )
     safe_name = outreach_greeting_name(recipient_name, language=normalized_language)
     trial_phrase = trial_duration_text(trial_days, normalized_language)
@@ -624,14 +687,14 @@ def render_outreach_email(
         .replace("[video_title]\n", f"{safe_video_title}\n" if safe_video_title else "")
         .replace("[video_title]", safe_video_title)
     )
-    return {
+    return _finalize_outreach_email({
         "key": template.key,
         "stage": normalized_stage,
         "language": normalized_language,
         "subject": template.subject,
         "text": text,
         "html": _simple_html_email(subject=template.subject, body_text=text),
-    }
+    }, utm_campaign=utm_campaign)
 
 
 def render_bucket_followup_outreach_email(
@@ -648,6 +711,7 @@ def render_bucket_followup_outreach_email(
     generated_count: object = None,
     free_tool_url: object = "",
     channel_name: object = "",
+    utm_campaign: object = "outreach",
 ) -> dict[str, str]:
     normalized_language = normalize_outreach_template_language(language)
     normalized_bucket = normalize_outreach_followup_bucket(bucket)
@@ -661,6 +725,7 @@ def render_bucket_followup_outreach_email(
             free_tool_url=free_tool_url,
             sequence_number=sequence_number,
             channel_name=channel_name,
+            utm_campaign=utm_campaign,
         )
         rendered["bucket"] = normalized_bucket
         return rendered
@@ -698,7 +763,7 @@ def render_bucket_followup_outreach_email(
         .replace("[signal]", signal_text)
         .replace("[video_title]", safe_video_title)
     )
-    return {
+    return _finalize_outreach_email({
         "key": template.key,
         "stage": "followup",
         "language": normalized_language,
@@ -706,7 +771,7 @@ def render_bucket_followup_outreach_email(
         "subject": template.subject,
         "text": text,
         "html": _simple_html_email(subject=template.subject, body_text=text),
-    }
+    }, utm_campaign=utm_campaign)
 
 
 def render_outreach_clipboard_text(
@@ -722,6 +787,7 @@ def render_outreach_clipboard_text(
     generated_count: object = None,
     free_tool_url: object = "",
     channel_name: object = "",
+    utm_campaign: object = "outreach",
 ) -> str:
     rendered = render_outreach_email(
         stage=stage,
@@ -735,5 +801,6 @@ def render_outreach_clipboard_text(
         generated_count=generated_count,
         free_tool_url=free_tool_url,
         channel_name=channel_name,
+        utm_campaign=utm_campaign,
     )
     return f"Subject: {rendered['subject']}\n\n{rendered['text']}"

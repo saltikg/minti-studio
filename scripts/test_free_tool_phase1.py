@@ -336,6 +336,9 @@ def main() -> None:
     first = _post_video(client)
     assert first.status_code == 200, first.status_code
     assert b"free-tool-processing-card" in first.data
+    assert b'"name": "free_tool_generate"' in first.data
+    refreshed = client.get("/tools/youtube-to-shorts")
+    assert b'"name": "free_tool_generate"' not in refreshed.data
     conn = get_db()
     try:
         guests = conn.execute(

@@ -1723,6 +1723,9 @@
       if (!activationResponse.ok || !activationPayload || !activationPayload.ok) {
         throw new Error((activationPayload && activationPayload.error) || 'Could not start autopilot.');
       }
+      if (activationPayload.autopilot_started && typeof trackMintiEvent === 'function') {
+        trackMintiEvent('autopilot_start');
+      }
       effectiveServiceMode = 'autopilot';
     } catch (error) {
       conversionTrialCta.disabled = false;

@@ -184,6 +184,30 @@ def _free_tool_url_for_lead(lead_id: object) -> str:
     return f"https://mintistudio.com/tools/youtube-to-shorts?{query}"
 
 
+def _outreach_utm_campaign(conn, *, lead_id: object, stage: object) -> str:
+    clean_lead_id = str(lead_id or "").strip()
+    if clean_lead_id:
+        for table_name in ("outreach_niche_cohort", "discovery_leads"):
+            columns = table_columns(conn, table_name)
+            if not {"autopilot_lead_id", "niche_slug"}.issubset(columns):
+                continue
+            row = conn.execute(
+                f"""
+                SELECT niche_slug
+                FROM {table_name}
+                WHERE CAST(autopilot_lead_id AS VARCHAR) = ?
+                  AND NULLIF(trim(COALESCE(niche_slug, '')), '') IS NOT NULL
+                ORDER BY niche_slug ASC
+                LIMIT 1
+                """,
+                [clean_lead_id],
+            ).fetchone()
+            if row and str(row[0] or "").strip():
+                return str(row[0]).strip()
+    normalized_stage = normalize_outreach_template_stage(stage)
+    return f"outreach-{normalized_stage}"
+
+
 def _generated_count_for_share_link(conn, *, share_link_id: int, lead_id: object) -> int:
     """Return the same total count shown on the recipient watch page."""
     clean_lead_id = str(lead_id or "").strip()
@@ -775,6 +799,11 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
     recipient_name = str(row[2] or "").strip()
     source_video_title = str(row[11] or "").strip()
     lead_id = str(row[13] or "").strip()
+    utm_campaign = _outreach_utm_campaign(
+        conn,
+        lead_id=lead_id,
+        stage=normalized_stage,
+    )
     channel_name = str(row[14] or "").strip()
     short_title = str(row[16] or "").strip() or "Your Short"
     generated_count = _generated_count_for_share_link(conn, share_link_id=share_link_id, lead_id=lead_id)
@@ -795,6 +824,7 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         short_title=short_title,
         postal_address=_outreach_postal_address(),
         variant_ids=row[18],
+        utm_campaign=utm_campaign,
     )
     if normalized_stage == "first" and normalized_language == "EN":
         clipboard_text = f"Subject: {rendered_email['subject']}\n\n{rendered_email['text']}"
@@ -811,6 +841,7 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
             generated_count=generated_count,
             free_tool_url=free_tool_url,
             channel_name=channel_name,
+            utm_campaign=utm_campaign,
         )
     return {
         "row": row,
@@ -834,6 +865,7 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         "outreach_sending_mailbox": str(row[15] or "").strip().lower(),
         "outreach_subject_id": str(row[17] or "").strip().upper(),
         "outreach_variant_ids": str(row[18] or "").strip().upper(),
+        "utm_campaign": utm_campaign,
     }
 
 
@@ -890,6 +922,7 @@ def send_share_link_outreach_email(
             shorts_last_15d=rendered.get("discovery_signal", {}).get("shorts_last_15d"),
             generated_count=rendered.get("generated_count"),
             free_tool_url=rendered.get("free_tool_url", ""),
+            utm_campaign=rendered.get("utm_campaign", "outreach-followup"),
         )
     else:
         rendered_email = rendered["email"]
@@ -1587,6 +1620,7 @@ def process_daily_outreach_seed_emails(conn, *, now: datetime | None = None) -> 
                 video_title="How to Turn Long Videos Into Shorts",
                 short_title="3 Ways to Make Better Shorts",
                 postal_address=_outreach_postal_address(),
+                utm_campaign="outreach-seed",
             )
             try:
                 if gmail_account is None:

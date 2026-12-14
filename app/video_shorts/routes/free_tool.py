@@ -31,6 +31,11 @@ from app.video_shorts.services.free_tool_analytics import (
     capture_first_touch,
     track_free_tool_event,
 )
+from app.video_shorts.services.client_ga4 import (
+    client_ga4_events_enabled,
+    pop_client_ga4_events,
+    queue_client_ga4_event,
+)
 from app.video_shorts.youtube_api import YoutubeApiError, fetch_video_metadata, parse_youtube_video_input
 
 
@@ -40,6 +45,9 @@ def _render_free_tool_template(**context):
     context.setdefault("vs_turnstile_enabled", turnstile_enabled())
     context.setdefault("vs_turnstile_site_key", turnstile_site_key())
     context.setdefault("upgrade_url", "")
+    current_user = _current_user()
+    context.setdefault("vs_ga4_events_enabled", client_ga4_events_enabled(current_user))
+    context.setdefault("vs_pending_ga4_events", pop_client_ga4_events())
     return render_template("free_tool_youtube_to_shorts.html", **context)
 
 
@@ -465,6 +473,10 @@ def render_free_tool_landing(locale: str = "en"):
                                 video_url=video_url,
                                 duration_label=_duration_label(duration),
                             )
+                        queue_client_ga4_event(
+                            "free_tool_generate",
+                            current_user=current_user,
+                        )
                         return redirect(url_for("video_shorts_bp.generate_short", video_pk=ingest_result["video_pk"]))
 
                     guest_ip_hash = _ip_hash()
@@ -540,6 +552,10 @@ def render_free_tool_landing(locale: str = "en"):
                             video_url=video_url,
                             meta=meta,
                             source="free_tool",
+                        )
+                        queue_client_ga4_event(
+                            "free_tool_generate",
+                            current_user={"id": guest_user_id, "role": "member"},
                         )
                         if not retrying_same_guest_video:
                             conn_update = get_db()

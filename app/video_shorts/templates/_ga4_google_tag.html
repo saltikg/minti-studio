@@ -43,6 +43,7 @@
   var mintiHasInternalTrafficCookie = document.cookie.split(';').some(function (item) {
     return item.trim() === 'minti_internal_traffic=true';
   });
+  var mintiGaEventsEnabled = {{ vs_ga4_events_enabled|default(true)|tojson }};
   var mintiGaSharedParams = { page_location: mintiSanitizedPageLocation() };
   if (mintiHasInternalTrafficCookie) {
     mintiGaSharedParams.traffic_type = 'internal';
@@ -51,12 +52,17 @@
   gtag('config', 'G-BFML4VLWMF', mintiGaSharedParams);
 
   function trackMintiEvent(eventName, params = {}) {
-    if (typeof gtag === 'function') {
+    if (mintiGaEventsEnabled && typeof gtag === 'function') {
       var eventParams = mintiHasInternalTrafficCookie
         ? Object.assign({ traffic_type: 'internal' }, params)
         : params;
       gtag('event', eventName, eventParams);
     }
   }
+
+  var mintiPendingGa4Events = {{ vs_pending_ga4_events|default([])|tojson }};
+  mintiPendingGa4Events.forEach(function (event) {
+    trackMintiEvent(event.name, event.params || {});
+  });
 
 </script>

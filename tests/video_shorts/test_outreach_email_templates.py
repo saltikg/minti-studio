@@ -2,6 +2,7 @@ from itertools import product
 
 from app.video_shorts.services.outreach_email_templates import (
     LONGFORM_NO_SHORTS_SIGNAL_EN,
+    add_outreach_utms_to_text,
     render_bucket_followup_outreach_email,
     render_first_outreach_email_variant,
     render_outreach_email,
@@ -37,10 +38,37 @@ def test_first_en_variants_have_exactly_one_link_and_requested_copy():
     assert rendered["text"].count(niche_line) == 1
     assert rendered["text"].index("Not just an AI clipping tool") < rendered["text"].index(niche_line)
     assert rendered["text"].index(niche_line) < rendered["text"].index("Want the rest?")
-    assert rendered["text"].count("https://mintistudio.com/w/test") == 1
-    assert rendered["html"].count('href="https://mintistudio.com/w/test"') == 1
-    assert "mintistudio.com" not in rendered["text"].replace("https://mintistudio.com/w/test", "")
+    tracked_link = (
+        "https://mintistudio.com/w/test?utm_source=outreach&amp;utm_medium=email&amp;"
+        "utm_campaign=outreach"
+    )
+    assert rendered["text"].count("https://mintistudio.com/w/test?") == 1
+    assert rendered["html"].count(f'href="{tracked_link}"') == 1
     assert "123 Test Street\n\nNot interested?" in rendered["text"]
+
+
+def test_outreach_utms_cover_minti_links_and_preserve_existing_query_params():
+    body = "\n".join(
+        [
+            "https://mintistudio.com/w/watch-token?preview=1",
+            "https://mintistudio.com/video_shorts/lead-feed?lid=lead-7",
+            "https://mintistudio.com/autopilot",
+            "https://mintistudio.com/video_shorts/register?next=%2Fvideo_shorts%2Fmy-videos",
+            "https://example.com/unchanged?x=1",
+        ]
+    )
+
+    rendered = add_outreach_utms_to_text(body, campaign="physical-therapy")
+
+    for path in ("/w/watch-token", "/video_shorts/lead-feed", "/autopilot", "/video_shorts/register"):
+        line = next(line for line in rendered.splitlines() if path in line)
+        assert "utm_source=outreach" in line
+        assert "utm_medium=email" in line
+        assert "utm_campaign=physical-therapy" in line
+    assert "preview=1" in rendered
+    assert "lid=lead-7" in rendered
+    assert "next=%2Fvideo_shorts%2Fmy-videos" in rendered
+    assert "https://example.com/unchanged?x=1" in rendered
 
 
 def test_every_first_en_variant_includes_niche_line_before_close():

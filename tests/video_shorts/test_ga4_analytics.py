@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from flask import Flask
 
-from app.video_shorts.services import ga4_measurement
+from app.video_shorts.services import client_ga4, ga4_measurement
 
 
 def _app() -> Flask:
@@ -124,3 +124,31 @@ def test_ga4_event_logs_skip_without_secret(monkeypatch, caplog):
     with _app().test_request_context("/"):
         assert ga4_measurement.send_ga4_event("sign_up") is False
     assert "event_name=sign_up outcome=skipped_no_secret http_status=none" in caplog.text
+
+
+def test_client_ga4_event_is_pii_free_and_consumed_once(monkeypatch):
+    monkeypatch.setattr(client_ga4, "is_internal_request", lambda current_user=None: False)
+    with _app().test_request_context("/"):
+        assert client_ga4.queue_client_ga4_event(
+            "sign_up",
+            {
+                "method": "email",
+                "email": "must-not-send@example.com",
+                "name": "Private Name",
+                "channel_id": "private-channel",
+            },
+        ) is True
+        assert client_ga4.pop_client_ga4_events() == [
+            {"name": "sign_up", "params": {"method": "email"}}
+        ]
+        assert client_ga4.pop_client_ga4_events() == []
+
+
+def test_client_ga4_event_skips_internal_users(monkeypatch):
+    monkeypatch.setattr(client_ga4, "is_internal_request", lambda current_user=None: True)
+    with _app().test_request_context("/"):
+        assert client_ga4.queue_client_ga4_event(
+            "free_tool_generate",
+            current_user={"role": "admin"},
+        ) is False
+        assert client_ga4.pop_client_ga4_events() == []

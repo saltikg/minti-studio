@@ -326,4 +326,4 @@ def test_normal_user_service_mode_choice_is_unchanged(monkeypatch):
         json={"service_mode": "autopilot"},
     ):
         response = auth.save_service_mode_choice()
-    assert response == {"ok": True}
+    assert response == {"ok": True, "autopilot_started": True}

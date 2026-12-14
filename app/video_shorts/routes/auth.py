@@ -42,6 +42,11 @@ from app.video_shorts.services.db import (
     table_columns,
 )
 from app.video_shorts.services.free_tool_analytics import is_internal_request
+from app.video_shorts.services.client_ga4 import (
+    client_ga4_events_enabled,
+    pop_client_ga4_events,
+    queue_client_ga4_event,
+)
 from app.video_shorts.services.brands import (
     _slugify_brand_name,
     current_brand_id,
@@ -2398,6 +2403,11 @@ def register():
                     session.pop("vs_brand_id", None)
                     g.vs_current_user = None
                 track_event(user_id, "signup", metadata={"method": "email"})
+                queue_client_ga4_event(
+                    "sign_up",
+                    {"method": "email"},
+                    current_user={"id": user_id, "email": email, "username": username, "role": "member"},
+                )
                 _remember_auth_email(email)
                 try:
                     send_verification_email(to_email=email, verify_token=verify_token, recipient_name=name)
@@ -3123,8 +3133,9 @@ def profile():
 
 @video_shorts_bp.context_processor
 def inject_current_user():
+    current_user = _current_user()
     return {
-        "vs_current_user": _current_user(),
+        "vs_current_user": current_user,
         "vs_current_brand": _current_brand(),
         "vs_brands": getattr(g, "vs_brands", []),
         "vs_google_oauth_available": _google_oauth_enabled(),
@@ -3134,6 +3145,8 @@ def inject_current_user():
         "vs_overview_quota": _load_overview_quota_context(),
         "vs_onboarding": _build_onboarding_context(),
         "vs_service_mode": _build_service_mode_context(),
+        "vs_ga4_events_enabled": client_ga4_events_enabled(current_user),
+        "vs_pending_ga4_events": pop_client_ga4_events(),
         **_build_admin_nav_context(),
     }
 
@@ -3516,6 +3529,11 @@ def google_oauth_callback():
     conn.close()
     if created_new_user:
         track_event(user_id, "signup", metadata={"method": "google"})
+        queue_client_ga4_event(
+            "sign_up",
+            {"method": "google"},
+            current_user={"id": user_id, "email": email, "username": email, "role": "member"},
+        )
         try:
             send_membership_activated_emails(user_id=user_id, signup_method="Google")
         except Exception:
@@ -3681,6 +3699,11 @@ def save_service_mode_choice():
         onboarding_autopilot_lead_id=onboarding_autopilot_lead_id,
         activation_source=activation_source or "first_login_modal",
         current_user_context=current_user,
+    )
+    result["autopilot_started"] = bool(
+        service_mode == "autopilot"
+        and not was_autopilot
+        and result.get("activation_applied")
     )
     _clear_pending_service_choice()
     session.pop("vs_onboarding_autopilot_lead_id", None)

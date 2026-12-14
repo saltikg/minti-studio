@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>{% block title %}Video Shorts{% endblock %}</title>
+  {% include "_ga4_google_tag.html" %}
 
   <!-- Bootstrap -->
   <link
@@ -1390,6 +1391,9 @@
               const payload = await response.json().catch(() => null);
               if (!response.ok || !payload || !payload.ok) {
                 throw new Error((payload && payload.error) || "Could not save your choice.");
+              }
+              if (payload.autopilot_started && typeof trackMintiEvent === "function") {
+                trackMintiEvent("autopilot_start");
               }
               emitServiceModeModalState(false, selectedMode);
               if (isAutopilotWelcome) {

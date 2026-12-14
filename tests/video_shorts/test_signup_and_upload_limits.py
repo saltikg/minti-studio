@@ -224,6 +224,10 @@ def test_password_signup_records_first_touch_attribution(monkeypatch, tmp_path):
     assert "wait_for_update" not in check_email_html
     assert "page_location: mintiSanitizedPageLocation()" in check_email_html
     assert "data-ga-consent-banner" not in check_email_html
+    assert '"name": "sign_up"' in check_email_html
+    assert '"method": "email"' in check_email_html
+    second_check_email_page = client.get(response.headers["Location"])
+    assert '"name": "sign_up"' not in second_check_email_page.get_data(as_text=True)
 
     conn = db_service.get_db()
     try:
