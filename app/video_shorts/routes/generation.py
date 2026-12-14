@@ -26147,6 +26147,152 @@ def admin_autopilot_channel_video_action(brand_id: str, channel_video_id: int, a
     return redirect(redirect_target)
 
 
+def _customer_calendar_scope() -> Tuple[Dict[str, Any], str, str, ZoneInfo]:
+    current_user = getattr(g, "vs_current_user", None)
+    if not current_user:
+        abort(401)
+    owner_user_id = str(current_user.get("id") or "").strip()
+    brand_id = str(current_brand_id() or "").strip()
+    if not owner_user_id or not brand_id:
+        abort(404)
+    time_zone_name = str(current_user.get("time_zone") or DEFAULT_TIME_ZONE).strip()
+    try:
+        display_tz = ZoneInfo(time_zone_name)
+    except Exception:
+        time_zone_name = DEFAULT_TIME_ZONE
+        display_tz = ZoneInfo(DEFAULT_TIME_ZONE)
+    conn = get_db_readonly()
+    try:
+        owns_brand = conn.execute(
+            """
+            SELECT 1
+            FROM shorts_brands
+            WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR)
+              AND CAST(owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)
+            LIMIT 1
+            """,
+            [brand_id, owner_user_id],
+        ).fetchone()
+    finally:
+        conn.close()
+    if not owns_brand:
+        abort(404)
+    return current_user, owner_user_id, brand_id, display_tz
+
+
+@video_shorts_bp.route("/calendar", methods=["GET"])
+def customer_calendar():
+    """Tenant-scoped publishing calendar for the current customer brand."""
+    _current_user, owner_user_id, brand_id, display_tz = _customer_calendar_scope()
+    from app.video_shorts.services.admin_scheduled_shorts import (
+        filter_scheduled_shorts,
+        load_scheduled_shorts,
+    )
+
+    selected_platform = str(request.args.get("platform") or "").strip().lower()
+    if selected_platform not in {"youtube", "instagram", "facebook"}:
+        selected_platform = ""
+    initial_view = str(request.args.get("view") or "month").strip().lower()
+    if initial_view not in {"week", "month", "list"}:
+        initial_view = "month"
+    initial_date = str(request.args.get("date") or "").strip()
+    try:
+        datetime.strptime(initial_date, "%Y-%m-%d")
+    except ValueError:
+        initial_date = datetime.now(display_tz).strftime("%Y-%m-%d")
+
+    conn = get_db_readonly()
+    try:
+        schedule_items = load_scheduled_shorts(
+            conn,
+            owner_user_id=owner_user_id,
+            brand_id=brand_id,
+            display_tz=display_tz,
+        )
+    finally:
+        conn.close()
+    page_data = filter_scheduled_shorts(
+        schedule_items,
+        include_all_brands=True,
+        brand_id=brand_id,
+        platform=selected_platform,
+    )
+    for item in [*page_data["upcoming"], *page_data["published"]]:
+        item["editor_url"] = (
+            url_for("video_shorts_bp.generate_short", video_pk=item["video_pk"])
+            if item.get("video_pk")
+            else ""
+        )
+    page_data.update(
+        calendar_base_template="vs_base.html",
+        calendar_customer_mode=True,
+        calendar_time_zone=display_tz.key,
+        calendar_time_zone_label=TIMEZONE_LABELS.get(display_tz.key, display_tz.key),
+        initial_view=initial_view,
+        initial_date=initial_date,
+        brand_options=[],
+        problems_only=False,
+    )
+    return render_template("shorts_admin_scheduled_shorts.html", **page_data)
+
+
+@video_shorts_bp.route("/calendar/data", methods=["GET"])
+def customer_calendar_data():
+    """Return only the current customer's current-brand calendar posts."""
+    _current_user, owner_user_id, brand_id, display_tz = _customer_calendar_scope()
+    from app.video_shorts.services.admin_scheduled_shorts import (
+        filter_scheduled_shorts,
+        load_scheduled_shorts,
+    )
+
+    start_text = str(request.args.get("start") or "").strip()
+    end_text = str(request.args.get("end") or "").strip()
+    try:
+        range_start = datetime.strptime(start_text, "%Y-%m-%d").replace(tzinfo=display_tz)
+        range_end = datetime.strptime(end_text, "%Y-%m-%d").replace(tzinfo=display_tz)
+    except ValueError:
+        return jsonify(success=False, message="Valid start and end dates are required."), 400
+    range_days = (range_end.date() - range_start.date()).days
+    if range_days < 1 or range_days > 50:
+        return jsonify(success=False, message="The calendar range must be between 1 and 50 days."), 400
+    selected_platform = str(request.args.get("platform") or "").strip().lower()
+    if selected_platform not in {"youtube", "instagram", "facebook"}:
+        selected_platform = ""
+
+    conn = get_db_readonly()
+    try:
+        schedule_items = load_scheduled_shorts(
+            conn,
+            range_start=range_start,
+            range_end=range_end,
+            owner_user_id=owner_user_id,
+            brand_id=brand_id,
+            display_tz=display_tz,
+        )
+    finally:
+        conn.close()
+    page_data = filter_scheduled_shorts(
+        schedule_items,
+        include_all_brands=True,
+        brand_id=brand_id,
+        platform=selected_platform,
+    )
+    editor_urls = {
+        item["id"]: (
+            url_for("video_shorts_bp.generate_short", video_pk=item["video_pk"])
+            if item.get("video_pk")
+            else ""
+        )
+        for item in schedule_items
+    }
+    return jsonify(
+        success=True,
+        posts=page_data["week_posts"],
+        all_posts=page_data["calendar_all_posts"],
+        editor_urls=editor_urls,
+    )
+
+
 @video_shorts_bp.route("/admin/scheduled-shorts", methods=["GET"])
 def admin_scheduled_shorts():
     """Read-only, cross-platform schedule overview for administrators."""

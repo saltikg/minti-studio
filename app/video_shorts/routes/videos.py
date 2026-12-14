@@ -4570,7 +4570,7 @@ def shorts_overview():
                 "like_count": video_meta.get("like_count"),
                 "comment_count": video_meta.get("comment_count"),
                 "channel_id": channel_id,
-                "channel_name": video_meta.get("channel_name") or channel_map.get(channel_id or "") or "Unknown channel",
+                "channel_name": video_meta.get("channel_name") or channel_map.get(channel_id or "") or "",
                 "channel_url": video_meta.get("channel_url"),
                 "channel_link": channel_id and url_for("video_shorts_bp.videos_page", channel_id=channel_id),
                 "generate_short_link": video_meta.get("video_pk")

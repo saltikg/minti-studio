@@ -1,6 +1,6 @@
-{% extends "vs_admin_base.html" %}
+{% extends calendar_base_template|default("vs_admin_base.html") %}
 
-{% block title %}Scheduled Shorts{% endblock %}
+{% block title %}{{ 'Calendar' if calendar_customer_mode else 'Scheduled Shorts' }}{% endblock %}
 {% block admin_heading %}Scheduled Shorts{% endblock %}
 {% block admin_subheading %}
   <p>Upcoming and recently published Shorts across YouTube, Instagram, and Facebook.</p>
@@ -14,6 +14,7 @@
       gap: 12px;
       margin-bottom: 18px;
     }
+    .scheduled-page-shell.is-customer .scheduled-counters { grid-template-columns: repeat(2, minmax(140px, 1fr)); }
     .scheduled-counter {
       width: 100%;
       padding: 16px 18px;
@@ -303,6 +304,12 @@
     .scheduled-week-popover-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
     .scheduled-calendar-hint { margin: 0 0 12px; color: rgba(255,255,255,.48); font-size: .76rem; }
     .scheduled-calendar-error { margin-bottom: 10px; color: #fca5a5; font-size: .78rem; }
+    .scheduled-calendar-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin: 0 0 12px; color: rgba(255,255,255,.62); font-size: .76rem; }
+    .scheduled-calendar-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .scheduled-legend-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .scheduled-legend-dot.published { background: #22c55e; }
+    .scheduled-legend-dot.scheduled { background: #f59e0b; }
+    .scheduled-legend-dot.failed { background: #ef4444; }
     .scheduled-detail-head { display: grid; grid-template-columns: 70px minmax(0,1fr); align-items: center; gap: 11px; margin-bottom: 12px; }
     .scheduled-detail-thumb { width: 70px; height: 44px; border-radius: 8px; object-fit: cover; background: rgba(255,255,255,.07); }
     .scheduled-detail-thumb.scheduled-thumb-placeholder { display: grid; width: 70px; height: 44px; place-items: center; }
@@ -384,11 +391,11 @@
         <div class="scheduled-title" title="{{ item.short_title }}">{{ item.short_title }}</div>
       </div>
     </td>
-    <td>{{ item.brand_name }}</td>
+    {% if not calendar_customer_mode %}<td>{{ item.brand_name }}</td>{% endif %}
     <td>
       <div class="scheduled-channels">
         {% for post in item.platforms %}
-          <div class="scheduled-channel-chip" data-scheduled-post data-platform="{{ post.platform }}" data-post-id="{{ post.id }}" data-brand-id="{{ post.brand_id }}" data-publish-at="{{ post.publish_at_iso }}" data-status="{{ post.status_key }}">
+          <div class="scheduled-channel-chip" data-scheduled-post data-platform="{{ post.platform }}" data-post-id="{{ post.id }}" data-brand-id="{{ post.brand_id }}" data-publish-at="{{ post.publish_at_iso }}" data-status="{{ post.status_key }}" data-video-pk="{{ post.video_pk or '' }}" data-plan-index="{{ post.plan_index }}" data-filename="{{ post.clip_filename }}" data-media-type="{{ post.media_type or 'reel' }}" data-short-title="{{ post.short_title }}">
             {{ platform_icon(post.platform) }}
             <div class="scheduled-channel-target">
               <div class="scheduled-channel-name" title="{{ post.channel_name }}">{{ post.channel_name }}</div>
@@ -412,9 +419,9 @@
             </div>
             {% if post.is_editable %}
               <form class="scheduled-channel-editor" data-schedule-editor hidden data-no-row-nav>
-                <label class="visually-hidden">Publish time in Pacific time</label>
+                <label class="visually-hidden">Publish time in {{ calendar_time_zone_label|default('Pacific time') }}</label>
                 <input class="form-control form-control-sm" type="datetime-local" value="{{ post.publish_input_value }}" data-publish-input required>
-                <span class="small text-white-50">Pacific time</span>
+                <span class="small text-white-50">{{ calendar_time_zone_label|default('Pacific time') }}</span>
                 <button class="btn btn-sm btn-primary" type="submit">Save</button>
                 <button class="btn btn-sm btn-outline-light" type="button" data-cancel-edit>Cancel</button>
               </form>
@@ -429,18 +436,24 @@
         {% endfor %}
       </div>
     </td>
-    <td>
+    {% if not calendar_customer_mode %}<td>
       {% if item.is_problem %}
         <span class="scheduled-mismatch" title="At least one platform target mismatches, is blocked, or failed.">MISMATCH</span>
       {% else %}
         <span class="text-white-50">—</span>
       {% endif %}
-    </td>
+    </td>{% endif %}
   </tr>
 {%- endmacro %}
 
 {% block content %}
-  <div class="scheduled-page-shell">
+  {% if calendar_customer_mode %}
+    <div class="mb-4">
+      <h1 class="h3 mb-1">Calendar</h1>
+      <p class="text-white-50 mb-0">View and manage your scheduled and recently published Shorts.</p>
+    </div>
+  {% endif %}
+  <div class="scheduled-page-shell{% if calendar_customer_mode %} is-customer{% endif %}">
   <div class="scheduled-counters">
     <div class="scheduled-counter">
       <div class="scheduled-counter-label">Upcoming</div>
@@ -450,22 +463,22 @@
       <div class="scheduled-counter-label">Published (7d)</div>
       <div class="scheduled-counter-value"><span>{{ published_count }}</span><span class="scheduled-counter-posts">· {{ published_post_count }} posts</span></div>
     </div>
-    <button class="scheduled-counter is-problem" type="button" data-problems-toggle aria-pressed="{{ 'true' if problems_only else 'false' }}">
+    {% if not calendar_customer_mode %}<button class="scheduled-counter is-problem" type="button" data-problems-toggle aria-pressed="{{ 'true' if problems_only else 'false' }}">
       <div class="scheduled-counter-label">Problems</div>
       <div class="scheduled-counter-value"><span>{{ problem_count }}</span><span class="scheduled-counter-posts">· {{ problem_post_count }} posts</span></div>
-    </button>
+    </button>{% endif %}
   </div>
 
-  <section class="vs-admin-card p-3 p-lg-4">
+  <section class="{{ 'vs-card' if calendar_customer_mode else 'vs-admin-card' }} p-3 p-lg-4">
     <div class="scheduled-view-toolbar">
       <div class="scheduled-toolbar-filters">
-        <label class="visually-hidden" for="scheduled-brand">Brand</label>
+        {% if not calendar_customer_mode %}<label class="visually-hidden" for="scheduled-brand">Brand</label>
         <select class="form-select form-select-sm scheduled-brand-select" id="scheduled-brand" name="brand">
           <option value="">All brands</option>
           {% for option in brand_options %}
             <option value="{{ option.id }}" {% if option.id == brand_id %}selected{% endif %}>{{ option.name }}</option>
           {% endfor %}
-        </select>
+        </select>{% endif %}
         <label class="visually-hidden" for="scheduled-platform">Platform</label>
         <select class="form-select form-select-sm" id="scheduled-platform" name="platform">
           <option value="">All platforms</option>
@@ -490,6 +503,13 @@
     </div>
 
     <div class="scheduled-calendar-hint" data-calendar-hint>Click a Short to reschedule, unschedule or open it in the editor.</div>
+    {% if calendar_customer_mode %}
+      <div class="scheduled-calendar-legend" aria-label="Calendar status colors">
+        <span><i class="scheduled-legend-dot published"></i>Published</span>
+        <span><i class="scheduled-legend-dot scheduled"></i>Scheduled</span>
+        <span><i class="scheduled-legend-dot failed"></i>Failed</span>
+      </div>
+    {% endif %}
     <div class="scheduled-calendar-error" data-calendar-error hidden></div>
 
     <div data-scheduled-view="week">
@@ -508,11 +528,11 @@
       <table class="scheduled-table">
         <thead>
           <tr>
-            <th>Publish time (PT)</th>
+            <th>Publish time ({{ calendar_time_zone_label|default('PT') }})</th>
             <th>Short</th>
-            <th>Brand</th>
+            {% if not calendar_customer_mode %}<th>Brand</th>{% endif %}
             <th>Channel</th>
-            <th>Health</th>
+            {% if not calendar_customer_mode %}<th>Health</th>{% endif %}
           </tr>
         </thead>
         <tbody>
@@ -520,12 +540,12 @@
             {{ schedule_row(item) }}
           {% else %}
             {% if not published %}
-              <tr><td colspan="5" class="scheduled-empty">No scheduled Shorts match these filters.</td></tr>
+              <tr><td colspan="{{ 3 if calendar_customer_mode else 5 }}" class="scheduled-empty">No scheduled Shorts match these filters.</td></tr>
             {% endif %}
           {% endfor %}
 
           {% if published %}
-            <tr class="scheduled-divider"><td colspan="5">Published in the last 7 days</td></tr>
+            <tr class="scheduled-divider"><td colspan="{{ 3 if calendar_customer_mode else 5 }}">Published in the last 7 days</td></tr>
             {% for item in published %}
               {{ schedule_row(item) }}
             {% endfor %}
@@ -539,19 +559,23 @@
 
 {% block extra_scripts %}
   <script>
-    const scheduledPostMutationUrl = {{ url_for('video_shorts_bp.admin_scheduled_short_post')|tojson }};
-    const scheduledCalendarDataUrl = {{ url_for('video_shorts_bp.admin_scheduled_shorts_data')|tojson }};
+    const calendarCustomerMode = {{ (calendar_customer_mode|default(false))|tojson }};
+    const scheduledPostMutationUrl = {{ (url_for('video_shorts_bp.upload_clip_to_youtube') if calendar_customer_mode else url_for('video_shorts_bp.admin_scheduled_short_post'))|tojson }};
+    const scheduledCalendarDataUrl = {{ (url_for('video_shorts_bp.customer_calendar_data') if calendar_customer_mode else url_for('video_shorts_bp.admin_scheduled_shorts_data'))|tojson }};
+    const customerUnscheduleUrlTemplate = {{ (url_for('video_shorts_bp.unschedule_clip_posts', video_pk=999999, plan_index=888888) if calendar_customer_mode else '')|tojson }};
     let weekPosts = [];
     let calendarAllPosts = [];
     let clipEditorUrls = {
       {% for item in upcoming %}{{ item.id|tojson }}: {{ item.editor_url|tojson }},{% endfor %}
       {% for item in published %}{{ item.id|tojson }}: {{ item.editor_url|tojson }},{% endfor %}
     };
-    const showWeekBrand = {{ (not brand_id)|tojson }};
+    const showWeekBrand = {{ (not calendar_customer_mode and not brand_id)|tojson }};
     const initialView = {{ (initial_view|default(''))|tojson }};
     const initialDate = {{ (initial_date|default(''))|tojson }};
     const problemsOnly = {{ (problems_only|default(false))|tojson }};
-    const PT_TIME_ZONE = 'America/Los_Angeles';
+    const CALENDAR_TIME_ZONE = {{ (calendar_time_zone|default('America/Los_Angeles'))|tojson }};
+    const calendarTimeZoneLabel = {{ (calendar_time_zone_label|default('Pacific time'))|tojson }};
+    const calendarStorageKey = calendarCustomerMode ? 'customerCalendarView' : 'adminScheduledShortsView';
 
     const makeElement = (tag, className = '', text = '') => {
       const node = document.createElement(tag);
@@ -569,7 +593,7 @@
 
     const ptParts = (value) => Object.fromEntries(
       new Intl.DateTimeFormat('en-US', {
-        timeZone: PT_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+        timeZone: CALENDAR_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
       }).formatToParts(new Date(value)).filter((part) => part.type !== 'literal').map((part) => [part.type, part.value])
     );
     const ptDateKey = (value) => {
@@ -592,17 +616,58 @@
     let selectedMonday = mondayFor(initialDate || todayPT);
 
     const shortPTTime = (value) => new Intl.DateTimeFormat('en-US', {
-      timeZone: PT_TIME_ZONE, hour: 'numeric', minute: '2-digit',
+      timeZone: CALENDAR_TIME_ZONE, hour: 'numeric', minute: '2-digit',
     }).format(new Date(value));
     const exactPTDate = (value) => new Intl.DateTimeFormat('en-US', {
-      timeZone: PT_TIME_ZONE, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+      timeZone: CALENDAR_TIME_ZONE, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
       hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
     }).format(new Date(value));
     const shortPTDay = (value) => new Intl.DateTimeFormat('en-US', {
-      timeZone: PT_TIME_ZONE, weekday: 'short', day: 'numeric',
+      timeZone: CALENDAR_TIME_ZONE, weekday: 'short', day: 'numeric',
     }).format(new Date(value));
 
     const mutateScheduledPost = async (card, action, publishAt = '') => {
+      if (calendarCustomerMode) {
+        let response;
+        if (action === 'unschedule') {
+          const unscheduleUrl = customerUnscheduleUrlTemplate
+            .replace('999999', encodeURIComponent(card.dataset.videoPk || ''))
+            .replace('888888', encodeURIComponent(card.dataset.planIndex || ''));
+          response = await fetch(unscheduleUrl, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+            body: JSON.stringify({platform: card.dataset.platform}),
+          });
+        } else {
+          const form = new FormData();
+          form.set('video_pk', card.dataset.videoPk || '');
+          form.set('plan_index', card.dataset.planIndex || '');
+          form.set('filename', card.dataset.filename || '');
+          form.set('title', card.dataset.shortTitle || 'Short');
+          const mediaType = card.dataset.mediaType === 'feed' ? 'feed' : 'reel';
+          if (card.dataset.platform === 'youtube') {
+            form.set('youtube_enabled', '1');
+            form.set('publish_at', publishAt);
+          } else if (card.dataset.platform === 'instagram') {
+            form.set(`schedule_instagram_${mediaType}`, '1');
+            form.set('instagram_mode', 'schedule');
+            form.set('instagram_publish_at', publishAt);
+            form.set('force_requeue_instagram', '1');
+          } else if (card.dataset.platform === 'facebook') {
+            form.set(`schedule_facebook_${mediaType}`, '1');
+            form.set('facebook_mode', 'schedule');
+            form.set('facebook_publish_at', publishAt);
+          }
+          response = await fetch(scheduledPostMutationUrl, {
+            method: 'POST',
+            headers: {'X-Requested-With': 'XMLHttpRequest'},
+            body: form,
+          });
+        }
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.success) throw new Error(result.message || 'Could not update this schedule.');
+        return result;
+      }
       const response = await fetch(scheduledPostMutationUrl, {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
@@ -617,6 +682,16 @@
       const result = await response.json().catch(() => ({}));
       if (!response.ok || !result.success) throw new Error(result.message || 'Could not update this schedule.');
       return result;
+    };
+
+    const refreshAfterCustomerMutation = async () => {
+      if (!calendarCustomerMode) return false;
+      if (currentMode === 'list') {
+        window.location.reload();
+        return true;
+      }
+      await fetchCalendarPosts();
+      return true;
     };
 
     const resyncScheduledRow = (row) => {
@@ -715,6 +790,7 @@
           const input = editor.querySelector('[data-publish-input]');
           const oldId = card.dataset.postId;
           const result = await mutateScheduledPost(card, 'edit', input.value);
+          if (await refreshAfterCustomerMutation()) return;
           syncListEdit(oldId, result);
           const post = weekPosts.find((item) => item.id === oldId);
           if (post) Object.assign(post, {id: result.post_id, publish_at_iso: result.publish_at, publish_input_value: result.publish_input_value, publish_time_label: result.publish_time_label});
@@ -735,6 +811,7 @@
         try {
           const oldId = card.dataset.postId;
           await mutateScheduledPost(card, 'unschedule');
+          if (await refreshAfterCustomerMutation()) return;
           syncListUnschedule(oldId);
           const index = weekPosts.findIndex((item) => item.id === oldId);
           if (index >= 0) weekPosts.splice(index, 1);
@@ -765,7 +842,7 @@
 
     const platformTooltip = (post) => {
       const date = new Intl.DateTimeFormat('en-US', {
-        timeZone: PT_TIME_ZONE, weekday: 'short', month: 'short', day: 'numeric',
+        timeZone: CALENDAR_TIME_ZONE, weekday: 'short', month: 'short', day: 'numeric',
         hour: 'numeric', minute: '2-digit',
       }).format(new Date(post.publish_at_iso)).replace(',', '');
       return `${post.platform_label} · ${date} · ${post.status_label.replace(' ✓', '')}`;
@@ -818,6 +895,11 @@
         row.dataset.postId = platformPost.id;
         row.dataset.brandId = platformPost.brand_id;
         row.dataset.publishAt = platformPost.publish_at_iso;
+        row.dataset.videoPk = platformPost.video_pk || '';
+        row.dataset.planIndex = platformPost.plan_index || '';
+        row.dataset.filename = platformPost.clip_filename || '';
+        row.dataset.mediaType = platformPost.media_type || 'reel';
+        row.dataset.shortTitle = platformPost.short_title || 'Short';
         row.append(createPlatformIcon(platformPost.platform));
         const main = makeElement('div', 'scheduled-detail-row-main');
         const top = makeElement('div', 'scheduled-detail-row-top');
@@ -840,12 +922,12 @@
             const input = makeElement('input', 'form-control form-control-sm');
             input.type = 'datetime-local';
             input.value = platformPost.publish_input_value;
-            input.setAttribute('aria-label', `${platformPost.platform_label} publish time in Pacific time`);
+            input.setAttribute('aria-label', `${platformPost.platform_label} publish time in ${calendarTimeZoneLabel}`);
             const save = makeElement('button', 'btn btn-sm btn-primary', 'Save');
             save.type = 'button';
             const cancel = makeElement('button', 'btn btn-sm btn-outline-light', 'Cancel');
             cancel.type = 'button';
-            actions.append(input, makeElement('span', 'small text-white-50', 'Pacific time'), save, cancel);
+            actions.append(input, makeElement('span', 'small text-white-50', calendarTimeZoneLabel), save, cancel);
             input.focus();
             cancel.addEventListener('click', () => renderCalendar(platformPost.clip_key));
             save.addEventListener('click', async () => {
@@ -854,6 +936,7 @@
               try {
                 const oldId = platformPost.id;
                 const result = await mutateScheduledPost(row, 'edit', input.value);
+                if (await refreshAfterCustomerMutation()) return;
                 Object.assign(platformPost, {id: result.post_id, publish_at_iso: result.publish_at, publish_input_value: result.publish_input_value, publish_time_label: result.publish_time_label});
                 const visiblePost = weekPosts.find((item) => item.id === oldId);
                 if (visiblePost && visiblePost !== platformPost) Object.assign(visiblePost, platformPost);
@@ -881,6 +964,7 @@
               try {
                 const oldId = platformPost.id;
                 await mutateScheduledPost(row, 'unschedule');
+                if (await refreshAfterCustomerMutation()) return;
                 syncListUnschedule(oldId);
                 const allIndex = calendarAllPosts.indexOf(platformPost);
                 if (allIndex >= 0) calendarAllPosts.splice(allIndex, 1);
@@ -1008,7 +1092,8 @@
     const updateUrlState = (push = true) => {
       const url = new URL(window.location.href);
       url.searchParams.set('view', currentMode);
-      url.searchParams.set('brand', document.querySelector('#scheduled-brand')?.value || 'all');
+      if (calendarCustomerMode) url.searchParams.delete('brand');
+      else url.searchParams.set('brand', document.querySelector('#scheduled-brand')?.value || 'all');
       url.searchParams.set('platform', document.querySelector('#scheduled-platform')?.value || 'all');
       url.searchParams.set('date', currentDateParam());
       if (problemsOnly) url.searchParams.set('problems', '1');
@@ -1026,7 +1111,7 @@
       const url = new URL(scheduledCalendarDataUrl, window.location.origin);
       url.searchParams.set('start', range.start);
       url.searchParams.set('end', range.end);
-      url.searchParams.set('brand', document.querySelector('#scheduled-brand')?.value || 'all');
+      if (!calendarCustomerMode) url.searchParams.set('brand', document.querySelector('#scheduled-brand')?.value || 'all');
       url.searchParams.set('platform', document.querySelector('#scheduled-platform')?.value || 'all');
       if (problemsOnly) url.searchParams.set('problems', '1');
       try {
@@ -1110,7 +1195,7 @@
       document.querySelectorAll('[data-view-mode]').forEach((button) => button.setAttribute('aria-pressed', button.dataset.viewMode === normalized ? 'true' : 'false'));
       document.querySelectorAll('[data-week-step], [data-this-week]').forEach((control) => { control.hidden = normalized === 'list'; });
       if (remember) {
-        try { localStorage.setItem('adminScheduledShortsView', normalized); } catch (_error) {}
+        try { localStorage.setItem(calendarStorageKey, normalized); } catch (_error) {}
       }
       if (push) updateUrlState(true);
       if (normalized === 'list') {
@@ -1121,7 +1206,7 @@
     };
     let initialMode = initialView;
     if (!initialMode) {
-      try { initialMode = localStorage.getItem('adminScheduledShortsView') || 'week'; } catch (_error) { initialMode = 'week'; }
+      try { initialMode = localStorage.getItem(calendarStorageKey) || (calendarCustomerMode ? 'month' : 'week'); } catch (_error) { initialMode = calendarCustomerMode ? 'month' : 'week'; }
     }
     document.querySelectorAll('[data-view-mode]').forEach((button) => button.addEventListener('click', () => setViewMode(button.dataset.viewMode)));
     document.querySelectorAll('[data-week-step]').forEach((button) => button.addEventListener('click', async () => {

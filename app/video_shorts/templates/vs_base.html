@@ -617,6 +617,13 @@
             <span>Publishing</span>
           </a>
 
+          <a href="{{ url_for('video_shorts_bp.customer_calendar') }}"
+             class="list-group-item list-group-item-action d-flex align-items-center gap-2 vs-sidebar-link
+                    {% if request.path == url_for('video_shorts_bp.customer_calendar') %}active{% endif %}">
+            <span class="material-symbols-outlined">calendar_month</span>
+            <span>Calendar</span>
+          </a>
+
           {% if comments_enabled %}
             <a href="{{ url_for('video_shorts_bp.shorts_comments_page') }}"
                class="list-group-item list-group-item-action d-flex align-items-center gap-2 vs-sidebar-link
@@ -1467,5 +1474,6 @@
     })();
   </script>
   {% block scripts %}{% endblock %}
+  {% block extra_scripts %}{% endblock %}
 </body>
 </html>

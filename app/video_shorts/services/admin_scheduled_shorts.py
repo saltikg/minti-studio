@@ -34,10 +34,10 @@ def _utc(value: Any) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
-def _pt_label(value: Optional[datetime]) -> str:
+def _time_label(value: Optional[datetime], display_tz: ZoneInfo = PT) -> str:
     if not value:
         return "—"
-    local = value.astimezone(PT)
+    local = value.astimezone(display_tz)
     hour = local.strftime("%I").lstrip("0") or "12"
     return f"{local.strftime('%a %b')} {local.day}, {hour}:{local.strftime('%M %p')}"
 
@@ -96,7 +96,11 @@ def _status(raw_status: Any) -> tuple[str, str]:
     return "scheduled", "Scheduled"
 
 
-def _load_reference_data(conn):
+def _load_reference_data(conn, *, owner_user_id: str = "", brand_id: str = ""):
+    owner_user_id = str(owner_user_id or "").strip()
+    brand_id = str(brand_id or "").strip()
+    user_where = " WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR)" if owner_user_id else ""
+    user_params = [owner_user_id] if owner_user_id else []
     users = {
         str(row["id"]): {
             "service_mode": str(row.get("service_mode") or "").strip().lower(),
@@ -105,9 +109,18 @@ def _load_reference_data(conn):
         for row in _table_rows(
             conn,
             "shorts_users",
-            "SELECT CAST(id AS VARCHAR) AS id, service_mode, email FROM shorts_users",
+            f"SELECT CAST(id AS VARCHAR) AS id, service_mode, email FROM shorts_users{user_where}",
+            user_params,
         )
     }
+    brand_where = ""
+    brand_params: list[Any] = []
+    if owner_user_id and brand_id:
+        brand_where = (
+            " WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR)"
+            " AND CAST(owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)"
+        )
+        brand_params = [brand_id, owner_user_id]
     brands = {
         str(row["id"]): {
             "name": str(row.get("name") or "").strip() or "Untitled brand",
@@ -116,35 +129,57 @@ def _load_reference_data(conn):
         for row in _table_rows(
             conn,
             "shorts_brands",
-            "SELECT CAST(id AS VARCHAR) AS id, name, CAST(owner_user_id AS VARCHAR) AS owner_user_id FROM shorts_brands",
+            "SELECT CAST(id AS VARCHAR) AS id, name, "
+            f"CAST(owner_user_id AS VARCHAR) AS owner_user_id FROM shorts_brands{brand_where}",
+            brand_params,
         )
     }
     customer_scopes: set[tuple[str, str]] = set()
+    autopilot_scope_clause = ""
+    autopilot_scope_params: list[Any] = []
+    if owner_user_id and brand_id:
+        autopilot_scope_clause = (
+            " AND CAST(user_id AS VARCHAR) = CAST(? AS VARCHAR)"
+            " AND CAST(brand_id AS VARCHAR) = CAST(? AS VARCHAR)"
+        )
+        autopilot_scope_params = [owner_user_id, brand_id]
     if table_columns(conn, "autopilot_leads"):
         for row in _rows(
             conn,
-            """
+            f"""
             SELECT DISTINCT CAST(user_id AS VARCHAR) AS user_id,
                             CAST(brand_id AS VARCHAR) AS brand_id
             FROM autopilot_leads
             WHERE converted_at IS NOT NULL
               AND user_id IS NOT NULL
               AND brand_id IS NOT NULL
+              {autopilot_scope_clause}
             """,
+            autopilot_scope_params,
         ):
             customer_scopes.add((str(row["user_id"]), str(row["brand_id"])))
 
     videos_by_pk: dict[int, dict[str, Any]] = {}
     videos_by_scope_source: dict[tuple[str, str, str], dict[str, Any]] = {}
+    reference_scope_clause = ""
+    reference_scope_params: list[Any] = []
+    if owner_user_id and brand_id:
+        reference_scope_clause = (
+            " WHERE CAST(owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)"
+            " AND CAST(brand_id AS VARCHAR) = CAST(? AS VARCHAR)"
+        )
+        reference_scope_params = [owner_user_id, brand_id]
     for row in _table_rows(
         conn,
         "youtube_videos",
-        """
+        f"""
         SELECT id, CAST(owner_user_id AS VARCHAR) AS owner_user_id,
                CAST(brand_id AS VARCHAR) AS brand_id, CAST(video_id AS VARCHAR) AS video_id,
                title, thumbnail_url
         FROM youtube_videos
+        {reference_scope_clause}
         """,
+        reference_scope_params,
     ):
         video = {
             "id": int(row["id"]),
@@ -157,14 +192,24 @@ def _load_reference_data(conn):
         videos_by_pk[video["id"]] = video
         videos_by_scope_source[(video["owner_user_id"], video["brand_id"], video["video_id"])] = video
     generated_by_scope_filename: dict[tuple[str, str, str], str] = {}
+    generated_scope_clause = ""
+    generated_scope_params: list[Any] = []
+    if owner_user_id and brand_id:
+        generated_scope_clause = (
+            " WHERE CAST(user_id AS VARCHAR) = CAST(? AS VARCHAR)"
+            " AND CAST(brand_id AS VARCHAR) = CAST(? AS VARCHAR)"
+        )
+        generated_scope_params = [owner_user_id, brand_id]
     for row in _table_rows(
         conn,
         "shorts_generated_videos",
-        """
+        f"""
         SELECT id, CAST(user_id AS VARCHAR) AS user_id,
                CAST(brand_id AS VARCHAR) AS brand_id, clip_filename, output_filename
         FROM shorts_generated_videos
+        {generated_scope_clause}
         """,
+        generated_scope_params,
     ):
         for filename in (row.get("clip_filename"), row.get("output_filename")):
             clean_filename = str(filename or "").strip()
@@ -186,13 +231,22 @@ def _load_reference_data(conn):
     )
 
 
-def _load_connections(conn):
+def _load_connections(conn, *, owner_user_id: str = "", brand_id: str = ""):
+    owner_user_id = str(owner_user_id or "").strip()
+    brand_id = str(brand_id or "").strip()
+    connection_where = ""
+    connection_params: list[Any] = []
+    if owner_user_id and brand_id:
+        connection_where = " WHERE user_id IN (?, ?)"
+        connection_params = [owner_user_id, f"{owner_user_id}::{brand_id}"]
     youtube: dict[str, dict[str, str]] = {}
     youtube_titles_by_id: dict[str, str] = {}
     for row in _table_rows(
         conn,
         "youtube_oauth_tokens_v2",
-        "SELECT user_id, youtube_channel_id, channel_title FROM youtube_oauth_tokens_v2",
+            "SELECT user_id, youtube_channel_id, channel_title "
+            f"FROM youtube_oauth_tokens_v2{connection_where}",
+            connection_params,
     ):
         key = str(row.get("user_id") or "").strip()
         channel_id = str(row.get("youtube_channel_id") or "").strip()
@@ -208,7 +262,9 @@ def _load_connections(conn):
         for row in _table_rows(
             conn,
             "instagram_oauth_tokens",
-            "SELECT user_id, instagram_business_account_id, instagram_username FROM instagram_oauth_tokens",
+            "SELECT user_id, instagram_business_account_id, instagram_username "
+            f"FROM instagram_oauth_tokens{connection_where}",
+            connection_params,
         )
     }
     facebook = {
@@ -219,7 +275,8 @@ def _load_connections(conn):
         for row in _table_rows(
             conn,
             "facebook_page_tokens",
-            "SELECT user_id, page_id, page_name FROM facebook_page_tokens",
+            f"SELECT user_id, page_id, page_name FROM facebook_page_tokens{connection_where}",
+            connection_params,
         )
     }
     return youtube, youtube_titles_by_id, instagram, facebook
@@ -251,6 +308,7 @@ def _build_item(
     source_video_id: str,
     plan_index: Any,
     clip_filename: str,
+    media_type: str,
     title: str,
     publish_at: Any,
     published_at: Any,
@@ -259,6 +317,7 @@ def _build_item(
     brands: dict[str, dict[str, str]],
     customer_scopes: set[tuple[str, str]],
     now_utc: datetime,
+    display_tz: ZoneInfo,
 ) -> dict[str, Any]:
     current_target_id = str((current_connection or {}).get("id") or "").strip()
     expected_target_id = str(expected_target_id or "").strip()
@@ -299,6 +358,7 @@ def _build_item(
         "source_video_id": str(source_video_id or (video or {}).get("video_id") or "").strip(),
         "plan_index": str(plan_index if plan_index is not None else "").strip(),
         "clip_filename": str(clip_filename or "").strip(),
+        "media_type": str(media_type or "").strip().lower(),
         "short_title": str(title or "").strip() or (video or {}).get("title") or "Untitled short",
         "thumbnail_url": str((video or {}).get("thumbnail_url") or "").strip(),
         "channel_name": channel_name,
@@ -311,8 +371,8 @@ def _build_item(
         "is_problem": mismatch or status_key in {"blocked", "failed"},
         "publish_at": publish_dt,
         "publish_at_iso": publish_dt.isoformat().replace("+00:00", "Z") if publish_dt else "",
-        "publish_input_value": publish_dt.astimezone(PT).strftime("%Y-%m-%dT%H:%M") if publish_dt else "",
-        "publish_time_label": _pt_label(publish_dt),
+        "publish_input_value": publish_dt.astimezone(display_tz).strftime("%Y-%m-%dT%H:%M") if publish_dt else "",
+        "publish_time_label": _time_label(publish_dt, display_tz),
         "event_at": event_dt,
         "platform_time": (published_dt or publish_dt) if status_key == "published" else publish_dt,
         "live_url": _live_url(platform, row) if status_key == "published" else "",
@@ -348,6 +408,7 @@ def _group_platform_items(
     now_utc: datetime,
     published_cutoff: datetime,
     include_history: bool = False,
+    display_tz: ZoneInfo = PT,
 ) -> list[dict[str, Any]]:
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for item in items:
@@ -380,7 +441,7 @@ def _group_platform_items(
         time_mismatch = len({item.isoformat() for item in platform_times}) > 1
         for platform_row in platforms:
             platform_row["show_platform_time"] = True
-            platform_row["platform_time_label"] = _pt_label(platform_row.get("platform_time"))
+            platform_row["platform_time_label"] = _time_label(platform_row.get("platform_time"), display_tz)
             if platform_row["status_key"] in {"failed", "blocked"}:
                 platform_row["week_status"] = "failed"
             elif platform_row["status_key"] == "published":
@@ -394,8 +455,8 @@ def _group_platform_items(
             {
                 "platform": item["platform"],
                 "label": (
-                    f"{item['platform_time'].astimezone(PT).strftime('%a')} "
-                    f"{item['platform_time'].astimezone(PT).day}"
+                    f"{item['platform_time'].astimezone(display_tz).strftime('%a')} "
+                    f"{item['platform_time'].astimezone(display_tz).day}"
                 ),
             }
             for item in platforms
@@ -438,7 +499,7 @@ def _group_platform_items(
                 "has_failed": has_failed,
                 "is_mismatch": is_problem,
                 "publish_at": earliest_time,
-                "publish_time_label": _pt_label(earliest_time),
+                "publish_time_label": _time_label(earliest_time, display_tz),
                 "time_summary": time_summary,
                 "event_at": recent_event,
                 "section": section,
@@ -456,6 +517,9 @@ def load_scheduled_shorts(
     now: Optional[datetime] = None,
     range_start: Optional[datetime] = None,
     range_end: Optional[datetime] = None,
+    owner_user_id: str = "",
+    brand_id: str = "",
+    display_tz: ZoneInfo = PT,
 ) -> list[dict[str, Any]]:
     """Return one row per generated Short with its platform posts grouped."""
     now_utc = _utc(now) or datetime.now(timezone.utc)
@@ -482,9 +546,21 @@ def load_scheduled_shorts(
         videos_by_pk,
         videos_by_scope_source,
         generated_by_scope_filename,
-    ) = _load_reference_data(conn)
-    youtube_connections, youtube_titles_by_id, instagram_connections, facebook_connections = _load_connections(conn)
+    ) = _load_reference_data(conn, owner_user_id=owner_user_id, brand_id=brand_id)
+    youtube_connections, youtube_titles_by_id, instagram_connections, facebook_connections = _load_connections(
+        conn,
+        owner_user_id=owner_user_id,
+        brand_id=brand_id,
+    )
     items: list[dict[str, Any]] = []
+    schedule_scope_clause = ""
+    schedule_scope_params: list[Any] = []
+    if owner_user_id and brand_id:
+        schedule_scope_clause = (
+            " AND CAST(user_id AS VARCHAR) IN (?, ?)"
+            " AND CAST(brand_id AS VARCHAR) = CAST(? AS VARCHAR)"
+        )
+        schedule_scope_params = [owner_user_id, f"{owner_user_id}::{brand_id}", brand_id]
 
     youtube_columns = table_columns(conn, "shorts_youtube_schedules")
     upload_due_select = "upload_due_at" if "upload_due_at" in youtube_columns else "NULL AS upload_due_at"
@@ -498,8 +574,9 @@ def load_scheduled_shorts(
         FROM shorts_youtube_schedules
         WHERE lower(status) NOT IN ('cancelled', 'canceled')
         {range_clause}
+        {schedule_scope_clause}
         """,
-        range_params,
+        [*range_params, *schedule_scope_params],
     )
     for row in youtube_rows:
         owner, brand, token_key = _scope(row.get("user_id"), row.get("brand_id"))
@@ -525,6 +602,7 @@ def load_scheduled_shorts(
             source_video_id=str((video or {}).get("video_id") or ""),
             plan_index=payload.get("plan_index"),
             clip_filename=clip_filename,
+            media_type="",
             title=str(payload.get("title") or ""),
             publish_at=row.get("publish_at"),
             published_at=None,
@@ -533,6 +611,7 @@ def load_scheduled_shorts(
             brands=brands,
             customer_scopes=customer_scopes,
             now_utc=now_utc,
+            display_tz=display_tz,
         )
         items.append(item)
 
@@ -543,11 +622,12 @@ def load_scheduled_shorts(
             instagram_connections,
             """
             SELECT id, user_id, brand_id, video_id, plan_index, clip_filename, plan_title,
-                   instagram_business_account_id, instagram_username, status, publish_at,
+                   instagram_business_account_id, instagram_username, media_type, status, publish_at,
                    published_at, instagram_media_id, permalink, updated_at
             FROM shorts_instagram_queue
             WHERE lower(status) NOT IN ('cancelled', 'canceled')
             {range_clause}
+            {schedule_scope_clause}
             """,
             "instagram_business_account_id",
             "instagram_username",
@@ -558,17 +638,23 @@ def load_scheduled_shorts(
             facebook_connections,
             """
             SELECT id, user_id, brand_id, video_id, plan_index, clip_filename, plan_title,
-                   page_id, page_name, status, publish_at, published_at,
+                   page_id, page_name, media_type, status, publish_at, published_at,
                    facebook_video_id, permalink, updated_at
             FROM shorts_facebook_queue
             WHERE lower(status) NOT IN ('cancelled', 'canceled')
             {range_clause}
+            {schedule_scope_clause}
             """,
             "page_id",
             "page_name",
         ),
     ):
-        for row in _table_rows(conn, table_name, query.format(range_clause=range_clause), range_params):
+        for row in _table_rows(
+            conn,
+            table_name,
+            query.format(range_clause=range_clause, schedule_scope_clause=schedule_scope_clause),
+            [*range_params, *schedule_scope_params],
+        ):
             owner, brand, token_key = _scope(row.get("user_id"), row.get("brand_id"))
             source_video_id = str(row.get("video_id") or "").strip()
             video = videos_by_scope_source.get((owner, brand, source_video_id))
@@ -587,6 +673,7 @@ def load_scheduled_shorts(
                 source_video_id=source_video_id,
                 plan_index=row.get("plan_index"),
                 clip_filename=clip_filename,
+                media_type=str(row.get("media_type") or ""),
                 title=str(row.get("plan_title") or ""),
                 publish_at=row.get("publish_at"),
                 published_at=row.get("published_at"),
@@ -595,6 +682,7 @@ def load_scheduled_shorts(
                 brands=brands,
                 customer_scopes=customer_scopes,
                 now_utc=now_utc,
+                display_tz=display_tz,
             )
             items.append(item)
 
@@ -603,6 +691,7 @@ def load_scheduled_shorts(
         now_utc=now_utc,
         published_cutoff=published_cutoff,
         include_history=bool(start_utc),
+        display_tz=display_tz,
     )
 
 
@@ -665,6 +754,8 @@ def filter_scheduled_shorts(
             "video_pk": post["video_pk"],
             "generated_video_id": item.get("generated_video_id") or post.get("generated_video_id"),
             "plan_index": post["plan_index"],
+            "clip_filename": post["clip_filename"],
+            "media_type": post["media_type"],
             "publish_at_iso": post["publish_at_iso"],
             "publish_input_value": post["publish_input_value"],
             "publish_time_label": post["publish_time_label"],

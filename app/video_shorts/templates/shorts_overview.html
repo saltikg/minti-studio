@@ -227,7 +227,7 @@
                       <span>{{ entry.plan_title or entry.video_title or 'Untitled clip' }}</span>
                     </div>
                     <div class="shorts-meta small">
-                      <strong>{{ entry.channel_name }}</strong>
+                      {% if entry.channel_name %}<strong>{{ entry.channel_name }}</strong>{% endif %}
                       {% if entry.excerpt %}
                         <span>{{ entry.excerpt|truncate(60, True, '...') }}</span>
                       {% endif %}

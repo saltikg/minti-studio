@@ -35,7 +35,7 @@ def test_row_without_any_thumbnail_renders_placeholder() -> None:
         "video_id": "source-video",
         "plan_index": 1,
         "plan_title": "No thumbnail",
-        "channel_name": "Test channel",
+        "channel_name": "",
         "video_url": "https://example.com/video",
         "publish_status": "scheduled",
         "publish_status_label": "Scheduled",
@@ -75,3 +75,4 @@ def test_row_without_any_thumbnail_renders_placeholder() -> None:
 
     assert "shorts-thumb-placeholder" in html
     assert '<img class="shorts-thumb"' not in html
+    assert "Unknown channel" not in html

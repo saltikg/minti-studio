@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import duckdb
 import pytest
@@ -29,8 +30,8 @@ def _database():
         "CREATE TABLE instagram_oauth_tokens (user_id VARCHAR, instagram_business_account_id VARCHAR, instagram_username VARCHAR)",
         "CREATE TABLE facebook_page_tokens (user_id VARCHAR, page_id VARCHAR, page_name VARCHAR)",
         "CREATE TABLE shorts_youtube_schedules (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, expected_youtube_channel_id VARCHAR, payload_json VARCHAR, status VARCHAR, publish_at TIMESTAMP, youtube_video_id VARCHAR, updated_at TIMESTAMP)",
-        "CREATE TABLE shorts_instagram_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, instagram_business_account_id VARCHAR, instagram_username VARCHAR, status VARCHAR, publish_at VARCHAR, published_at VARCHAR, instagram_media_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
-        "CREATE TABLE shorts_facebook_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, page_id VARCHAR, page_name VARCHAR, status VARCHAR, publish_at VARCHAR, published_at VARCHAR, facebook_video_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
+        "CREATE TABLE shorts_instagram_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, instagram_business_account_id VARCHAR, instagram_username VARCHAR, media_type VARCHAR, status VARCHAR, publish_at VARCHAR, published_at VARCHAR, instagram_media_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
+        "CREATE TABLE shorts_facebook_queue (id VARCHAR, user_id VARCHAR, brand_id VARCHAR, video_id VARCHAR, plan_index VARCHAR, clip_filename VARCHAR, plan_title VARCHAR, page_id VARCHAR, page_name VARCHAR, media_type VARCHAR, status VARCHAR, publish_at VARCHAR, published_at VARCHAR, facebook_video_id VARCHAR, permalink VARCHAR, updated_at TIMESTAMP)",
     )
     for statement in statements:
         conn.execute(statement)
@@ -59,18 +60,18 @@ def _database():
         ],
     )
     conn.execute(
-        "INSERT INTO shorts_instagram_queue VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO shorts_instagram_queue VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             'ig-mismatch', 'customer', 'customer-brand', 'source-1', '1', 'clip.mp4',
-            'Instagram short', 'ig-old', 'customer.ig', 'pending',
+            'Instagram short', 'ig-old', 'customer.ig', 'reel', 'pending',
             datetime(2026, 11, 2, 17, 0), None, None, None, datetime(2026, 11, 2, 15, 0),
         ],
     )
     conn.execute(
-        "INSERT INTO shorts_facebook_queue VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO shorts_facebook_queue VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             'fb-published', 'customer', 'customer-brand', 'source-1', '2', 'clip-2.mp4',
-            'Facebook short', 'fb-customer', 'Customer Facebook', 'published',
+            'Facebook short', 'fb-customer', 'Customer Facebook', 'reel', 'published',
             datetime(2026, 10, 30, 17, 0), datetime(2026, 10, 30, 17, 5),
             'fb-video', 'https://facebook.example/post', datetime(2026, 10, 30, 17, 5),
         ],
@@ -115,6 +116,35 @@ def test_admin_schedule_data_is_read_only_filtered_and_sorted():
     assert {post["platform"] for post in instagram["upcoming"][0]["platforms"]} == {"youtube", "instagram"}
     assert {post["platform"] for post in instagram["week_posts"]} == {"instagram"}
     assert {post["platform"] for post in instagram["calendar_all_posts"]} == {"youtube", "instagram"}
+
+
+def test_customer_schedule_loader_is_sql_scoped_to_one_owner_and_brand():
+    conn = _database()
+
+    customer_items = load_scheduled_shorts(
+        conn,
+        now=NOW,
+        owner_user_id="customer",
+        brand_id="customer-brand",
+        display_tz=ZoneInfo("America/New_York"),
+    )
+    other_brand_items = load_scheduled_shorts(
+        conn,
+        now=NOW,
+        owner_user_id="admin",
+        brand_id="admin-brand",
+    )
+
+    assert {item["brand_id"] for item in customer_items} == {"customer-brand"}
+    assert {item["owner_user_id"] for item in customer_items} == {"customer"}
+    assert {
+        post["id"] for item in customer_items for post in item["platforms"]
+    } == {"yt-upcoming", "ig-mismatch", "fb-published"}
+    assert customer_items[0]["publish_time_label"].endswith("12:00 PM")
+    assert {item["brand_id"] for item in other_brand_items} == {"admin-brand"}
+    assert {
+        post["id"] for item in other_brand_items for post in item["platforms"]
+    } == {"yt-admin"}
 
 
 def test_different_platform_days_stay_distinct_in_week_and_list_summary():
@@ -228,6 +258,55 @@ def test_admin_schedule_template_marks_target_mismatch_red():
     assert '>Apply<' not in html
     assert '>Reset<' not in html
     assert "adminScheduledShortsView" in html
+
+
+def test_customer_calendar_reuses_shared_ui_without_admin_controls():
+    app = Flask(__name__)
+    app.secret_key = "test-secret"
+    app.register_blueprint(video_shorts_bp)
+    conn = _database()
+    page_data = filter_scheduled_shorts(
+        load_scheduled_shorts(
+            conn,
+            now=NOW,
+            owner_user_id="customer",
+            brand_id="customer-brand",
+            display_tz=ZoneInfo("America/New_York"),
+        ),
+        include_all_brands=True,
+        brand_id="customer-brand",
+    )
+    for row in [*page_data["upcoming"], *page_data["published"]]:
+        row["editor_url"] = f"/video_shorts/generate/{row['video_pk']}"
+    with app.test_request_context("/video_shorts/calendar"):
+        html = app.jinja_env.get_template("shorts_admin_scheduled_shorts.html").render(
+            vs_current_user={"id": "customer", "role": "member"},
+            comments_enabled=False,
+            calendar_base_template="vs_base.html",
+            calendar_customer_mode=True,
+            calendar_time_zone="America/New_York",
+            calendar_time_zone_label="Eastern time",
+            initial_view="month",
+            initial_date="2026-11-02",
+            **page_data,
+        )
+
+    assert "<h1 class=\"h3 mb-1\">Calendar</h1>" in html
+    assert html.count('<div class="scheduled-counter-label">') == 2
+    assert "Problems</div>" not in html
+    assert 'id="scheduled-brand"' not in html
+    assert "Calendar status colors" in html
+    assert "Published</span>" in html
+    assert "Scheduled</span>" in html
+    assert "Failed</span>" in html
+    assert 'calendarCustomerMode = true' in html
+    assert 'scheduledCalendarDataUrl = "/video_shorts/calendar/data"' in html
+    assert 'scheduledPostMutationUrl = "/video_shorts/youtube/upload_clip"' in html
+    assert "/video_shorts/generate/999999/clip/888888/unschedule" in html
+    assert 'const initialView = "month"' in html
+    assert 'const CALENDAR_TIME_ZONE = "America/New_York"' in html
+    assert "Open in editor" in html
+    assert 'data-filename="clip.mp4"' in html
     assert "localStorage.getItem" in html
     assert "localStorage.setItem" in html
     assert 'data-week-grid' in html
@@ -416,6 +495,51 @@ class _ReadOnlyConnection:
 
     def close(self):
         pass
+
+
+def test_customer_calendar_routes_pass_mandatory_tenant_scope(monkeypatch):
+    app = Flask(__name__)
+    app.secret_key = "test-secret"
+    app.register_blueprint(video_shorts_bp)
+    captured = []
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadOnlyConnection())
+    monkeypatch.setattr(generation, "current_brand_id", lambda: "customer-brand")
+
+    def _load(_conn, **kwargs):
+        captured.append(kwargs)
+        return []
+
+    monkeypatch.setattr(
+        "app.video_shorts.services.admin_scheduled_shorts.load_scheduled_shorts",
+        _load,
+    )
+    monkeypatch.setattr(generation, "render_template", lambda *args, **kwargs: "ok")
+
+    with app.test_request_context("/video_shorts/calendar"):
+        g.vs_current_user = {
+            "id": "customer",
+            "role": "member",
+            "time_zone": "America/New_York",
+        }
+        assert app.make_response(generation.customer_calendar()).status_code == 200
+
+    with app.test_request_context(
+        "/video_shorts/calendar/data?start=2026-11-01&end=2026-12-01&platform=youtube"
+    ):
+        g.vs_current_user = {
+            "id": "customer",
+            "role": "member",
+            "time_zone": "America/New_York",
+        }
+        response = app.make_response(generation.customer_calendar_data())
+        assert response.status_code == 200
+        assert response.get_json()["posts"] == []
+
+    assert len(captured) == 2
+    assert all(call["owner_user_id"] == "customer" for call in captured)
+    assert all(call["brand_id"] == "customer-brand" for call in captured)
+    assert all(call["display_tz"].key == "America/New_York" for call in captured)
+    assert captured[1]["range_start"].tzinfo.key == "America/New_York"
 
 
 def test_admin_schedule_route_is_200_for_admin_and_403_for_non_admin(monkeypatch):
