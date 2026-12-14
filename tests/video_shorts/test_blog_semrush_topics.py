@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime
 
 from flask import Flask
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes import blog as blog_routes
-from app.video_shorts.services import blog_notifications
+from app.video_shorts.services import blog_articles, blog_notifications
 from scripts import blog_pipeline
 
 
@@ -254,3 +255,53 @@ def test_article_faq_renders_section_and_valid_json_ld(monkeypatch):
     assert '"@type":"FAQPage"' in html
     assert payload["@type"] == "FAQPage"
     assert len(payload["mainEntity"]) == 3
+
+
+def test_article_renders_all_stored_faq_items_and_matching_json_ld(monkeypatch):
+    faq = [
+        {"question": f"Question {number}?", "answer": f"Answer {number}."}
+        for number in range(1, 7)
+    ]
+    published_at = datetime(2026, 12, 14, 8, 0, 0)
+    row = (
+        6929,
+        "YouTube Shorts Aspect Ratio",
+        "youtube-shorts-aspect-ratio",
+        "Summary.",
+        "## Article\n\nCopy.",
+        "",
+        "YouTube Shorts Aspect Ratio",
+        "Description.",
+        "Minti Studio Team",
+        2,
+        0,
+        published_at,
+        published_at,
+        published_at,
+        published_at,
+        "published",
+        "pipeline",
+        "6929",
+        json.dumps(faq),
+    )
+    article = blog_articles._row_to_article(row)
+    response = _app_for_article(monkeypatch, article).test_client().get(
+        "/video_shorts/blog/youtube-shorts-aspect-ratio/"
+    )
+    html = response.get_data(as_text=True)
+    json_ld_blocks = re.findall(
+        r'<script type="application/ld\+json">(.*?)</script>',
+        html,
+        flags=re.DOTALL,
+    )
+    faq_schema = next(
+        payload
+        for payload in map(json.loads, json_ld_blocks)
+        if payload.get("@type") == "FAQPage"
+    )
+    visible_questions = re.findall(r"<h3>(Question \d+\?)</h3>", html)
+    schema_questions = [item["name"] for item in faq_schema["mainEntity"]]
+
+    assert len(article["faq"]) == 6
+    assert visible_questions == [item["question"] for item in faq]
+    assert schema_questions == visible_questions

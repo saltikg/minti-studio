@@ -103,7 +103,7 @@ def _row_to_article(row: Any) -> dict[str, Any]:
         if isinstance(item, dict)
         and str(item.get("question") or "").strip()
         and str(item.get("answer") or "").strip()
-    ][:5]
+    ]
     return {
         "id": int(row[0]),
         "title": row[1] or "",
