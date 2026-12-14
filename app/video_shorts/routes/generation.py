@@ -432,6 +432,7 @@ from app.video_shorts.services.lead_pipeline import (
 )
 from app.video_shorts.services.discovery_automation import load_discovery_automation_dashboard
 from app.video_shorts.services.discovery_blocklist import discovery_lead_blocked_sql
+from app.video_shorts.services.discovery_keyword_metrics import load_discovery_keyword_metrics
 from app.video_shorts.services.discovery_email_enrichment import _auto_trakk_remaining
 from app.video_shorts.services.discovery_email_lookup import (
     DiscoveryEmailLookupError,
@@ -27402,6 +27403,7 @@ def admin_discovery_lead_pipeline():
     active_pipeline_tab = str(request.args.get("tab") or "daily").strip().lower()
     if active_pipeline_tab not in {"daily", "keywords", "leads", "email_lookup", "settings"}:
         active_pipeline_tab = "daily"
+    wants_keyword_csv = wants_csv and active_pipeline_tab == "keywords" and not no_email_csv
     lookup_category = str(request.args.get("lookup_category") or "").strip()
     lookup_sort = str(request.args.get("lookup_sort") or "category").strip().lower()
     if lookup_sort not in {"category", "subscribers"}:
@@ -27459,6 +27461,7 @@ def admin_discovery_lead_pipeline():
         leads: List[Dict[str, Any]] = []
         keyword_queue_rows: List[Dict[str, Any]] = []
         keyword_groups: List[str] = []
+        keyword_group_summaries: List[Dict[str, Any]] = []
         keyword_filtered_total = 0
         keyword_displayed_count = 0
         daily_discovery_rows: List[Dict[str, Any]] = []
@@ -27531,6 +27534,7 @@ def admin_discovery_lead_pipeline():
                     keyword_source=keyword_source,
                     keyword_group=keyword_group,
                     keyword_groups=keyword_groups,
+                    keyword_group_summaries=keyword_group_summaries,
                     keyword_query=keyword_query,
                     keyword_filtered_total=keyword_filtered_total,
                     keyword_displayed_count=keyword_displayed_count,
@@ -27606,7 +27610,7 @@ def admin_discovery_lead_pipeline():
             ).fetchone()
             trakk_usage["used_today"] = int((used_row or [0])[0] or 0)
 
-        if has_discovery and (active_pipeline_tab == "leads" or wants_csv):
+        if has_discovery and (active_pipeline_tab == "leads" or (wants_csv and not wants_keyword_csv)):
             has_promotion_columns = "autopilot_lead_id" in discovery_columns
             sweetspot_score_sql = "sweetspot_score" if "sweetspot_score" in discovery_columns else "NULL"
             best_source_video_minutes_sql = "best_source_video_minutes" if "best_source_video_minutes" in discovery_columns else "NULL"
@@ -27934,7 +27938,7 @@ def admin_discovery_lead_pipeline():
                 current_app.logger.exception("Could not load discovery promote queue statuses")
                 promote_queue_count_value = 0
 
-        if has_keywords and active_pipeline_tab == "keywords" and not wants_csv:
+        if has_keywords and active_pipeline_tab == "keywords":
             keyword_sort_sql_map = {
                 "keyword": "lower(keyword)",
                 "status": "lower(COALESCE(status, ''))",
@@ -28005,6 +28009,8 @@ def admin_discovery_lead_pipeline():
                     f"{keyword_order_column} {keyword_order_direction} {keyword_nulls}, "
                     "q.priority ASC, q.created_at DESC, q.id DESC"
                 )
+            keyword_metrics, keyword_group_summaries = load_discovery_keyword_metrics(conn)
+            keyword_limit = 1000000 if wants_keyword_csv else 50
             keyword_rows = conn.execute(
                 f"""
                 WITH queue_pick_order AS (
@@ -28021,9 +28027,9 @@ def admin_discovery_lead_pipeline():
                 LEFT JOIN queue_pick_order pick ON pick.id = q.id
                 {keyword_where_sql}
                 ORDER BY {keyword_order_sql}
-                LIMIT 50
+                LIMIT ?
                 """,
-                keyword_filter_params,
+                [*keyword_filter_params, keyword_limit],
             ).fetchall()
             keyword_queue_rows = [
                 {
@@ -28038,10 +28044,36 @@ def admin_discovery_lead_pipeline():
                     "created_at": _format_datetime_pst(row[8]),
                     "pick_order": int(row[9]) if row[9] is not None else None,
                     "keyword_group": str(row[10] or ""),
+                    **keyword_metrics.get(int(row[0]), {
+                        "unique_results": None,
+                        "new_channels": None,
+                        "new_rate": None,
+                        "icp_new": None,
+                    }),
                 }
                 for row in keyword_rows
             ]
             keyword_displayed_count = len(keyword_queue_rows)
+
+            if wants_keyword_csv:
+                headers = [
+                    "id", "keyword", "source", "status", "keyword_group", "priority",
+                    "times_searched", "found_count", "unique_results", "new_channels",
+                    "new_rate_percent", "icp_new", "last_searched_at", "created_at",
+                ]
+                lines = [",".join(headers)]
+                for item in keyword_queue_rows:
+                    values = [
+                        item.get("id"), item.get("keyword"), item.get("source"), item.get("status"),
+                        item.get("keyword_group"), item.get("priority"), item.get("times_searched"),
+                        item.get("found_count"), item.get("unique_results"), item.get("new_channels"),
+                        item.get("new_rate"), item.get("icp_new"), item.get("last_searched_at"),
+                        item.get("created_at"),
+                    ]
+                    lines.append(",".join(_csv_cell(value) for value in values))
+                response = current_app.response_class("\n".join(lines), mimetype="text/csv")
+                response.headers["Content-Disposition"] = "attachment; filename=discovery-keywords.csv"
+                return response
 
         if active_pipeline_tab == "daily" and has_discovery and "first_seen_at" in discovery_columns:
             if "icp_fit" in discovery_columns:
@@ -28318,6 +28350,7 @@ def admin_discovery_lead_pipeline():
         keyword_source=keyword_source,
         keyword_group=keyword_group,
         keyword_groups=keyword_groups,
+        keyword_group_summaries=keyword_group_summaries,
         keyword_query=keyword_query,
         keyword_filtered_total=keyword_filtered_total,
         keyword_displayed_count=keyword_displayed_count,

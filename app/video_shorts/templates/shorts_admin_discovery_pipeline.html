@@ -374,6 +374,30 @@
       justify-content: flex-end;
       margin-bottom: 10px;
     }
+    .keyword-saturation-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .keyword-saturation-card {
+      border: 1px solid rgba(255, 255, 255, .12);
+      border-radius: 10px;
+      background: rgba(15, 23, 42, .48);
+      padding: 12px 14px;
+    }
+    .keyword-saturation-card strong { display: block; margin-bottom: 5px; }
+    .keyword-saturated-badge {
+      display: inline-block;
+      margin-left: 6px;
+      border-radius: 999px;
+      background: rgba(248, 113, 113, .2);
+      color: #fecaca;
+      font-size: .7rem;
+      font-weight: 850;
+      letter-spacing: .06em;
+      padding: 3px 7px;
+    }
     .discovery-action-bar {
       border: 1px solid rgba(255, 255, 255, 0.1);
       border-radius: 8px;
@@ -895,6 +919,16 @@
       {% if keyword_summary.manual_remaining|int < 40 %}
         <div class="alert alert-warning py-2" role="alert">Manual pool running low ({{ keyword_summary.manual_remaining }} unsearched remaining).</div>
       {% endif %}
+      {% if keyword_group_summaries %}
+        <div class="keyword-saturation-grid">
+          {% for summary in keyword_group_summaries %}
+            <div class="keyword-saturation-card">
+              <strong>{{ summary.keyword_group }}{% if summary.saturated %}<span class="keyword-saturated-badge">SATURATED</span>{% endif %}</strong>
+              <span class="discovery-muted">Last {{ summary.sample_size }} searched · avg new rate {{ '%.1f'|format(summary.avg_new_rate) }}% · avg ICP new {{ '%.1f'|format(summary.avg_icp_new) }}</span>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
       <form method="get" class="row g-2 align-items-end mb-3">
         <input type="hidden" name="tab" value="keywords">
         {% if keyword_sort_explicit %}
@@ -947,6 +981,7 @@
       <div class="keyword-bulk-actions">
         <button id="deleteSelectedKeywordsButton" type="button" class="btn btn-sm btn-outline-danger">Delete selected</button>
         <button id="deleteSearchedKeywordsButton" type="button" class="btn btn-sm btn-outline-warning">Delete all searched</button>
+        <a class="btn btn-sm btn-outline-info" href="{{ url_for('video_shorts_bp.admin_discovery_lead_pipeline', tab='keywords', format='csv', keyword_status=keyword_status, keyword_source=keyword_source, keyword_group=keyword_group, keyword_q=keyword_query, keyword_sort=keyword_sort if keyword_sort_explicit else None, keyword_dir=keyword_dir if keyword_sort_explicit else None) }}">Download keywords CSV</a>
         <span id="keywordDeleteStatus" class="discovery-muted"></span>
       </div>
       <div class="discovery-table-wrap mb-4">
@@ -962,6 +997,10 @@
               <th>{{ keyword_sort_link('priority', 'Priority') }}</th>
               <th>{{ keyword_sort_link('searches', 'Searches') }}</th>
               <th>{{ keyword_sort_link('found', 'Found') }}</th>
+              <th>Unique results</th>
+              <th>New channels</th>
+              <th>New rate</th>
+              <th>ICP new</th>
               <th>{{ keyword_sort_link('last_searched', 'Last searched') }}</th>
               <th class="keyword-action-cell">Action</th>
             </tr>
@@ -980,6 +1019,10 @@
                 <td>{{ keyword.priority or 0 }}</td>
                 <td>{{ keyword.times_searched or 0 }}</td>
                 <td>{{ keyword.found_count or 0 }}</td>
+                <td>{{ keyword.unique_results if keyword.unique_results is not none else '—' }}</td>
+                <td>{{ keyword.new_channels if keyword.new_channels is not none else '—' }}</td>
+                <td>{{ ('%.1f%%'|format(keyword.new_rate)) if keyword.new_rate is not none else '—' }}</td>
+                <td>{{ keyword.icp_new if keyword.icp_new is not none else '—' }}</td>
                 <td>{{ keyword.last_searched_at or '' }}</td>
                 <td class="keyword-action-cell">
                   <button type="button" class="btn btn-sm btn-outline-danger keyword-delete-button" data-keyword-id="{{ keyword.id }}" data-keyword-text="{{ keyword.keyword }}">Delete</button>
@@ -987,7 +1030,7 @@
               </tr>
             {% else %}
               <tr>
-                <td colspan="11" class="text-center text-white-50 py-4">No keywords match these filters.</td>
+                <td colspan="15" class="text-center text-white-50 py-4">No keywords match these filters.</td>
               </tr>
             {% endfor %}
           </tbody>

@@ -47,6 +47,7 @@ from app.video_shorts.services.discovery_blocklist import (
     discovery_text_is_blocked,
     refresh_discovery_lead_categories,
 )
+from app.video_shorts.services.discovery_keyword_metrics import ensure_discovery_keyword_unique_results
 from app.video_shorts.services.transcript_service import _normalize_segments_for_use
 from app.video_shorts.services.user_events import prepare_transcript_completed_transition, track_event
 from app.video_shorts.services.usage_metering import add_transcription_minutes, get_usage_snapshot
@@ -3501,6 +3502,7 @@ def _ensure_discovery_run_keyword_stats_table(conn) -> None:
             keyword VARCHAR NOT NULL,
             keyword_queue_id BIGINT,
             raw_results INTEGER NOT NULL DEFAULT 0,
+            unique_results INTEGER NOT NULL DEFAULT 0,
             new_candidates INTEGER NOT NULL DEFAULT 0,
             enriched INTEGER NOT NULL DEFAULT 0,
             icp_fit INTEGER NOT NULL DEFAULT 0,
@@ -3520,6 +3522,7 @@ def _ensure_discovery_run_keyword_stats_table(conn) -> None:
         )
     if "category_id" not in table_columns(conn, "discovery_run_keyword_stats"):
         conn.execute("ALTER TABLE discovery_run_keyword_stats ADD COLUMN category_id BIGINT")
+    ensure_discovery_keyword_unique_results(conn)
 
 
 def _record_initial_discovery_run_keyword_stats(
@@ -3529,6 +3532,7 @@ def _record_initial_discovery_run_keyword_stats(
     queue_keyword_items: List[Dict[str, Any]],
     keywords: List[str],
     raw_counts: Dict[str, int],
+    unique_counts: Dict[str, int],
     new_counts: Dict[str, int],
     selected_counts: Dict[str, int],
 ) -> None:
@@ -3548,11 +3552,11 @@ def _record_initial_discovery_run_keyword_stats(
             conn.execute(
                 """
                 INSERT INTO discovery_run_keyword_stats (
-                    run_id, run_started_at, keyword, keyword_queue_id, raw_results,
+                    run_id, run_started_at, keyword, keyword_queue_id, raw_results, unique_results,
                     new_candidates, enriched, icp_fit, email_found, icp_email_found, cut_by_cap, category_id,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,
                 [
                     run_id,
@@ -3560,6 +3564,7 @@ def _record_initial_discovery_run_keyword_stats(
                     keyword,
                     queue_ids.get(lowered),
                     int(raw_counts.get(lowered) or 0),
+                    int(unique_counts.get(lowered) or 0),
                     new_count,
                     enriched_count < new_count,
                     category_ids.get(lowered),
@@ -4380,6 +4385,7 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
     search_calls = 0
     raw_search_items = 0
     raw_counts_by_keyword: Dict[str, int] = {}
+    unique_counts_by_keyword: Dict[str, int] = {}
     searched_candidates_by_keyword: Dict[str, List[Dict[str, str]]] = {}
     published_after = _discovery_search_published_after()
     for keyword in keywords:
@@ -4429,6 +4435,7 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
                     }
                 )
         raw_counts_by_keyword[keyword.lower()] = keyword_raw_count
+        unique_counts_by_keyword[keyword.lower()] = len(keyword_candidates)
         searched_candidates_by_keyword[keyword] = keyword_candidates
 
     all_candidate_ids = [
@@ -4479,6 +4486,7 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
         queue_keyword_items=queue_keyword_items,
         keywords=keywords,
         raw_counts=raw_counts_by_keyword,
+        unique_counts=unique_counts_by_keyword,
         new_counts=new_counts_by_keyword,
         selected_counts=selected_counts_by_keyword,
     )
