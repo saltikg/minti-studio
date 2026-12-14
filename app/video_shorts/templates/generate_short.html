@@ -7934,7 +7934,7 @@
                     <div class="generate-v2-media-shell">
                       <div class="generate-v2-media-column{% if row.is_original_layout %} is-original-layout{% endif %}{% if row.render_job_status in ['queued', 'processing', 'running'] %} is-rendering{% endif %}">
                     {% endif %}
-                    <video controls playsinline preload="none" src="{{ row.video_url }}"{% if is_admin and row.cover_url %} poster="{{ row.cover_url }}"{% endif %} aria-label="Play {{ row.title or 'clip' }}"></video>
+                    <video controls playsinline preload="none" src="{{ row.video_url }}"{% if row.cover_url or row.poster_url %} poster="{{ row.cover_url or row.poster_url }}"{% endif %} aria-label="Play {{ row.title or 'clip' }}"></video>
 	                    {% if row.has_music %}<span class="created-music-badge" data-music-audio-id="{{ row.rendered_music_audio_id }}" title="Background music"><i class="bi bi-music-note-beamed"></i><span class="created-music-name">Music</span><span class="created-music-level">· {{ row.rendered_music_level }}%</span></span>{% endif %}
 	                    {% if generate_v2 %}
 	                      <div class="generate-v2-render-overlay{% if row.render_job_status not in ['queued', 'processing', 'running'] %} d-none{% endif %}" aria-live="polite">
@@ -27253,7 +27253,8 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
     document.querySelectorAll(`.clip-card[data-plan-index="${escaped}"] .clip-card-media video`).forEach((player) => {
-      if (url) player.setAttribute("poster", url);
+      const fallbackUrl = String(railItem?.dataset.frameThumbnail || "").trim();
+      if (url || fallbackUrl) player.setAttribute("poster", url || fallbackUrl);
       else player.removeAttribute("poster");
       player.load?.();
     });

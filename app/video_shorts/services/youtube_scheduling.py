@@ -981,6 +981,12 @@ def scheduler_tick(*, now=None):
         _alert_due_not_enqueued(conn, now)
         _alert_due_not_uploaded(conn, now)
     send_pending_notifications()
+    try:
+        from app.video_shorts.services.youtube_thumbnails import process_due_job
+
+        claimed = process_due_job(now=now) or claimed
+    except Exception:
+        logger.exception("YouTube thumbnail scheduler tick failed")
     return claimed
 
 
@@ -1117,6 +1123,21 @@ def execute_scheduled_upload(schedule_id, *, video_path=None):
                 conn.execute(f"UPDATE {TABLE} SET status='uploaded',youtube_video_id=?,error=NULL,notification=?,updated_at=now() WHERE id=?", [youtube_id,"late" if late else None,schedule_id])
                 _history(conn, schedule_id, "uploaded", actor="worker", metadata={"youtube_video_id": youtube_id})
                 row = _row(conn, schedule_id)
+            try:
+                from app.video_shorts.services.youtube_thumbnails import enqueue_after_upload
+
+                enqueue_after_upload(
+                    schedule_id=schedule_id,
+                    user_id=row["user_id"],
+                    brand_id=row["brand_id"],
+                    youtube_video_id=youtube_id,
+                    filename=payload.get("filename"),
+                )
+            except Exception:
+                logger.exception(
+                    "YouTube upload succeeded but thumbnail job enqueue failed schedule_id=%s",
+                    schedule_id,
+                )
             try:
                 verification = verify_uploaded_video(
                     youtube_id,

@@ -179,6 +179,46 @@ def upload_video_with_refresh_token(
     return response
 
 
+def get_video_processing_status(
+    video_id: str,
+    *,
+    user_id: Optional[str] = None,
+    brand_id: Optional[str] = None,
+) -> str:
+    youtube = build_authenticated_youtube(user_id=user_id, brand_id=brand_id)
+    if not youtube:
+        raise ValueError("No refresh token is available for YouTube processing checks.")
+    response = youtube.videos().list(
+        part="processingDetails",
+        id=str(video_id or "").strip(),
+        maxResults=1,
+    ).execute()
+    record_youtube_data_api_call(feature="publish", method="videos.list")
+    items = response.get("items") or []
+    if not items:
+        return "unknown"
+    return str((items[0].get("processingDetails") or {}).get("processingStatus") or "unknown")
+
+
+def set_youtube_thumbnail(
+    video_id: str,
+    *,
+    image_path: str,
+    user_id: Optional[str] = None,
+    brand_id: Optional[str] = None,
+):
+    youtube = build_authenticated_youtube(user_id=user_id, brand_id=brand_id)
+    if not youtube:
+        raise ValueError("No refresh token is available for YouTube thumbnail upload.")
+    media = MediaFileUpload(str(image_path), mimetype="image/jpeg", resumable=False)
+    response = youtube.thumbnails().set(
+        videoId=str(video_id or "").strip(),
+        media_body=media,
+    ).execute()
+    record_youtube_data_api_call(feature="publish", method="thumbnails.set")
+    return response
+
+
 def update_video_with_refresh_token(
     video_id: str,
     title: str,

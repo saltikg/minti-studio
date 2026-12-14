@@ -34,6 +34,7 @@ YOUTUBE_DATA_API_UNIT_COSTS = {
     "videos.list": 1,
     "videos.delete": 50,
     "videos.update": 50,
+    "thumbnails.set": 50,
 }
 
 

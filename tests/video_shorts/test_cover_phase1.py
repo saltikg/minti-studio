@@ -46,14 +46,14 @@ def test_non_admin_cover_access_is_forbidden_and_routes_check_first():
                 view(1, 1)
 
 
-def test_editor_loads_signed_cover_data_only_for_admins():
+def test_editor_loads_tenant_scoped_signed_cover_data_for_player():
     source = inspect.getsource(generation.generate_short)
     cover_load = source[source.index("cover_map: Dict[int, Dict[str, Any]] = {}"):
                         source.index("render_jobs_by_id: Dict[str, Dict[str, Any]] = {}")]
 
-    assert "if is_admin:" in cover_load
-    assert cover_load.index("if is_admin:") < cover_load.index("list_covers_for_video")
-    assert cover_load.index("if is_admin:") < cover_load.index("signed_cover_payload")
+    assert "if is_admin:" not in cover_load
+    assert "list_covers_for_video" in cover_load
+    assert "signed_cover_payload" in cover_load
 
 
 def test_cover_ui_is_admin_only_and_uses_one_stable_delegated_listener():
@@ -84,18 +84,18 @@ def test_cover_markup_and_urls_render_only_for_admins():
       {% if rail_has_cover %}<img src="{{ row.cover_url }}" data-cover-thumbnail><b>Cover</b>
       {% elif row.poster_url %}<img src="{{ row.poster_url }}" data-frame-thumbnail>{% endif %}
     </span>
-    <video{% if is_admin and row.cover_url %} poster="{{ row.cover_url }}"{% endif %}></video>
+    <video{% if row.cover_url or row.poster_url %} poster="{{ row.cover_url or row.poster_url }}"{% endif %}></video>
     {% if is_admin %}<button class="generate-v2-cover-btn">Cover</button><div id="clipCoverModal"></div>{% endif %}
     """
     with app.app_context():
         customer_html = render_template_string(fragment, is_admin=False, row=row)
         admin_html = render_template_string(fragment, is_admin=True, row=row)
 
-    assert "private-cover.jpg" not in customer_html
+    assert "private-cover.jpg" in customer_html
     assert "data-current-cover-url" not in customer_html
     assert "data-cover-thumbnail" not in customer_html
     assert "has-cover" not in customer_html
-    assert 'poster="' not in customer_html
+    assert 'poster="https://storage.example/private-cover.jpg' in customer_html
     assert "generate-v2-cover-btn" not in customer_html
     assert "clipCoverModal" not in customer_html
     assert "frame.jpg" in customer_html
@@ -194,10 +194,10 @@ def test_cover_is_used_by_rail_and_player_and_updates_without_reload():
     assert 'data-frame-thumbnail="{{ (row.poster_url or \'\')|e }}"' in template
     assert 'data-cover-thumbnail' in template
     assert '<span class="clip-rail-cover-badge">Cover</span>' in template
-    assert '{% if is_admin and row.cover_url %} poster="{{ row.cover_url }}"{% endif %}' in template
+    assert '{% if row.cover_url or row.poster_url %} poster="{{ row.cover_url or row.poster_url }}"{% endif %}' in template
     assert 'row.cover_url or row.poster_url or short_bg_url' not in template
     assert 'railItem.dataset.currentCoverUrl = url;' in cover_js
-    assert 'player.setAttribute("poster", url);' in cover_js
+    assert 'player.setAttribute("poster", url || fallbackUrl);' in cover_js
     assert 'player.removeAttribute("poster");' in cover_js
     assert 'applyCoverToEditor(coverUrl);' in cover_js
     assert 'applyCoverToEditor("");' in cover_js
