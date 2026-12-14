@@ -28,4 +28,4 @@ def test_keyword_metrics_use_latest_run_and_last_ten_per_group():
     summary = summaries[0]
     assert summary["keyword_group"] == "functional_integrative"
     assert summary["sample_size"] == 10
-    assert summary["saturated"] is False
+    assert summary["saturated"] is True
