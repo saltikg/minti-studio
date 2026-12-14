@@ -489,7 +489,7 @@ class _ReadOnlyResult:
 
 class _ReadOnlyConnection:
     def execute(self, sql, params=None):
-        if "SELECT 1 FROM shorts_brands" in sql:
+        if "FROM shorts_brands" in sql:
             return _ReadOnlyResult([(1,)])
         return _ReadOnlyResult([])
 
