@@ -89,6 +89,7 @@ def refresh_discovery_lead_categories(conn) -> dict[str, int]:
         SET category = CASE
             {topic_gate_guard}
             ELSE COALESCE(
+                NULLIF(d.raw_json->>'canonical_category', ''),
                 NULLIF((
                     SELECT dc.name
                     FROM keyword_queue kq
