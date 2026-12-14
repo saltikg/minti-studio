@@ -746,7 +746,7 @@
                     </div>
                     <div class="vs-autopilot-welcome-row">
                       <span class="vs-autopilot-welcome-tick" aria-hidden="true">✓</span>
-                      <div><strong>We publish 15 Shorts this month</strong>.</div>
+                      <div><strong>We publish {{ vs_service_mode.autopilot_plans[0].shorts }} Shorts this month</strong>.</div>
                     </div>
                     <div class="vs-autopilot-welcome-row">
                       <span class="vs-autopilot-welcome-tick" aria-hidden="true">✓</span>
@@ -785,7 +785,7 @@
                       </div>
                       <div class="vs-service-mode-highlights">
                         <div class="vs-service-mode-tagline">First month free</div>
-                        <div class="vs-service-mode-priceline">then $20/mo · 15 Shorts · cancel anytime</div>
+                        <div class="vs-service-mode-priceline">then ${{ vs_service_mode.autopilot_plans[0].monthly_price }}/mo · {{ vs_service_mode.autopilot_plans[0].shorts }} Shorts · cancel anytime</div>
                       </div>
                       <div class="vs-service-mode-card-action">
                         <button type="button" class="vs-service-mode-toggle" data-service-mode-toggle="autopilot" aria-expanded="false" aria-controls="vsServiceModePanelAutopilot">
@@ -802,12 +802,11 @@
                           <li>You get a monthly performance report.</li>
                         </ol>
                         <ul class="vs-service-mode-package-list">
-                          <li>15 Shorts / month · $20</li>
-                          <li>30 Shorts / month · $40</li>
-                          <li>45 Shorts / month · $60</li>
-                          <li>60 Shorts / month · $80</li>
+                          {% for plan in vs_service_mode.autopilot_plans %}
+                            <li>{{ plan.shorts }} Shorts / month · ${{ plan.monthly_price }}</li>
+                          {% endfor %}
                         </ul>
-                        <div class="vs-service-mode-panel-note">Start with 15 Shorts free your first month · scale up anytime</div>
+                        <div class="vs-service-mode-panel-note">Start with {{ vs_service_mode.autopilot_plans[0].shorts }} Shorts free your first month · scale up anytime</div>
                       </div>
                     </div>
                     <div
@@ -824,7 +823,7 @@
                         <div class="vs-service-mode-card-copy">You upload your videos, create Shorts, publish, and track them — yourself in Minti.</div>
                       </div>
                       <div class="vs-service-mode-highlights">
-                        <div class="vs-service-mode-tagline">Free — 10 Shorts / mo</div>
+                        <div class="vs-service-mode-tagline">Free — {{ vs_service_mode.diy_plans[0].exports }} Shorts / mo</div>
                         <div class="vs-service-mode-priceline">upgrade anytime for more</div>
                       </div>
                       <div class="vs-service-mode-card-action">
@@ -841,9 +840,9 @@
                           <li>Publish and track performance in Minti.</li>
                         </ol>
                         <ul class="vs-service-mode-package-list">
-                          <li>10 Shorts · 1 hour source · Free</li>
-                          <li>30 Shorts · 3 hours source · $9</li>
-                          <li>90 Shorts · 9 hours source · $19</li>
+                          {% for plan in vs_service_mode.diy_plans %}
+                            <li>{{ plan.exports }} Shorts · {{ plan.source_hours }} hour{% if plan.source_hours != 1 %}s{% endif %} source · {% if plan.monthly_price %}${{ plan.monthly_price }}{% else %}Free{% endif %}</li>
+                          {% endfor %}
                         </ul>
                         <div class="vs-service-mode-panel-note">Start free · upgrade anytime</div>
                       </div>

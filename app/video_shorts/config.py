@@ -3,6 +3,8 @@ import shutil
 from collections import OrderedDict
 from pathlib import Path
 
+from app.video_shorts.pricing_catalog import get_storage_plan_definitions
+
 # OpenAI is optional; if not installed, LLM-based features will be disabled.
 try:
     from openai import OpenAI
@@ -128,68 +130,32 @@ INTERNAL_IPS = {
 }
 
 
-DEFAULT_STORAGE_PLANS = [
-    {
-        "plan_id": "plan_free",
-        "label": "Free",
-        "quota_bytes": 2 * 1024 ** 3,
-        "price_monthly": 0,
-        "price_yearly": 0,
-        "monthly_export_limit": 10,
-        "monthly_transcription_minutes": 60,
-        "render_priority": 0,
-        "max_concurrent_jobs": 1,
-        "max_upload_duration_seconds": _env_int("MAX_UPLOAD_DURATION_SECONDS_FREE", 3600),
-        "max_upload_size_bytes": _env_int("MAX_UPLOAD_SIZE_BYTES_FREE", 2147483648),
-        "is_active": True,
-        "sort_order": 0,
-    },
-    {
-        "plan_id": "plan_2gb",
-        "label": "Starter",
-        "quota_bytes": 2 * 1024 ** 3,
-        "price_monthly": 9,
-        "price_yearly": 90,
-        "monthly_export_limit": 30,
-        "monthly_transcription_minutes": 180,
-        "render_priority": 10,
-        "max_concurrent_jobs": 2,
-        "max_upload_duration_seconds": _env_int("MAX_UPLOAD_DURATION_SECONDS_PAID", 10800),
-        "max_upload_size_bytes": _env_int("MAX_UPLOAD_SIZE_BYTES_PAID", 5368709120),
-        "is_active": True,
-        "sort_order": 1,
-    },
-    {
-        "plan_id": "plan_10gb",
-        "label": "Creator",
-        "quota_bytes": 10 * 1024 ** 3,
-        "price_monthly": 19,
-        "price_yearly": 180,
-        "monthly_export_limit": 90,
-        "monthly_transcription_minutes": 540,
-        "render_priority": 20,
-        "max_concurrent_jobs": 2,
-        "max_upload_duration_seconds": _env_int("MAX_UPLOAD_DURATION_SECONDS_PAID", 10800),
-        "max_upload_size_bytes": _env_int("MAX_UPLOAD_SIZE_BYTES_PAID", 5368709120),
-        "is_active": True,
-        "sort_order": 2,
-    },
-    {
-        "plan_id": "plan_100gb",
-        "label": "Studio",
-        "quota_bytes": 100 * 1024 ** 3,
-        "price_monthly": 49,
-        "price_yearly": 450,
-        "monthly_export_limit": 270,
-        "monthly_transcription_minutes": 1620,
-        "render_priority": 30,
-        "max_concurrent_jobs": 3,
-        "max_upload_duration_seconds": _env_int("MAX_UPLOAD_DURATION_SECONDS_PAID", 10800),
-        "max_upload_size_bytes": _env_int("MAX_UPLOAD_SIZE_BYTES_PAID", 5368709120),
-        "is_active": True,
-        "sort_order": 3,
-    },
-]
+DEFAULT_STORAGE_PLANS = []
+for _catalog_plan in get_storage_plan_definitions():
+    _is_free_plan = _catalog_plan["plan_id"] == "plan_free"
+    DEFAULT_STORAGE_PLANS.append(
+        {
+            "plan_id": _catalog_plan["plan_id"],
+            "label": _catalog_plan["name"],
+            "quota_bytes": _catalog_plan["storage_bytes"],
+            "price_monthly": _catalog_plan["monthly_price"],
+            "price_yearly": _catalog_plan["historical_yearly_price"],
+            "monthly_export_limit": _catalog_plan["exports"],
+            "monthly_transcription_minutes": _catalog_plan["transcription_minutes"],
+            "render_priority": _catalog_plan["render_priority"],
+            "max_concurrent_jobs": _catalog_plan["max_concurrent_jobs"],
+            "max_upload_duration_seconds": _env_int(
+                "MAX_UPLOAD_DURATION_SECONDS_FREE" if _is_free_plan else "MAX_UPLOAD_DURATION_SECONDS_PAID",
+                3600 if _is_free_plan else 10800,
+            ),
+            "max_upload_size_bytes": _env_int(
+                "MAX_UPLOAD_SIZE_BYTES_FREE" if _is_free_plan else "MAX_UPLOAD_SIZE_BYTES_PAID",
+                2147483648 if _is_free_plan else 5368709120,
+            ),
+            "is_active": True,
+            "sort_order": _catalog_plan["sort_order"],
+        }
+    )
 DEFAULT_USER_STORAGE_LIMIT = 3 * 1024 ** 3
 DEFAULT_TITLE_TEXT_COLOR = "#000000"
 DEFAULT_SUBTITLE_TEXT_COLOR = "#FFFFFF"

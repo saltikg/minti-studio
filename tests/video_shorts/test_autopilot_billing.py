@@ -237,9 +237,32 @@ def test_offer_price_mapping_never_falls_back_to_legacy(monkeypatch) -> None:
 
     assert billing.get_price_id_for_autopilot_tier(15, "autopilot_lp_v1") == "price_offer_15"
     assert billing.get_price_id_for_autopilot_tier(30, "autopilot_lp_v1") is None
-    assert billing.get_price_id_for_autopilot_tier(30, "unknown") == "price_legacy_30"
+    assert billing.get_price_id_for_autopilot_tier(30, "legacy_v0") == "price_legacy_30"
+    assert billing.get_price_id_for_autopilot_tier(30, "unknown") is None
     assert billing.get_autopilot_monthly_prices("autopilot_lp_v1")[30] == 89
-    assert billing.get_autopilot_monthly_prices("")[30] == 40
+    assert billing.get_autopilot_monthly_prices("")[30] == 89
+    assert billing.get_autopilot_monthly_prices("legacy_v0")[30] == 40
+
+
+def test_diy_new_checkout_rejects_studio_and_yearly(monkeypatch) -> None:
+    app = Flask(__name__)
+    user = {
+        "id": "user-1", "email": "self@example.com", "service_mode": "self",
+        "stripe_customer_id": "cus_test", "stripe_subscription_id": None,
+        "subscription_status": None,
+    }
+    monkeypatch.setattr(billing_routes, "stripe_is_configured", lambda: True)
+    monkeypatch.setattr(billing_routes, "_load_billing_user", lambda _user_id: dict(user))
+
+    for payload in (
+        {"billing_mode": "self", "plan_id": "plan_100gb", "interval": "month"},
+        {"billing_mode": "self", "plan_id": "plan_10gb", "interval": "year"},
+    ):
+        with app.test_request_context("/billing/create-checkout-session", method="POST", json=payload):
+            g.vs_current_user = {"id": "user-1", "email": user["email"]}
+            response, status = billing_routes.create_checkout_session_route()
+        assert status == 400
+        assert response.get_json() == {"error": "invalid_plan"}
 
 
 def test_diy_checkout_keeps_existing_payment_collection_behavior(monkeypatch) -> None:

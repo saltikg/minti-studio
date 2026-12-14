@@ -20,9 +20,8 @@ from app.video_shorts.services.billing import (
     get_plan_for_price_id,
     get_price_id_for_autopilot_tier,
     get_price_id_for_plan,
-    interval_is_supported,
     normalize_subscription_payload,
-    plan_is_paid,
+    plan_is_available_for_purchase,
     resolve_plan_interval_from_subscription,
     schedule_subscription_cancel_at_period_end,
     retrieve_checkout_session,
@@ -394,7 +393,7 @@ def create_checkout_session_route():
     else:
         if is_autopilot:
             return _billing_error("autopilot_billing_mode_required", 400)
-        if not plan_is_paid(plan_id) or not interval_is_supported(interval):
+        if not plan_is_available_for_purchase(plan_id) or interval != "month":
             return _billing_error("invalid_plan", 400)
         if requested_trial_days:
             return _billing_error("invalid_trial", 400)

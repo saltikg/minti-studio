@@ -676,7 +676,10 @@
         "serviceType": "Short-form video editing and video repurposing",
         "url": {{ canonical_url | tojson }},
         "description": {{ page_description | tojson }},
-        "provider": {"@type": "Organization", "name": "Minti Studio", "url": "https://mintistudio.com"}
+        "provider": {"@type": "Organization", "name": "Minti Studio", "url": "https://mintistudio.com"},
+        "offers": [
+          {% for plan in autopilot_pricing %}{"@type": "Offer", "name": {{ plan.name|tojson }}, "price": {{ plan.monthly_price|tojson }}, "priceCurrency": "USD", "eligibleDuration": {"@type": "QuantitativeValue", "value": 1, "unitText": "MONTH"}}{% if not loop.last %},{% endif %}{% endfor %}
+        ]
       },
       {
         "@type": "FAQPage",

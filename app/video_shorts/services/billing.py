@@ -6,6 +6,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import stripe
+from app.video_shorts.pricing_catalog import (
+    DEFAULT_AUTOPILOT_OFFER,
+    LEGACY_AUTOPILOT_OFFER,
+    get_autopilot_offer,
+    get_autopilot_plans,
+    get_diy_plan,
+    get_storage_plan_definitions,
+)
 from app.video_shorts.services.db import ensure_auth_user_schema, get_db, get_db_readonly
 
 
@@ -30,41 +38,12 @@ _PRICE_ID_DEFAULTS: Dict[Tuple[str, str], str] = {
 }
 
 _PRICE_ID_ENV_OVERRIDES: Dict[Tuple[str, str], str] = {
-    ("plan_2gb", "month"): "STRIPE_PRICE_PLAN_2GB_MONTH",
-    ("plan_2gb", "year"): "STRIPE_PRICE_PLAN_2GB_YEAR",
-    ("plan_10gb", "month"): "STRIPE_PRICE_PLAN_10GB_MONTH",
-    ("plan_10gb", "year"): "STRIPE_PRICE_PLAN_10GB_YEAR",
-    ("plan_100gb", "month"): "STRIPE_PRICE_PLAN_100GB_MONTH",
-    ("plan_100gb", "year"): "STRIPE_PRICE_PLAN_100GB_YEAR",
+    (plan["plan_id"], interval): env_key
+    for plan in get_storage_plan_definitions()
+    for interval, env_key in plan["stripe_env_keys"].items()
 }
 
-AUTOPILOT_TIER_MONTHLY_PRICES: Dict[int, int] = {
-    15: 20,
-    30: 40,
-    45: 60,
-    60: 80,
-}
-
-AUTOPILOT_PRICING_OFFERS = {"autopilot_lp_v1"}
-AUTOPILOT_OFFER_TIER_MONTHLY_PRICES: Dict[str, Dict[int, int]] = {
-    "autopilot_lp_v1": {15: 49, 30: 89, 45: 129, 60: 169},
-}
-
-_AUTOPILOT_PRICE_ID_ENV_OVERRIDES: Dict[int, str] = {
-    15: "STRIPE_PRICE_AUTOPILOT_15_MONTH",
-    30: "STRIPE_PRICE_AUTOPILOT_30_MONTH",
-    45: "STRIPE_PRICE_AUTOPILOT_45_MONTH",
-    60: "STRIPE_PRICE_AUTOPILOT_60_MONTH",
-}
-
-_AUTOPILOT_OFFER_PRICE_ID_ENV_OVERRIDES: Dict[str, Dict[int, str]] = {
-    "autopilot_lp_v1": {
-        15: "AUTOPILOT_LP_V1_PRICE_15",
-        30: "AUTOPILOT_LP_V1_PRICE_30",
-        45: "AUTOPILOT_LP_V1_PRICE_45",
-        60: "AUTOPILOT_LP_V1_PRICE_60",
-    },
-}
+AUTOPILOT_PRICING_OFFERS = {DEFAULT_AUTOPILOT_OFFER}
 
 
 def _build_price_map() -> Dict[Tuple[str, str], str]:
@@ -85,8 +64,9 @@ PRICE_ID_TO_PLAN_INTERVAL: Dict[str, Tuple[str, str]] = {
 
 def _build_autopilot_price_map() -> Dict[int, str]:
     return {
-        tier: value
-        for tier, env_name in _AUTOPILOT_PRICE_ID_ENV_OVERRIDES.items()
+        int(plan["tier"]): value
+        for plan in get_autopilot_plans(LEGACY_AUTOPILOT_OFFER)
+        for env_name in [plan["stripe_env_key"]]
         if (value := (os.getenv(env_name) or "").strip())
     }
 
@@ -96,9 +76,10 @@ AUTOPILOT_TIER_TO_PRICE_ID: Dict[int, str] = _build_autopilot_price_map()
 
 def _build_autopilot_offer_price_map() -> Dict[Tuple[str, int], str]:
     return {
-        (offer, tier): value
-        for offer, tier_envs in _AUTOPILOT_OFFER_PRICE_ID_ENV_OVERRIDES.items()
-        for tier, env_name in tier_envs.items()
+        (offer, int(plan["tier"])): value
+        for offer in (DEFAULT_AUTOPILOT_OFFER, LEGACY_AUTOPILOT_OFFER)
+        for plan in get_autopilot_plans(offer)
+        for env_name in [plan["stripe_env_key"]]
         if (value := (os.getenv(env_name) or "").strip())
     }
 
@@ -133,8 +114,10 @@ def normalize_pricing_offer(value: object) -> str:
 
 
 def get_autopilot_monthly_prices(pricing_offer: object = "") -> Dict[int, int]:
-    offer = normalize_pricing_offer(pricing_offer)
-    return AUTOPILOT_OFFER_TIER_MONTHLY_PRICES.get(offer, AUTOPILOT_TIER_MONTHLY_PRICES)
+    return {
+        int(plan["tier"]): int(plan["monthly_price"])
+        for plan in get_autopilot_plans(get_autopilot_offer(pricing_offer))
+    }
 
 
 def get_price_id_for_autopilot_tier(tier: int, pricing_offer: object = "") -> Optional[str]:
@@ -142,10 +125,10 @@ def get_price_id_for_autopilot_tier(tier: int, pricing_offer: object = "") -> Op
         normalized_tier = int(tier)
     except (TypeError, ValueError):
         return None
-    offer = normalize_pricing_offer(pricing_offer)
-    if offer:
-        return AUTOPILOT_OFFER_TIER_TO_PRICE_ID.get((offer, normalized_tier))
-    return AUTOPILOT_TIER_TO_PRICE_ID.get(normalized_tier)
+    offer = get_autopilot_offer(pricing_offer)
+    if offer == LEGACY_AUTOPILOT_OFFER:
+        return AUTOPILOT_TIER_TO_PRICE_ID.get(normalized_tier)
+    return AUTOPILOT_OFFER_TIER_TO_PRICE_ID.get((offer, normalized_tier))
 
 
 def get_autopilot_tier_for_price_id(price_id: str) -> Optional[int]:
@@ -214,7 +197,13 @@ def interval_is_supported(interval: str) -> bool:
 
 
 def plan_is_paid(plan_id: str) -> bool:
-    return (plan_id or "").strip() in {"plan_2gb", "plan_10gb", "plan_100gb"}
+    plan = get_diy_plan(plan_id, include_historical=True)
+    return bool(plan and int(plan["monthly_price"]) > 0)
+
+
+def plan_is_available_for_purchase(plan_id: str) -> bool:
+    plan = get_diy_plan(plan_id)
+    return bool(plan and plan["purchase_enabled"] and int(plan["monthly_price"]) > 0)
 
 
 def build_checkout_return_url(base_url: str) -> str:
@@ -718,12 +707,13 @@ def process_autopilot_billing_deadlines(*, now: Optional[datetime] = None) -> bo
     try:
         from app.video_shorts.services.email_verification import send_autopilot_billing_reminder_email
 
+        reminder_prices = get_autopilot_monthly_prices(reminder[5])
         send_autopilot_billing_reminder_email(
             to_email=str(reminder[1] or "").strip(),
             recipient_name=str(reminder[2] or "").strip(),
             billing_url=billing_url,
             trial_end_label=trial_end_label,
-            monthly_price=get_autopilot_monthly_prices(reminder[5]).get(int(reminder[4] or 15), 20),
+            monthly_price=reminder_prices.get(int(reminder[4] or 15), next(iter(reminder_prices.values()))),
         )
     except Exception:
         reset_conn = get_db()

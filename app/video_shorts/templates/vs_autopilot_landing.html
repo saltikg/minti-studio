@@ -11,6 +11,18 @@
   <meta property="og:title" content="Minti Studio Autopilot — Your long videos, turned into Shorts">
   <meta property="og:description" content="Minti Studio Autopilot tracks your niche and handles clipping, editing, review, and publishing your Shorts from long videos.">
   <meta property="og:url" content="{{ canonical_url }}">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Service",
+    "name": "Minti Studio Autopilot",
+    "url": {{ canonical_url|tojson }},
+    "provider": {"@type": "Organization", "name": "Minti Studio", "url": "https://mintistudio.com"},
+    "offers": [
+      {% for plan in autopilot_pricing %}{"@type": "Offer", "name": {{ plan.name|tojson }}, "price": {{ plan.monthly_price|tojson }}, "priceCurrency": "USD", "eligibleDuration": {"@type": "QuantitativeValue", "value": 1, "unitText": "MONTH"}}{% if not loop.last %},{% endif %}{% endfor %}
+    ]
+  }
+  </script>
 {% endblock %}
 
 {% block marketing_cta %}
@@ -1565,7 +1577,7 @@
           <h3>Autopilot</h3>
           <strong>Fully handled, at a fair price</strong>
           <p>An editor does the work and tracks your niche; you review, change or remove</p>
-          <span class="ap-compare-cost">From $49/mo</span>
+          <span class="ap-compare-cost">From ${{ autopilot_pricing[0].monthly_price }}/mo</span>
         </article>
       </div>
     </div>
@@ -1582,11 +1594,11 @@
         <div class="ap-tier-selector" role="group" aria-label="Shorts per month">
           {% for plan in autopilot_pricing %}
           <button type="button" class="ap-tier-button{% if loop.first %} is-active{% endif %}"
-                  data-ap-tier="{{ plan.tier }}" data-ap-price="{{ plan.price }}"
+                  data-ap-tier="{{ plan.tier }}" data-ap-price="{{ plan.monthly_price }}"
                   aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ plan.tier }} Shorts / month</button>
           {% endfor %}
         </div>
-        <div class="ap-pricing-price"><span data-ap-price-display>${{ initial_plan.price }}</span> <small>per month</small></div>
+        <div class="ap-pricing-price"><span data-ap-price-display>${{ initial_plan.monthly_price }}</span> <small>per month</small></div>
         <p class="ap-pricing-terms">First month free · No card required · Cancel anytime</p>
         <ul class="ap-pricing-list">
           <li><i class="bi bi-check-lg"></i><span>Your new long videos are picked up automatically</span></li>
@@ -1597,7 +1609,7 @@
           <li><i class="bi bi-check-lg"></i><span>Weekly niche report: your rank and what's working</span></li>
           <li><i class="bi bi-check-lg"></i><span>Monthly performance report</span></li>
         </ul>
-        <p class="ap-pricing-value">About $3 per Short. Editors typically charge $50+ per Short.</p>
+        <p class="ap-pricing-value">About $3 per Short. Fiverr's average for a social media video edit is $43.86.</p>
         <a class="ap-button ap-button-primary" data-ap-pricing-cta data-minti-cta
            data-cta-location="autopilot_pricing_{{ initial_plan.tier }}"
            href="{{ autopilot_register_url }}">Start your free month <i class="bi bi-arrow-up-right"></i></a>

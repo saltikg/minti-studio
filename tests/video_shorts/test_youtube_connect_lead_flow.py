@@ -35,7 +35,8 @@ def _token_db(tmp_path):
             id VARCHAR PRIMARY KEY, username VARCHAR, email VARCHAR, name VARCHAR,
             password_hash VARCHAR, pending_service_intent VARCHAR,
             pending_service_tier INTEGER, service_mode VARCHAR,
-            service_tier INTEGER, service_mode_chosen_at TIMESTAMP, updated_at TIMESTAMP
+            service_tier INTEGER, pricing_offer VARCHAR,
+            service_mode_chosen_at TIMESTAMP, updated_at TIMESTAMP
         )
         """
     )
@@ -65,7 +66,7 @@ def _token_db(tmp_path):
         "ALTER TABLE onboarding_magic_links ALTER id SET DEFAULT nextval('onboarding_magic_links_id_seq')"
     )
     conn.execute(
-        "INSERT INTO shorts_users VALUES ('user-1','lead@example.com','lead@example.com','Lead',NULL,'autopilot',15,NULL,NULL,NULL,now())"
+        "INSERT INTO shorts_users VALUES ('user-1','lead@example.com','lead@example.com','Lead',NULL,'autopilot',15,NULL,NULL,NULL,NULL,now())"
     )
     conn.execute(
         "INSERT INTO autopilot_leads VALUES ('lead-1','user-1','brand-1','Lead','Lead',NULL,now())"
@@ -232,10 +233,11 @@ def test_apply_service_mode_database_guard_prevents_duplicate_email(monkeypatch,
     assert len(admin_emails) == len(customer_emails) == 1
     assert customer_emails[0]["youtube_connected"] is True
     with duckdb.connect(path) as conn:
-        chosen_at, converted_at = conn.execute(
-            "SELECT u.service_mode_chosen_at,l.converted_at FROM shorts_users u JOIN autopilot_leads l ON l.user_id=u.id"
+        chosen_at, converted_at, pricing_offer = conn.execute(
+            "SELECT u.service_mode_chosen_at,l.converted_at,u.pricing_offer FROM shorts_users u JOIN autopilot_leads l ON l.user_id=u.id"
         ).fetchone()
     assert chosen_at is not None and converted_at is not None
+    assert pricing_offer == "autopilot_lp_v1"
 
 
 def test_pending_lead_activates_without_yes_after_youtube_oauth(monkeypatch, tmp_path):

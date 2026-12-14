@@ -353,7 +353,6 @@
             data-plan-name="Autopilot {{ autopilot_tier }}"
             data-plan-quota="{{ autopilot_tier }} Shorts / month"
             data-price-monthly="{{ autopilot_monthly_price }}"
-            data-price-yearly="{{ autopilot_monthly_price * 12 }}"
             data-billing-mode="autopilot"
             data-service-tier="{{ autopilot_tier }}"
             data-add-payment="true">
@@ -449,22 +448,12 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body vs-modal-body">
-        {% if not is_autopilot %}<div class="plan-compare-toolbar">
-          <div class="billing-toggle btn-group btn-group-sm" role="group" aria-label="Billing cycle">
-            <input type="radio" class="btn-check" name="billingCycle" id="billingMonthly" autocomplete="off" checked>
-            <label class="btn vs-btn vs-btn-secondary" for="billingMonthly">Monthly</label>
-            <input type="radio" class="btn-check" name="billingCycle" id="billingYearly" autocomplete="off">
-            <label class="btn vs-btn vs-btn-secondary" for="billingYearly">Yearly</label>
-          </div>
-        </div>{% endif %}
         <div class="row g-3 mb-2">
   {% set displayed_plans = autopilot_plans if is_autopilot else plans %}
   {% for plan in displayed_plans %}
     {% set is_selected_plan = (plan.service_tier == autopilot_tier) if is_autopilot else (current_plan_id == plan.plan_id) %}
     {% set tier_label = plan.label %}
     {% set monthly_price = plan.price_monthly %}
-    {% set yearly_total = plan.price_yearly %}
-    {% set yearly_monthly = plan.yearly_compare_monthly / 12 if plan.yearly_compare_monthly else 0 %}
     <div class="col-sm-6 col-lg-3">
       <div class="card shadow-sm h-100 position-relative plan-card {% if is_selected_plan %}plan-card-selected{% endif %}">
         {% if is_selected_plan %}
@@ -478,9 +467,7 @@
             <div class="plan-price">
               <div
                 class="price-amount"
-                data-monthly="{{ monthly_price }}"
-                data-yearly="{{ yearly_total }}"
-                data-yearly-monthly="{{ '%.2f'|format(yearly_monthly) }}">
+                data-monthly="{{ monthly_price }}">
                 ${{ monthly_price }}
               </div>
               <div class="price-period">per month</div>
@@ -508,9 +495,6 @@
             {% elif tier_label == "Creator" %}
               <li><i class="bi bi-check-circle"></i><span>Full loop: publish, comment inbox &amp; analytics</span></li>
               <li><i class="bi bi-check-circle"></i><span>Everything in Starter</span></li>
-            {% elif tier_label == "Studio" %}
-              <li><i class="bi bi-check-circle"></i><span>Priority processing</span></li>
-              <li><i class="bi bi-check-circle"></i><span>Everything in Creator</span></li>
             {% endif %}
             {% endif %}
           </ul>
@@ -524,7 +508,6 @@
                 data-plan-name="{{ tier_label }}"
                 data-plan-quota="{{ plan.quota_label }}"
                 data-price-monthly="{{ monthly_price }}"
-                data-price-yearly="{{ yearly_total }}"
                 data-billing-mode="autopilot"
                 data-service-tier="{{ plan.service_tier }}"
                 data-add-payment="true">
@@ -546,7 +529,6 @@
                 data-plan-name="{{ tier_label }}"
                 data-plan-quota="{{ plan.quota_label }}"
                 data-price-monthly="{{ monthly_price }}"
-                data-price-yearly="{{ yearly_total }}"
                 data-billing-mode="{{ 'autopilot' if is_autopilot else 'self' }}"
                 data-service-tier="{{ plan.service_tier or '' }}">
                 {% if is_autopilot %}
@@ -557,8 +539,6 @@
                   Switch to Starter
                 {% elif tier_label == "Creator" %}
                   Switch to Creator
-                {% else %}
-                  Switch to Studio
                 {% endif %}
               </button>
             {% elif plan.plan_id == "plan_free" and subscription_cancel_at_period_end %}
@@ -573,7 +553,6 @@
                 data-plan-name="{{ tier_label }}"
                 data-plan-quota="{{ plan.quota_label }}"
                 data-price-monthly="{{ monthly_price }}"
-                data-price-yearly="{{ yearly_total }}"
                 data-billing-mode="{{ 'autopilot' if is_autopilot else 'self' }}"
                 data-service-tier="{{ plan.service_tier or '' }}">
                 {% if is_autopilot %}
@@ -590,8 +569,6 @@
                   Upgrade to Starter
                 {% elif tier_label == "Creator" %}
                   Upgrade to Creator
-                {% else %}
-                  Upgrade to Studio
                 {% endif %}
               </button>
             {% endif %}
@@ -717,11 +694,6 @@
 
 <script>
   (function () {
-    const monthlyToggle = document.getElementById("billingMonthly");
-    const yearlyToggle = document.getElementById("billingYearly");
-    const monthlyLabel = document.querySelector("label[for='billingMonthly']");
-    const yearlyLabel = document.querySelector("label[for='billingYearly']");
-    const priceBlocks = document.querySelectorAll(".plan-price");
     const planButtons = document.querySelectorAll(".plan-select-btn");
     const planModalEl = document.getElementById("planConfirmModal");
     const storageLimitModalEl = document.getElementById("storageLimitModal");
@@ -1067,46 +1039,6 @@
       }
     };
 
-    function setBillingCycle(isYearly) {
-      priceBlocks.forEach((block) => {
-        const amountEl = block.querySelector(".price-amount");
-        const periodEl = block.querySelector(".price-period");
-        const yearlyNote = block.querySelector(".price-yearly-note");
-        if (!amountEl || !periodEl) {
-          return;
-        }
-        const monthly = amountEl.dataset.monthly;
-        const yearly = amountEl.dataset.yearly;
-
-        if (isYearly) {
-          amountEl.textContent = `$${yearly}`;
-          periodEl.textContent = "per year";
-          if (yearlyNote) {
-            yearlyNote.classList.remove("d-none");
-          }
-        } else {
-          amountEl.textContent = `$${monthly}`;
-          periodEl.textContent = "per month";
-          if (yearlyNote) {
-            yearlyNote.classList.add("d-none");
-          }
-        }
-      });
-
-    }
-
-    if (monthlyToggle && yearlyToggle) {
-      monthlyToggle.addEventListener("change", () => setBillingCycle(false));
-      yearlyToggle.addEventListener("change", () => setBillingCycle(true));
-    }
-    if (monthlyLabel) {
-      monthlyLabel.addEventListener("click", () => setBillingCycle(false));
-    }
-    if (yearlyLabel) {
-      yearlyLabel.addEventListener("click", () => setBillingCycle(true));
-    }
-    setBillingCycle(yearlyToggle && yearlyToggle.checked);
-
     const resetPlanConfirmState = () => {
       if (planModalEl) {
         planModalEl.classList.remove("has-checkout");
@@ -1135,14 +1067,12 @@
 
     planButtons.forEach((button) => {
       button.addEventListener("click", () => {
-        const isYearly = !isAutopilot && yearlyToggle && yearlyToggle.checked;
-        const billingInterval = isYearly ? "year" : "month";
+        const billingInterval = "month";
         const planName = button.dataset.planName;
         const planQuota = button.dataset.planQuota;
         const monthlyPrice = button.dataset.priceMonthly;
-        const yearlyPrice = button.dataset.priceYearly;
-        const displayPrice = isYearly ? yearlyPrice : monthlyPrice;
-        const displayPeriod = isYearly ? "per year" : "per month";
+        const displayPrice = monthlyPrice;
+        const displayPeriod = "per month";
         const planId = button.dataset.planId;
         const billingMode = button.dataset.billingMode || "self";
         const serviceTier = Number(button.dataset.serviceTier || 0) || null;

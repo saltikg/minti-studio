@@ -313,10 +313,16 @@ from app.video_shorts.services.billing import (
     STRIPE_PUBLISHABLE_KEY,
     autopilot_checkout_display_terms,
     autopilot_trial_end,
-    get_autopilot_monthly_prices,
     load_billing_user_state,
     stripe_is_configured,
     user_has_managed_subscription,
+)
+from app.video_shorts.pricing_catalog import (
+    DEFAULT_AUTOPILOT_OFFER,
+    get_autopilot_offer,
+    get_autopilot_plans,
+    get_diy_plans,
+    get_storage_plan_definitions,
 )
 from app.video_shorts.services.media_utils import (
     _cleanup_resolved_source_video,
@@ -17034,6 +17040,7 @@ def generate_short(video_pk):
         brand_subscribe_overlay_available=brand_subscribe_overlay_available,
         llm_description_enabled=llm_description_enabled,
         editor_url=_editor_url,
+        default_autopilot_plan=get_autopilot_plans(DEFAULT_AUTOPILOT_OFFER)[0],
     )
 
 
@@ -20367,8 +20374,8 @@ def shorts_storage():
 
 
 def _load_storage_plan_catalog(conn) -> List[Dict[str, Any]]:
-    plans = load_usage_storage_plan_catalog(conn)
-    plan_order = ["plan_free", "plan_2gb", "plan_10gb", "plan_100gb"]
+    plan_order = [plan["plan_id"] for plan in get_diy_plans()]
+    plans = load_usage_storage_plan_catalog(conn, plan_ids=plan_order)
     plan_lookup = {plan["plan_id"]: plan for plan in plans if plan.get("plan_id") in plan_order}
     return [plan_lookup[plan_id] for plan_id in plan_order if plan_id in plan_lookup]
 
@@ -20640,10 +20647,8 @@ def _load_storage_plan_admin_users(
     offset: int = 0,
 ) -> Tuple[List[Dict[str, Any]], int]:
     plan_label_map = {
-        "plan_free": "Free",
-        "plan_2gb": "Starter",
-        "plan_10gb": "Creator",
-        "plan_100gb": "Studio",
+        plan["plan_id"]: plan["name"]
+        for plan in get_storage_plan_definitions()
     }
     normalized_search = (search_text or "").strip().lower()
     normalized_plan_ids = [plan_id for plan_id in (plan_ids or []) if plan_id]
@@ -25241,22 +25246,24 @@ def shorts_storage_plans():
     )
     has_managed_subscription = user_has_managed_subscription(billing_user)
     autopilot_tier = int((billing_user or {}).get("service_tier") or current_user.get("service_tier") or 15)
-    autopilot_prices = get_autopilot_monthly_prices((billing_user or {}).get("pricing_offer") or current_user.get("pricing_offer"))
-    autopilot_monthly_price = autopilot_prices.get(autopilot_tier, 20)
+    autopilot_offer = get_autopilot_offer(billing_user or current_user)
+    autopilot_catalog_plans = get_autopilot_plans(autopilot_offer)
+    autopilot_monthly_price = next(
+        (plan["monthly_price"] for plan in autopilot_catalog_plans if plan["tier"] == autopilot_tier),
+        autopilot_catalog_plans[0]["monthly_price"],
+    )
     autopilot_plans = [
         {
-            "plan_id": f"autopilot_{tier}",
-            "label": f"Autopilot {tier}",
-            "quota_label": f"{tier} Shorts / month",
-            "price_monthly": price,
-            "price_yearly": price * 12,
-            "yearly_compare_monthly": price * 12,
-            "monthly_export_limit": tier,
+            "plan_id": f"autopilot_{plan['tier']}",
+            "label": plan["name"],
+            "quota_label": f"{plan['shorts']} Shorts / month",
+            "price_monthly": plan["monthly_price"],
+            "monthly_export_limit": plan["shorts"],
             "monthly_transcription_minutes": 0,
             "transcription_limit_label": "",
-            "service_tier": tier,
+            "service_tier": plan["tier"],
         }
-        for tier, price in autopilot_prices.items()
+        for plan in autopilot_catalog_plans
     ]
     autopilot_trial_end_at = autopilot_trial_end((billing_user or {}).get("service_mode_chosen_at"))
     now_utc = datetime.now(timezone.utc)
@@ -25267,7 +25274,7 @@ def shorts_storage_plans():
             monthly_price=price,
             trial_end_label=autopilot_trial_end_label,
         )
-        for tier, price in autopilot_prices.items()
+        for tier, price in ((plan["tier"], plan["monthly_price"]) for plan in autopilot_catalog_plans)
     } if is_autopilot else {}
     autopilot_free_until_label = ""
     if autopilot_trial_end_at and autopilot_trial_end_at > now_utc:

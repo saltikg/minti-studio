@@ -12,6 +12,7 @@ from app.video_shorts import video_shorts_bp
 from app.video_shorts.services.auth_protection import RateLimitRule, check_rate_limits
 from app.video_shorts.services.brands import current_brand_id, ensure_brand_schema
 from app.video_shorts.services.billing import STRIPE_PUBLISHABLE_KEY, stripe_is_configured
+from app.video_shorts.pricing_catalog import DEFAULT_AUTOPILOT_OFFER, get_autopilot_plans
 from app.video_shorts.services.db import (
     _ensure_video_crop_schema,
     get_db,
@@ -761,6 +762,7 @@ def lead_feed_page():
         lead_feed_tracking=tracking_context,
         yes_intent_confirmed=yes_intent_confirmed,
         admin_preview=is_internal_request(current_user),
+        autopilot_plan=get_autopilot_plans(DEFAULT_AUTOPILOT_OFFER)[0],
     )
 
 

@@ -89,6 +89,11 @@ from app.video_shorts.services.billing import (
     normalize_pricing_offer,
     user_has_managed_subscription,
 )
+from app.video_shorts.pricing_catalog import (
+    DEFAULT_AUTOPILOT_OFFER,
+    get_autopilot_plans,
+    get_diy_plans,
+)
 from app.video_shorts.services.onboarding_magic_links import (
     ONBOARDING_MAGIC_LINK_PLAN_ID,
     YOUTUBE_CONNECT_TOKEN_LANDING,
@@ -481,6 +486,10 @@ def apply_service_mode(
             UPDATE shorts_users
             SET service_mode = ?,
                 service_tier = ?,
+                pricing_offer = CASE
+                    WHEN NULLIF(trim(COALESCE(pricing_offer, '')), '') IS NULL THEN ?
+                    ELSE pricing_offer
+                END,
                 service_mode_chosen_at = now(),
                 pending_service_intent = NULL,
                 pending_service_tier = NULL,
@@ -492,6 +501,7 @@ def apply_service_mode(
             [
                 normalized_mode,
                 service_tier,
+                DEFAULT_AUTOPILOT_OFFER if normalized_mode == "autopilot" else None,
                 clean_user_id,
                 bool(only_if_not_active),
                 normalized_mode,
@@ -550,6 +560,8 @@ def apply_service_mode(
     if isinstance(current_user_context, dict) and str(current_user_context.get("id") or "") == clean_user_id:
         current_user_context["service_mode"] = normalized_mode
         current_user_context["service_tier"] = service_tier
+        if normalized_mode == "autopilot" and not current_user_context.get("pricing_offer"):
+            current_user_context["pricing_offer"] = DEFAULT_AUTOPILOT_OFFER
         current_user_context["pending_service_intent"] = ""
         current_user_context["pending_service_tier"] = None
 
@@ -688,6 +700,8 @@ def _build_service_mode_context() -> dict[str, object]:
         "preselected_tier": selected_tier,
         "show_autopilot_confirmation": pending_intent == "autopilot",
         "variant": "autopilot_welcome" if pending_intent == "autopilot" else "choice",
+        "autopilot_plans": get_autopilot_plans(DEFAULT_AUTOPILOT_OFFER),
+        "diy_plans": get_diy_plans(),
     }
 
 
