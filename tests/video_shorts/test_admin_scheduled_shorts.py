@@ -489,7 +489,8 @@ class _ReadOnlyResult:
 
 class _ReadOnlyConnection:
     def execute(self, sql, params=None):
-        if "FROM shorts_brands" in sql:
+        normalized_sql = " ".join(str(sql).split())
+        if normalized_sql.startswith("SELECT 1 FROM shorts_brands"):
             return _ReadOnlyResult([(1,)])
         return _ReadOnlyResult([])
 
