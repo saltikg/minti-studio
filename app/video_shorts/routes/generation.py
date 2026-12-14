@@ -121,6 +121,7 @@ from app.video_shorts.config import (
     IG_REDIRECT_URI,
     IG_OAUTH_SCOPES,
     OPENAI_MODEL,
+    OUTREACH_MAX_SUBS,
     CLIP_PLAN_COOLDOWN_SECONDS,
     CLIP_PLAN_MAX_RUNS_PER_VIDEO,
     CLIP_MIN_DURATION_SECONDS,
@@ -26898,7 +26899,7 @@ def admin_lead_discovery_test_page():
             "lang": "en",
             "region": "US",
             "min_subscribers": 1000,
-            "max_subscribers": 2000000,
+            "max_subscribers": OUTREACH_MAX_SUBS,
             "min_longform_60d": 2,
             "max_shorts_15d": 3,
             "min_longform_seconds": 300,
@@ -27431,7 +27432,7 @@ def admin_discovery_lead_pipeline():
     if keyword_dir not in {"asc", "desc"}:
         keyword_dir = default_keyword_dir
     lead_sort = str(request.args.get("lead_sort") or "found").strip().lower()
-    if lead_sort not in {"found", "status", "channel", "subscribers", "longform", "shorts", "sweetspot"}:
+    if lead_sort not in {"found", "status", "channel", "subscribers", "longform", "shorts", "shorts_90d", "sweetspot"}:
         lead_sort = "found"
     lead_dir = str(request.args.get("lead_dir") or "desc").strip().lower()
     if lead_dir not in {"asc", "desc"}:
@@ -27621,6 +27622,18 @@ def admin_discovery_lead_pipeline():
             best_source_video_id_sql = "best_source_video_id" if "best_source_video_id" in discovery_columns else "NULL"
             promoted_source_video_id_sql = "promoted_source_video_id" if "promoted_source_video_id" in discovery_columns else "NULL"
             raw_json_sql = "raw_json" if "raw_json" in discovery_columns else "NULL"
+            shorts_90d_sql = (
+                "CAST(NULLIF(raw_json->>'shorts_last_90d', '') AS BIGINT)"
+                if "raw_json" in discovery_columns
+                else "NULL"
+            )
+            if "shorts_90d" in table_columns(conn, "niche_channels"):
+                shorts_90d_sql = f"""COALESCE(
+                    {shorts_90d_sql},
+                    (SELECT nc.shorts_90d FROM niche_channels nc
+                     WHERE nc.youtube_channel_id=discovery_leads.youtube_channel_id
+                     ORDER BY nc.snapshot_date DESC NULLS LAST LIMIT 1)
+                )"""
             outreach_first_name_sql = "outreach_first_name" if "outreach_first_name" in discovery_columns else "NULL"
             outreach_first_name_edited_sql = (
                 "COALESCE(outreach_first_name_edited_by_admin, false)"
@@ -27739,6 +27752,7 @@ def admin_discovery_lead_pipeline():
                 "subscribers": "subscriber_count",
                 "longform": "longform_last_60d",
                 "shorts": "shorts_last_15d",
+                "shorts_90d": shorts_90d_sql,
                 "sweetspot": "sweetspot_score",
             }
             lead_order_column = lead_sort_sql_map[lead_sort]
@@ -27848,6 +27862,7 @@ def admin_discovery_lead_pipeline():
                     {face_checked_at_sql} AS face_checked_at
                     , {already_posting_shorts_sql} AS already_posting_shorts
                     , {last_upload_at_sql} AS last_upload_at
+                    , {shorts_90d_sql} AS shorts_last_90d
                 FROM discovery_leads
                 WHERE id IN ({lead_id_placeholders})
                 """,
@@ -27884,6 +27899,7 @@ def admin_discovery_lead_pipeline():
                     "subscriber_count": row[4],
                     "longform_last_60d": row[5],
                     "shorts_last_15d": row[6],
+                    "shorts_last_90d": row[43],
                     "icp_fit": bool(row[7]) if row[7] is not None else None,
                     "creator_email": str(row[8] or ""),
                     "email_confidence": row[9],
@@ -28281,6 +28297,7 @@ def admin_discovery_lead_pipeline():
                 "subscriber_count",
                 "longform_last_60d",
                 "shorts_last_15d",
+                "shorts_last_90d",
                 "icp_fit",
                 "is_clinician",
                 "face_check_verdict",

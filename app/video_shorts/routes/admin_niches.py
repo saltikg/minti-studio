@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from flask import abort, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
 
 from app.video_shorts import video_shorts_bp
+from app.video_shorts.config import OUTREACH_MAX_SUBS
 from app.video_shorts.routes.auth import require_admin
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
 from app.video_shorts.services.niche_outliers import (
@@ -637,6 +638,16 @@ def admin_niche_detail(slug: str):
         load_approval_queue(conn, selected["id"])
         if "approval_status" in table_columns(conn, "niche_channels") else []
     )
+    approval_sort = str(request.args.get("approval_sort") or "subscribers").strip().lower()
+    if approval_sort not in {"subscribers", "shorts_90d"}:
+        approval_sort = "subscribers"
+    approval_dir = str(request.args.get("approval_dir") or "desc").strip().lower()
+    if approval_dir not in {"asc", "desc"}:
+        approval_dir = "desc"
+    approval_queue.sort(
+        key=lambda item: (int(item.get(approval_sort) or 0), str(item.get("name") or "").casefold()),
+        reverse=approval_dir == "desc",
+    )
     approval_recommendation_counts = Counter(
         item.get("recommendation") for item in approval_queue
     )
@@ -705,6 +716,9 @@ def admin_niche_detail(slug: str):
         audit_dashboard=audit_dashboard,
         approval_queue=approval_queue,
         approval_recommendation_counts=approval_recommendation_counts,
+        approval_sort=approval_sort,
+        approval_dir=approval_dir,
+        outreach_max_subscribers=OUTREACH_MAX_SUBS,
     )
 
 

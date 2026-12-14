@@ -98,6 +98,7 @@ def _env_bool(name: str, default: bool, *, warn_invalid: bool = False, logger=No
 
 
 SOURCE_CACHE_MAX_GB = _env_int("SOURCE_CACHE_MAX_GB", 8)
+OUTREACH_MAX_SUBS = max(1_000, _env_int("OUTREACH_MAX_SUBS", 200_000))
 
 GENERATE_V2_ALL = _env_bool("GENERATE_V2_ALL", False)
 EXPORT_1080_FOR_PAID = _env_bool("EXPORT_1080_FOR_PAID", False)

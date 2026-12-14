@@ -182,7 +182,7 @@ def test_approval_queue_marks_old_audit_stale_and_keeps_versions():
     class Result:
         def fetchall(self):
             return [(
-                "UCtest", "Test channel", 12000, "mid", .6, 88, "passed", "Old audit",
+                "UCtest", "Test channel", 12000, 3, "mid", .6, 88, "passed", "Old audit",
                 True, True, True, False, True, 1, 2, "OUT", "New judge reason", 2,
                 True, "Commercial app brand.",
             )]
@@ -202,6 +202,7 @@ def test_approval_queue_marks_old_audit_stale_and_keeps_versions():
     assert queue[0]["audit_is_stale"] is True
     assert queue[0]["audit_identity_version"] == 1
     assert queue[0]["judge_identity_version"] == 2
+    assert queue[0]["shorts_90d"] == 3
     assert queue[0]["brand_channel"] is True
     assert "audit_run.identity_version" in connection.sql
     assert "COALESCE(judge_run.run_type,'')<>'test'" in connection.sql

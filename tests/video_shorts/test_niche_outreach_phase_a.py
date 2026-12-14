@@ -35,8 +35,9 @@ def test_trakk_provider_page_is_not_public_evidence_but_creator_page_is():
 
 
 def test_out_of_scope_size_starts_at_100k():
-    assert phase_a._is_out_of_scope_size(99_999) is False
-    assert phase_a._is_out_of_scope_size(100_000) is True
+    assert phase_a._is_out_of_scope_size(100_000) is False
+    assert phase_a._is_out_of_scope_size(200_000) is False
+    assert phase_a._is_out_of_scope_size(200_001) is True
     assert phase_a._is_out_of_scope_size("250000") is True
     assert phase_a._is_out_of_scope_size(None) is False
 

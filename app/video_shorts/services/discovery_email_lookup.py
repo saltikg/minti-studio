@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from app.video_shorts.config import OUTREACH_MAX_SUBS
 from app.video_shorts.services.db import table_columns
 from app.video_shorts.services.niche_outreach_phase_a import (
     COHORT_TABLE,
@@ -170,7 +171,7 @@ def _channel_exclusions(
 ) -> list[str]:
     reasons: list[str] = []
     try:
-        if int(subscriber_count or 0) >= 100_000:
+        if int(subscriber_count or 0) > OUTREACH_MAX_SUBS:
             reasons.append("out_of_scope_size")
     except (TypeError, ValueError):
         pass
@@ -339,7 +340,7 @@ def _channel_exclusions_from_context(
 ) -> list[str]:
     reasons: list[str] = []
     try:
-        if int(subscriber_count or 0) >= 100_000:
+        if int(subscriber_count or 0) > OUTREACH_MAX_SUBS:
             reasons.append("out_of_scope_size")
     except (TypeError, ValueError):
         pass
@@ -551,7 +552,7 @@ def _email_lookup_aggregate_rows(conn) -> list[Any]:
                    COALESCE(d.creator_email,'')<>''
                      AND lower(COALESCE(d.email_validation,'')) IN ('valid','verified','deliverable','safe','accept_all','mx_valid') AS verified
             FROM discovery_leads d
-            WHERE COALESCE(d.subscriber_count,0)<100000
+            WHERE COALESCE(d.subscriber_count,0) BETWEEN 1000 AND {OUTREACH_MAX_SUBS}
               AND COALESCE(d.is_blocklisted,FALSE) IS FALSE
               AND lower(COALESCE(d.status,'')) NOT IN ('dismissed','already_lead','converted','archived')
               AND ({outreach_account_filter_sql('d', email_column='creator_email', name_column='channel_title')})

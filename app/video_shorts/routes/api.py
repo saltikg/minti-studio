@@ -14,6 +14,7 @@ from app.video_shorts.config import (
     DISCOVERY_SEARCH_VIDEO_DURATIONS,
     FACE_CHECK_ENFORCE,
     OPENAI_MODEL,
+    OUTREACH_MAX_SUBS,
     _openai_client,
 )
 from app.video_shorts.services.auth_protection import RateLimitRule, check_rate_limits
@@ -92,13 +93,13 @@ SOURCE_VIDEO_MIN_SECONDS = 5 * 60
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 CONTACT_LINE_RE = re.compile(r"(iletisim|iletişim|contact|business)", re.IGNORECASE)
 LEAD_DISCOVERY_DEFAULT_MIN_SUBSCRIBERS = 1_000
-LEAD_DISCOVERY_DEFAULT_MAX_SUBSCRIBERS = 2_000_000
+LEAD_DISCOVERY_DEFAULT_MAX_SUBSCRIBERS = OUTREACH_MAX_SUBS
 LEAD_DISCOVERY_DEFAULT_MIN_LONGFORM_60D = 2
 LEAD_DISCOVERY_DEFAULT_MAX_SHORTS_15D = 3
 LEAD_DISCOVERY_DEFAULT_MIN_LONGFORM_SECONDS = 300
 LEAD_DISCOVERY_DEFAULT_SHORT_MAX_SECONDS = 180
 LEAD_DISCOVERY_HARD_MIN_SUBSCRIBERS = 1_000
-LEAD_DISCOVERY_HARD_MAX_SUBSCRIBERS = 150_000
+LEAD_DISCOVERY_HARD_MAX_SUBSCRIBERS = OUTREACH_MAX_SUBS
 LEAD_DISCOVERY_HARD_MIN_LONGFORM_60D = 2
 LEAD_DISCOVERY_MAX_KEYWORDS = 10
 LEAD_DISCOVERY_MAX_RESULTS_PER_KEYWORD = 50
@@ -260,11 +261,7 @@ def _subscriber_gate(subscriber_count):
         count = int(subscriber_count)
     except (TypeError, ValueError):
         return "hedef_disi"
-    if 5_000 <= count <= 100_000:
-        return "uygun"
-    if count < 5_000:
-        return "hedef_disi"
-    if count <= 300_000:
+    if LEAD_DISCOVERY_HARD_MIN_SUBSCRIBERS <= count <= OUTREACH_MAX_SUBS:
         return "uygun"
     return "hedef_disi"
 
@@ -650,6 +647,7 @@ def diagnose_channel(
     now_utc = datetime.now(timezone.utc)
     longform_last_60d = 0
     shorts_last_15d = 0
+    shorts_last_90d = 0
     latest_short_dt = None
     latest_upload_dt = None
     min_longform_seconds = max(0, int(min_longform_seconds or 0))
@@ -679,6 +677,8 @@ def diagnose_channel(
                 latest_short_dt = published_at
             if published_at and published_at >= now_utc - timedelta(days=SHORTS_WINDOW_DAYS):
                 shorts_last_15d += 1
+            if published_at and published_at >= now_utc - timedelta(days=90):
+                shorts_last_90d += 1
             continue
         if duration_value and duration_value > min_longform_seconds and published_at and published_at >= now_utc - timedelta(days=LONGFORM_WINDOW_DAYS):
             longform_last_60d += 1
@@ -734,6 +734,7 @@ def diagnose_channel(
         "gate_cadence": gate_cadence,
         "longform_last_60d": longform_last_60d,
         "shorts_last_15d": shorts_last_15d,
+        "shorts_last_90d": shorts_last_90d,
         "shorts_color": "yellow" if shorts_last_15d >= 7 else "green",
         "shorts_window": "last_15_days",
         "latest_short_date": latest_short_dt.isoformat().replace("+00:00", "Z") if latest_short_dt else None,

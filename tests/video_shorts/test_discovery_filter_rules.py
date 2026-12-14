@@ -15,6 +15,14 @@ def test_hard_gate_accepts_one_thousand_subscribers():
     assert row["already_posting_shorts"] is False
 
 
+def test_hard_gate_accepts_two_hundred_thousand_subscribers():
+    assert _hard_numeric_disqualification_reason(_row(200_000)) is None
+
+
+def test_hard_gate_rejects_above_two_hundred_thousand_subscribers():
+    assert "> 200000" in _hard_numeric_disqualification_reason(_row(200_001))
+
+
 def test_hard_gate_rejects_below_one_thousand_subscribers():
     assert "< 1000" in _hard_numeric_disqualification_reason(_row(999))
 

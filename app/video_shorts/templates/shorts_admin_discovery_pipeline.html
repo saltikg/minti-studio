@@ -1109,6 +1109,9 @@
       {% if lead_filter or face_verdict %}
         <span class="discovery-muted">Showing {{ filtered_total }} lead{{ '' if filtered_total == 1 else 's' }}</span>
       {% endif %}
+      <span class="discovery-muted">Sort:</span>
+      {{ lead_sort_link('subscribers', 'Subscribers', 'desc') }}
+      {{ lead_sort_link('shorts_90d', 'Shorts (90d)', 'asc') }}
       <button id="bulkPromoteButton" type="button" class="btn btn-sm btn-outline-info">Promote selected</button>
       <span id="bulkPromoteStatus" class="discovery-muted"></span>
       <span class="discovery-muted discovery-keyboard-help">P promote · S skip today · ↑/↓ move</span>
@@ -1132,6 +1135,8 @@
             <a class="discovery-lead-title" href="{{ lead.channel_url or ('https://www.youtube.com/channel/' ~ lead.youtube_channel_id) }}" target="_blank" rel="noopener">{{ lead.channel_title }}</a>
             <span class="discovery-lead-separator">·</span>
             <span class="discovery-lead-stat"><strong>{% if subscribers >= 1000000 %}{{ ('%.1fM'|format(subscribers / 1000000))|replace('.0M', 'M') }}{% elif subscribers >= 1000 %}{{ ('%.1fK'|format(subscribers / 1000))|replace('.0K', 'K') }}{% else %}{{ subscribers }}{% endif %}</strong> subscribers</span>
+            <span class="discovery-lead-separator">·</span>
+            <span class="discovery-lead-stat"><strong>{{ lead.shorts_last_90d if lead.shorts_last_90d is not none else '—' }}</strong> Shorts (90d)</span>
             <span class="discovery-lead-separator">·</span>
             <span class="discovery-lead-stat"><strong>{{ lead.longform_last_60d or 0 }}</strong> longform 60d</span>
             <span class="discovery-lead-separator">·</span>

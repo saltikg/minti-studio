@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import requests
 
+from app.video_shorts.config import OUTREACH_MAX_SUBS
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.niche_identity import _json_value, latest_niche_identity
 from app.video_shorts.services.niche_judges import (
@@ -177,7 +178,7 @@ def _audit_channel(
     outreach_payload = payload.get("outreach") if isinstance(payload.get("outreach"), dict) else {}
     individual_creator = outreach_payload.get("individual_creator")
     person_type_ok = outreach_payload.get("person_type_ok")
-    size_ok = 1000 <= int(channel.get("subscribers") or 0) <= 100000
+    size_ok = 1000 <= int(channel.get("subscribers") or 0) <= OUTREACH_MAX_SUBS
     brand_or_clinic = bool(_BRAND_OR_CLINIC_RE.search(str(channel.get("name") or "")))
     outreach_eligible = bool(
         verdict == "PASS" and individual_creator is True and person_type_ok is True
@@ -716,7 +717,7 @@ def recommended_approval_rows(rows: list[dict[str, Any]], decision: str) -> list
 
 def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
     rows = conn.execute(
-        """SELECT nc.youtube_channel_id,nc.title,nc.subscriber_count,nc.size_tier,
+        """SELECT nc.youtube_channel_id,nc.title,nc.subscriber_count,nc.shorts_90d,nc.size_tier,
                   nc.on_topic_share,nc.fit_score,nc.audit_status,nc.audit_reason,
                   nc.outreach_individual_creator,nc.outreach_person_type_ok,
                   nc.outreach_size_ok,nc.outreach_brand_or_clinic,nc.outreach_eligible,
@@ -745,30 +746,30 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
     ).fetchall()
     queue = []
     for row in rows:
-        audit_version = int(row[13]) if row[13] is not None else None
-        judge_version = int(row[14]) if row[14] is not None else None
-        latest_version = int(row[17]) if row[17] is not None else None
+        audit_version = int(row[14]) if row[14] is not None else None
+        judge_version = int(row[15]) if row[15] is not None else None
+        latest_version = int(row[18]) if row[18] is not None else None
         audit_is_stale = bool(
             latest_version is not None
             and (audit_version is None or audit_version < latest_version)
         )
-        judge_verdict = str(row[15] or "").upper()
+        judge_verdict = str(row[16] or "").upper()
         recommendation = approval_recommendation(
-            judge_verdict, str(row[6] or ""), audit_is_stale=audit_is_stale,
+            judge_verdict, str(row[7] or ""), audit_is_stale=audit_is_stale,
         )
         queue.append({
             "channel_id": str(row[0]), "name": str(row[1] or row[0]),
-            "subscribers": int(row[2] or 0), "tier": str(row[3] or ""),
-            "topic_share": float(row[4]) if row[4] is not None else None,
-            "fit_score": int(row[5]) if row[5] is not None else None,
-            "audit_status": str(row[6] or ""), "audit_reason": str(row[7] or ""),
-            "outreach_individual_creator": row[8], "outreach_person_type_ok": row[9],
-            "outreach_size_ok": row[10], "outreach_brand_or_clinic": row[11],
-            "outreach_eligible": bool(row[12]), "audit_identity_version": audit_version,
+            "subscribers": int(row[2] or 0), "shorts_90d": int(row[3] or 0), "tier": str(row[4] or ""),
+            "topic_share": float(row[5]) if row[5] is not None else None,
+            "fit_score": int(row[6]) if row[6] is not None else None,
+            "audit_status": str(row[7] or ""), "audit_reason": str(row[8] or ""),
+            "outreach_individual_creator": row[9], "outreach_person_type_ok": row[10],
+            "outreach_size_ok": row[11], "outreach_brand_or_clinic": row[12],
+            "outreach_eligible": bool(row[13]), "audit_identity_version": audit_version,
             "judge_identity_version": judge_version, "judge_verdict": judge_verdict,
-            "judge_reason": str(row[16] or ""), "latest_identity_version": latest_version,
+            "judge_reason": str(row[17] or ""), "latest_identity_version": latest_version,
             "audit_is_stale": audit_is_stale, "recommendation": recommendation,
-            "brand_channel": bool(row[18]), "brand_channel_reason": str(row[19] or ""),
+            "brand_channel": bool(row[19]), "brand_channel_reason": str(row[20] or ""),
         })
     return queue
 

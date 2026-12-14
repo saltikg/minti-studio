@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from app.video_shorts.config import OUTREACH_MAX_SUBS
 from app.video_shorts.services.apify_enrich import apify_trakk_enrich
 from app.video_shorts.services.db import table_columns
 from app.video_shorts.services.niches import final_niche_pool, load_niche_snapshot
@@ -166,7 +167,7 @@ def _is_public_evidence_page(source_url: Any) -> bool:
 
 def _is_out_of_scope_size(subscriber_count: Any) -> bool:
     try:
-        return int(subscriber_count or 0) >= 100_000
+        return int(subscriber_count or 0) > OUTREACH_MAX_SUBS
     except (TypeError, ValueError):
         return False
 
@@ -859,11 +860,11 @@ def load_niche_outreach_progress(conn, niche_slug: str) -> dict[str, Any] | None
                COUNT(*) FILTER (WHERE quality_fit IS TRUE),
                COUNT(*) FILTER (WHERE enrichment_status='verified'),
                COUNT(*) FILTER (WHERE ready IS TRUE),
-               COUNT(*) FILTER (WHERE subscriber_count>=100000),
+               COUNT(*) FILTER (WHERE subscriber_count>?),
                COUNT(*) FILTER (WHERE enrichment_status<>'verified' OR enrichment_status IS NULL)
         FROM {COHORT_TABLE} WHERE niche_slug=?
         """,
-        [niche_slug],
+        [OUTREACH_MAX_SUBS, niche_slug],
     ).fetchone()
     if not summary or not int(summary[0] or 0):
         return None
@@ -881,12 +882,12 @@ def load_niche_outreach_progress(conn, niche_slug: str) -> dict[str, Any] | None
         SELECT channel_name, subscriber_count, niche_rank, youtube_channel_id
         FROM {COHORT_TABLE}
         WHERE niche_slug=? AND quality_fit IS TRUE
-          AND COALESCE(subscriber_count,0)<100000
+          AND COALESCE(subscriber_count,0) BETWEEN 1000 AND ?
           AND COALESCE(enrichment_status,'')<>'verified'
           AND jsonb_array_length(COALESCE(exclusion_reasons,'[]'::jsonb))=0
         ORDER BY niche_rank ASC
         """,
-        [niche_slug],
+        [niche_slug, OUTREACH_MAX_SUBS],
     ).fetchall()
     return {
         "total": int(summary[0] or 0),
@@ -952,12 +953,12 @@ def build_phase_a_report(conn, *, niche_slug: str, daily_new_cap: int) -> str:
         SELECT channel_name, subscriber_count, niche_rank
         FROM {COHORT_TABLE}
         WHERE niche_slug=? AND quality_fit IS TRUE
-          AND COALESCE(subscriber_count,0)<100000
+          AND COALESCE(subscriber_count,0) BETWEEN 1000 AND ?
           AND COALESCE(enrichment_status,'')<>'verified'
           AND jsonb_array_length(COALESCE(exclusion_reasons,'[]'::jsonb))=0
         ORDER BY niche_rank ASC
         """,
-        [niche_slug],
+        [niche_slug, OUTREACH_MAX_SUBS],
     ).fetchall()
     pending = int(conn.execute(
         f"""
@@ -1005,7 +1006,7 @@ def build_phase_a_report(conn, *, niche_slug: str, daily_new_cap: int) -> str:
         "",
         "## In-scope manual lookup queue",
         "",
-        f"Count: **{len(no_email_rows)}**. These channels are under 100K, passed quality, have no exclusion tag, and still lack a verified public email:",
+        f"Count: **{len(no_email_rows)}**. These channels are at most {OUTREACH_MAX_SUBS:,} subscribers, passed quality, have no exclusion tag, and still lack a verified public email:",
         "",
         "| Channel | Subscribers | Niche rank |",
         "|---|---:|---:|",
