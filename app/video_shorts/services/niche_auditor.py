@@ -134,8 +134,9 @@ def _audit_channel(
         "content evidence in that case. Do not create additional checks from the identity format field. "
         + human_rule + " Independently set brand_channel=true only when the channel itself is presented as a "
         "product, app, program, clinic, course, or company brand rather than a person-led creator. A person-led "
-        "creator who sells a program, book, clinic service, or course on the side is not a brand channel. A true "
-        "brand_channel must FAIL membership under the commercial exclusion. Use PASS only when all checks pass, "
+        "creator who sells a program, book, clinic service, or course on the side is not a brand channel. This "
+        "flag is informational and must not override the ordinary membership verdict; apply any commercial "
+        "exclusion in the supplied niche identity normally. Use PASS only when all checks pass, "
         "FAIL when a check clearly fails, and UNSURE when the evidence is genuinely insufficient or mixed. "
         "Return JSON only: {\"verdict\":\"PASS|FAIL|UNSURE\",\"failed_check\":"
         "\"primary_focus|exclusion|language|evidence|none\",\"reason\":\"one concise line\","
@@ -173,20 +174,13 @@ def _audit_channel(
         raise NicheAuditError(f"Auditor returned invalid failed_check: {failed_check or 'empty'}")
     if verdict == "PASS":
         failed_check = "none"
-    if brand_channel:
-        verdict = "FAIL"
-        failed_check = "exclusion"
-        payload["reason"] = (
-            f"Brand channel: {brand_reason}"
-            if brand_reason else "Brand channel: commercial product, app, program, clinic, course, or company brand."
-        )
     outreach_payload = payload.get("outreach") if isinstance(payload.get("outreach"), dict) else {}
     individual_creator = outreach_payload.get("individual_creator")
     person_type_ok = outreach_payload.get("person_type_ok")
     size_ok = 1000 <= int(channel.get("subscribers") or 0) <= 100000
     brand_or_clinic = bool(_BRAND_OR_CLINIC_RE.search(str(channel.get("name") or "")))
     outreach_eligible = bool(
-        verdict == "PASS" and not brand_channel and individual_creator is True and person_type_ok is True
+        verdict == "PASS" and individual_creator is True and person_type_ok is True
         and size_ok and not brand_or_clinic and evidence["active"]
     )
     return {

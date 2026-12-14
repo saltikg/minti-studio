@@ -350,7 +350,9 @@ def _run_judges(
             "brand_channel true or false, brand_reason, and a one-line reason. brand_channel is true only when "
             "the channel itself is presented as a product, app, program, clinic, course, or company brand rather "
             "than a person-led creator. A person-led creator who sells a program, book, or service on the side is "
-            "not a brand channel. Total 60+ is IN only when audience_match is at least 15 and "
+            "not a brand channel. brand_channel is informational and must not override the ordinary verdict; "
+            "apply any commercial exclusion in the supplied niche identity through the normal rubric. "
+            "Total 60+ is IN only when audience_match is at least 15 and "
             "commercial_marketing is greater than -30; otherwise OUT. Use same-niche admin examples only as "
             "calibration. Do not consider subscriber size or activity."
         )
@@ -381,10 +383,6 @@ def _run_judges(
         "decision_reason": "", "cost_usd": cost_a + cost_b,
         "brand_channel": brand_channel, "brand_channel_reason": brand_reason,
     }
-    if brand_channel:
-        result["final_verdict"] = "OUT"
-        result["decision_reason"] = f"Brand channel: {brand_reason or 'Product, app, program, clinic, course, or company brand.'}"
-        return result
     if not human_review and on_topic_share is not None and on_topic_share < out_threshold:
         result["final_verdict"] = "OUT"
         result["decision_reason"] = f"Forced OUT: on-topic share {on_topic_share:.0%} is below {out_threshold:.0%}."

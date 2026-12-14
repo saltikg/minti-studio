@@ -153,7 +153,7 @@ def test_reject_recommendation_requires_explicit_approval_override_reason():
     assert niche_auditor._approval_override_values("approve", "approve") == (False, None)
 
 
-def test_auditor_forces_brand_channel_to_fail_but_allows_person_led_seller(monkeypatch):
+def test_auditor_keeps_brand_channel_informational(monkeypatch):
     monkeypatch.setattr(niche_auditor, "_channel_input", lambda *_args: _channel())
     monkeypatch.setattr(
         niche_visual_evidence, "visual_evidence",
@@ -162,7 +162,7 @@ def test_auditor_forces_brand_channel_to_fail_but_allows_person_led_seller(monke
     outputs = iter([
         ({"verdict": "PASS", "failed_check": "none", "reason": "Topic fit.",
           "brand_channel": True, "brand_reason": "Paid app brand, not a person-led creator.",
-          "outreach": {"individual_creator": False, "person_type_ok": False, "reason": "Brand."}}, .01),
+          "outreach": {"individual_creator": True, "person_type_ok": True, "reason": "Fits."}}, .01),
         ({"verdict": "PASS", "failed_check": "none", "reason": "Topic fit.",
           "brand_channel": False, "brand_reason": "Person-led creator with a side course.",
           "outreach": {"individual_creator": True, "person_type_ok": True, "reason": "Creator."}}, .01),
@@ -170,9 +170,10 @@ def test_auditor_forces_brand_channel_to_fail_but_allows_person_led_seller(monke
     monkeypatch.setattr(niche_auditor, "_judge", lambda *args, **kwargs: next(outputs))
     brand = niche_auditor._audit_channel("UCbrand", {}, policy_version="human_v2")
     creator = niche_auditor._audit_channel("UCcreator", {}, policy_version="human_v2")
-    assert brand["verdict"] == "FAIL"
-    assert brand["failed_check"] == "exclusion"
+    assert brand["verdict"] == "PASS"
+    assert brand["failed_check"] == "none"
     assert brand["brand_channel"] is True
+    assert brand["outreach"]["eligible"] is True
     assert creator["verdict"] == "PASS"
     assert creator["brand_channel"] is False
 

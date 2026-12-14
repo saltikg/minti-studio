@@ -237,6 +237,8 @@ def test_brand_channels_have_growth_origin_filters_and_fit_details():
     assert "origin_filter='seed'" in template
     assert "origin_filter='auto'" in template
     assert "Fit ${value.score}/100" in template
+    assert ">brand?</span>" in template
+    assert "· brand channel" not in template
 
 
 def test_manual_email_route_saves_commits_and_returns_to_outreach(monkeypatch):
