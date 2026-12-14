@@ -306,6 +306,14 @@
             </span>
           </a>
           <a
+            href="{{ url_for('video_shorts_bp.admin_pricing') }}"
+            class="vs-admin-nav-link {% if request.path == '/video_shorts/admin/pricing' %}is-active{% endif %}">
+            <span aria-hidden="true">●</span>
+            <span class="vs-admin-nav-label">
+              <span>Pricing</span>
+            </span>
+          </a>
+          <a
             href="{{ url_for('video_shorts_bp.admin_scheduled_shorts') }}"
             class="vs-admin-nav-link {% if request.path.startswith('/video_shorts/admin/scheduled-shorts') %}is-active{% endif %}">
             <span aria-hidden="true">●</span>
