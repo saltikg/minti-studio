@@ -112,7 +112,8 @@ def main() -> int:
     args = parser.parse_args()
     conn = get_db()
     try:
-        ensure_discovery_keyword_unique_results(conn)
+        if args.apply:
+            ensure_discovery_keyword_unique_results(conn)
         existing = {
             _normalized(row[0])
             for row in conn.execute("SELECT keyword FROM keyword_queue").fetchall()
