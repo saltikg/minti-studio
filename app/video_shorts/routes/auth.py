@@ -1982,6 +1982,9 @@ def _guard_video_shorts():
         "video_shorts_bp.create_brand",
         "video_shorts_bp.create_checkout_session_route",
         "video_shorts_bp.billing_webhook",
+        # This read-only route enforces admin role itself so unauthorized access
+        # returns an explicit 403 instead of the general admin-path 404.
+        "video_shorts_bp.admin_pricing",
     }
     if request.endpoint in allowed:
         return
