@@ -298,7 +298,7 @@ def test_customer_calendar_reuses_shared_ui_without_admin_controls():
     assert "Calendar status colors" in html
     assert "Published</span>" in html
     assert "Scheduled</span>" in html
-    assert "Failed</span>" in html
+    assert "Failed</span>" not in html
     assert 'calendarCustomerMode = true' in html
     assert 'scheduledCalendarDataUrl = "/video_shorts/calendar/data"' in html
     assert 'scheduledPostMutationUrl = "/video_shorts/youtube/upload_clip"' in html
@@ -333,6 +333,51 @@ def test_customer_calendar_reuses_shared_ui_without_admin_controls():
     assert "event.key === 'Escape'" in html
     assert "buildPlatformIndicator" in html
     assert "buildPlatformButton" not in html
+    assert html.index("<span>Calendar</span>") < html.index("<span>Publishing</span>")
+
+
+def test_failed_calendar_item_is_neutral_for_customer_and_red_for_admin():
+    app = Flask(__name__)
+    app.secret_key = "test-secret"
+    app.register_blueprint(video_shorts_bp)
+    conn = _database()
+    conn.execute("UPDATE shorts_instagram_queue SET status = 'error' WHERE id = 'ig-mismatch'")
+    page_data = filter_scheduled_shorts(
+        load_scheduled_shorts(conn, now=NOW),
+        include_all_brands=False,
+    )
+    for row in [*page_data["upcoming"], *page_data["published"]]:
+        row["editor_url"] = f"/video_shorts/generate/{row['video_pk']}"
+
+    with app.test_request_context("/video_shorts/calendar"):
+        customer_html = app.jinja_env.get_template("shorts_admin_scheduled_shorts.html").render(
+            vs_current_user={"id": "customer", "role": "member"},
+            comments_enabled=False,
+            calendar_base_template="vs_base.html",
+            calendar_customer_mode=True,
+            initial_view="month",
+            initial_date="2026-11-02",
+            **page_data,
+        )
+    with app.test_request_context("/video_shorts/admin/scheduled-shorts"):
+        admin_html = app.jinja_env.get_template("shorts_admin_scheduled_shorts.html").render(
+            vs_current_user={"id": "admin", "role": "admin"},
+            vs_admin_new_users_badge_count=0,
+            initial_view="month",
+            initial_date="2026-11-02",
+            **page_data,
+        )
+
+    assert 'data-status="not-published"' in customer_html
+    assert 'class="scheduled-status not-published">Not published</span>' in customer_html
+    assert "scheduled-day-platform.not-published { background: #4b5563; border-color: #9ca3af; }" in customer_html
+    assert "if (isCustomerNotPublished(post)) return 'Not published';" in customer_html
+    assert "makeElement('div', 'scheduled-week-state', 'Not published')" in customer_html
+    assert "Failed</span>" not in customer_html
+    assert "✎ Edit" in customer_html
+    assert 'data-status="failed"' in admin_html
+    assert 'class="scheduled-status failed">Failed</span>' in admin_html
+    assert "scheduled-day-platform.failed { background: #b91c1c; border-color: #f87171; }" in admin_html
 
 
 def test_generate_page_prefers_stable_clip_id_and_keeps_index_fallback():

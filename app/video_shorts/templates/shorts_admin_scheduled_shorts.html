@@ -203,6 +203,7 @@
     .scheduled-status.published { color: #86efac; background: rgba(34, 197, 94, 0.14); }
     .scheduled-status.blocked,
     .scheduled-status.failed { color: #fca5a5; background: rgba(239, 68, 68, 0.16); }
+    .scheduled-status.not-published { color: #d1d5db; background: rgba(107, 114, 128, 0.2); }
     .scheduled-mismatch {
       margin-left: 6px;
       color: #fecaca;
@@ -272,6 +273,7 @@
     .scheduled-week-thumb { width: 34px; height: 34px; border-radius: 6px; object-fit: cover; background: rgba(255,255,255,.07); }
     .scheduled-week-time { display: flex; align-items: center; gap: 5px; font-size: .72rem; font-weight: 700; }
     .scheduled-week-title { overflow: hidden; margin-top: 2px; font-size: .75rem; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+    .scheduled-week-state { margin-top: 3px; color: #d1d5db; font-size: .65rem; font-weight: 700; }
     .scheduled-week-brand { overflow: hidden; color: rgba(255,255,255,.48); font-size: .64rem; text-overflow: ellipsis; white-space: nowrap; }
     .scheduled-day-platforms { display: flex; align-items: flex-start; gap: 3px; }
     .scheduled-day-platform {
@@ -281,6 +283,7 @@
     .scheduled-day-platform.scheduled, .scheduled-day-platform.uploaded { background: #d97706; border-color: #fbbf24; }
     .scheduled-day-platform.published { background: #15803d; border-color: #4ade80; }
     .scheduled-day-platform.failed { background: #b91c1c; border-color: #f87171; }
+    .scheduled-day-platform.not-published { background: #4b5563; border-color: #9ca3af; }
     .scheduled-day-platform-lock { position: absolute; right: -3px; bottom: -5px; font-size: .55rem; }
     .scheduled-month-grid .scheduled-week-cell { min-height: 154px; }
     .scheduled-month-more { border: 0; padding: 2px 4px; color: #93c5fd; background: transparent; font-size: .7rem; font-weight: 700; }
@@ -288,6 +291,7 @@
     .scheduled-status-dot.uploaded { background: #f59e0b; }
     .scheduled-status-dot.published { background: #22c55e; }
     .scheduled-status-dot.failed { background: #ef4444; }
+    .scheduled-status-dot.not-published { background: #9ca3af; }
     .scheduled-week-popover {
       position: fixed;
       z-index: 20;
@@ -364,7 +368,7 @@
 
 {% macro schedule_row(item) -%}
   <tr
-    class="scheduled-row{% if item.is_problem %} is-mismatch{% endif %}"
+    class="scheduled-row{% if item.is_problem and not calendar_customer_mode %} is-mismatch{% endif %}"
     data-schedule-section="{{ item.section }}"
     data-sort-time="{{ item.publish_at.isoformat() if item.publish_at else '' }}"
     {% if item.editor_url %}data-href="{{ item.editor_url }}" tabindex="0"{% endif %}>
@@ -395,7 +399,9 @@
     <td>
       <div class="scheduled-channels">
         {% for post in item.platforms %}
-          <div class="scheduled-channel-chip" data-scheduled-post data-platform="{{ post.platform }}" data-post-id="{{ post.id }}" data-brand-id="{{ post.brand_id }}" data-publish-at="{{ post.publish_at_iso }}" data-status="{{ post.status_key }}" data-video-pk="{{ post.video_pk or '' }}" data-plan-index="{{ post.plan_index }}" data-filename="{{ post.clip_filename }}" data-media-type="{{ post.media_type or 'reel' }}" data-short-title="{{ post.short_title }}">
+          {% set customer_not_published = calendar_customer_mode and post.status_key in ['blocked', 'failed'] %}
+          {% set post_editable = post.is_editable or (customer_not_published and not post.youtube_locked and post.video_pk and post.plan_index and post.clip_filename) %}
+          <div class="scheduled-channel-chip" data-scheduled-post data-platform="{{ post.platform }}" data-post-id="{{ post.id }}" data-brand-id="{{ post.brand_id }}" data-publish-at="{{ post.publish_at_iso }}" data-status="{{ 'not-published' if customer_not_published else post.status_key }}" data-video-pk="{{ post.video_pk or '' }}" data-plan-index="{{ post.plan_index }}" data-filename="{{ post.clip_filename }}" data-media-type="{{ post.media_type or 'reel' }}" data-short-title="{{ post.short_title }}">
             {{ platform_icon(post.platform) }}
             <div class="scheduled-channel-target">
               <div class="scheduled-channel-name" title="{{ post.channel_name }}">{{ post.channel_name }}</div>
@@ -406,9 +412,9 @@
               {% if post.status_key == 'published' and post.live_url %}
                 <a class="scheduled-status published scheduled-live-link" href="{{ post.live_url }}" target="_blank" rel="noopener" data-no-row-nav>{{ post.status_label }}</a>
               {% else %}
-                <span class="scheduled-status {{ post.status_key }}">{{ post.status_label }}</span>
+                <span class="scheduled-status {{ 'not-published' if customer_not_published else post.status_key }}">{{ 'Not published' if customer_not_published else post.status_label }}</span>
               {% endif %}
-              {% if post.is_editable %}
+              {% if post_editable %}
                 <div class="scheduled-channel-actions" data-no-row-nav>
                   <button type="button" class="scheduled-channel-action" data-edit-schedule aria-label="Edit {{ post.platform_label }} publish time">✎ Edit</button>
                   <button type="button" class="scheduled-channel-action is-danger" data-unschedule>Unschedule</button>
@@ -417,7 +423,7 @@
                 <div class="scheduled-youtube-lock">Uploaded — manage in YouTube Studio</div>
               {% endif %}
             </div>
-            {% if post.is_editable %}
+            {% if post_editable %}
               <form class="scheduled-channel-editor" data-schedule-editor hidden data-no-row-nav>
                 <label class="visually-hidden">Publish time in {{ calendar_time_zone_label|default('Pacific time') }}</label>
                 <input class="form-control form-control-sm" type="datetime-local" value="{{ post.publish_input_value }}" data-publish-input required>
@@ -507,7 +513,6 @@
       <div class="scheduled-calendar-legend" aria-label="Calendar status colors">
         <span><i class="scheduled-legend-dot published"></i>Published</span>
         <span><i class="scheduled-legend-dot scheduled"></i>Scheduled</span>
-        <span><i class="scheduled-legend-dot failed"></i>Failed</span>
       </div>
     {% endif %}
     <div class="scheduled-calendar-error" data-calendar-error hidden></div>
@@ -840,16 +845,34 @@
       });
     };
 
+    const isCustomerNotPublished = (post) => calendarCustomerMode && (
+      post.week_status === 'failed'
+      || post.status_key === 'failed'
+      || post.status_key === 'blocked'
+      || String(post.raw_status || '').toLowerCase() === 'error'
+    );
+    const displayWeekStatus = (post) => isCustomerNotPublished(post) ? 'not-published' : post.week_status;
+    const displayStatusLabel = (post) => isCustomerNotPublished(post)
+      ? 'Not published'
+      : post.status_label.replace(' ✓', '');
+    const canEditPost = (post) => post.is_editable || (
+      isCustomerNotPublished(post)
+      && !post.youtube_locked
+      && post.video_pk
+      && post.plan_index
+      && post.clip_filename
+    );
+
     const platformTooltip = (post) => {
       const date = new Intl.DateTimeFormat('en-US', {
         timeZone: CALENDAR_TIME_ZONE, weekday: 'short', month: 'short', day: 'numeric',
         hour: 'numeric', minute: '2-digit',
       }).format(new Date(post.publish_at_iso)).replace(',', '');
-      return `${post.platform_label} · ${date} · ${post.status_label.replace(' ✓', '')}`;
+      return `${post.platform_label} · ${date} · ${displayStatusLabel(post)}`;
     };
 
     const buildPlatformIndicator = (post) => {
-      const indicator = makeElement('span', `scheduled-day-platform ${post.week_status}`, platformMark(post.platform));
+      const indicator = makeElement('span', `scheduled-day-platform ${displayWeekStatus(post)}`, platformMark(post.platform));
       indicator.title = platformTooltip(post);
       indicator.setAttribute('aria-label', indicator.title);
       if (post.week_status === 'uploaded') indicator.append(makeElement('span', 'scheduled-day-platform-lock', '🔒'));
@@ -864,6 +887,7 @@
     const detailStatus = (post) => {
       if (post.youtube_locked) return 'Uploaded to YouTube 🔒';
       if (post.status_key === 'published') return 'Published';
+      if (isCustomerNotPublished(post)) return 'Not published';
       if (post.week_status === 'failed') return 'Failed';
       return 'Scheduled';
     };
@@ -910,7 +934,7 @@
         const actions = makeElement('div', 'scheduled-detail-actions');
         const error = makeElement('div', 'scheduled-inline-error');
         error.hidden = true;
-        if (platformPost.is_editable) {
+        if (canEditPost(platformPost)) {
           const edit = makeElement('button', 'btn btn-sm btn-outline-light', 'Edit');
           edit.type = 'button';
           const unschedule = makeElement('button', 'btn btn-sm btn-outline-danger', 'Unschedule');
@@ -1043,6 +1067,9 @@
       const title = makeElement('div', 'scheduled-week-title', post.short_title);
       title.title = post.short_title;
       details.append(time, title);
+      if (posts.some(isCustomerNotPublished)) {
+        details.append(makeElement('div', 'scheduled-week-state', 'Not published'));
+      }
       if (showWeekBrand) details.append(makeElement('div', 'scheduled-week-brand', post.brand_name));
       const icons = makeElement('div', 'scheduled-day-platforms');
       posts.forEach((item) => icons.append(buildPlatformIndicator(item)));

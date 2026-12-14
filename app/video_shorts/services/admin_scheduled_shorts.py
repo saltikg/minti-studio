@@ -13,7 +13,7 @@ from app.video_shorts.services.youtube_scheduling import lead_minutes
 
 PT = ZoneInfo("America/Los_Angeles")
 SCHEDULED_STATUSES = {"pending", "queued", "uploading", "retry", "scheduled"}
-FAILED_STATUSES = {"failed", "missed", "uncertain"}
+FAILED_STATUSES = {"failed", "error", "missed", "uncertain"}
 PUBLISHED_STATUSES = {"published", "uploaded"}
 BLOCKED_STATUS = "blocked_target_mismatch"
 PLATFORM_ORDER = {"youtube": 0, "instagram": 1, "facebook": 2}
@@ -761,6 +761,7 @@ def filter_scheduled_shorts(
             "publish_time_label": post["publish_time_label"],
             "status_key": post["status_key"],
             "status_label": post["status_label"],
+            "raw_status": post["raw_status"],
             "week_status": post["week_status"],
             "is_editable": post["is_editable"],
             "youtube_locked": post["youtube_locked"],
