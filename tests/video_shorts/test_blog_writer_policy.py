@@ -354,8 +354,66 @@ Compare several Shorts, not one.
     assert ":::checklist block 1 item 1 must include body lines" in issues
 
 
+def test_run_55_repairs_designer_bullets_and_fills_failure_reason(monkeypatch):
+    source = """## A simple educational clip
+
+- Open with the problem or question
+- Show the exercise or explain the mistake
+- End with a clear reminder that the clip is educational"""
+    designer_output = """## A simple educational clip
+
+:::steps
+- Open with the problem or question
+- Show the exercise or explain the mistake
+- End with a clear reminder that the clip is educational
+:::"""
+
+    repaired, repairs, fell_back = blog_pipeline._repair_designer_blocks(
+        source,
+        designer_output,
+        {"source_type": "semrush"},
+    )
+
+    assert repaired == source
+    assert fell_back is False
+    assert repairs == ["designer :::steps plain-bullet block converted back to a bullet list"]
+
+    other_invalid = designer_output.replace("- Open", "1. Open")
+    fallback, fallback_repairs, fell_back = blog_pipeline._repair_designer_blocks(
+        source,
+        other_invalid,
+        {"source_type": "semrush"},
+    )
+    assert fallback == source
+    assert fell_back is True
+    assert any("designer skipped: invalid introduced block" in note for note in fallback_repairs)
+
+    blocking_issue = ':::steps block 1 must use "### label" items followed by body lines'
+    reason = blog_pipeline._final_failure_reason(
+        RuntimeError("pre-save blog checks failed"),
+        {"blocking_issues": [blocking_issue]},
+    )
+    sent = {}
+
+    def fake_send(**kwargs):
+        sent.update(kwargs)
+        return {"status": "accepted"}
+
+    monkeypatch.setattr(blog_pipeline, "send_blog_run_notification", fake_send)
+    notification = blog_pipeline._notify_run(
+        state=blog_pipeline.PipelineState(topic={"id": 562}, run_id=None, dry_run=True),
+        status_label="failed",
+        title="Run 55 test",
+        reason=reason,
+    )
+
+    assert notification["status"] == "done"
+    assert sent["reason"] == blocking_issue
+
+
 def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
     writer = blog_pipeline._writer_prompt()
+    reviewer = blog_pipeline._reviewer_prompt("doctors")
     designer = blog_pipeline._designer_prompt()
 
     assert 'topic.source_type is "semrush"' in writer
@@ -373,6 +431,10 @@ def test_writer_prompt_states_semrush_table_source_and_neutrality_rules():
     assert blog_pipeline.SEMRUSH_CARD_DEFAULT_BODIES[0] in writer
     assert blog_pipeline.SEMRUSH_CARD_DEFAULT_BODIES[1] in writer
     assert "Never create a second cards block" in designer
+    for prompt in (writer, reviewer):
+        assert "https://support.google.com/youtube/answer/12796915" in prompt
+        assert 'must not be labeled "Create Shorts"' in prompt or 'never label it "Create Shorts"' in prompt
+        assert "https://support.google.com/youtube/answer/57407" in prompt
 
 
 def test_run_51_final_output_repairs_cards_images_and_related_titles(monkeypatch):

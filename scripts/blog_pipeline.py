@@ -2138,6 +2138,44 @@ def _apply_post_designer_repairs(
     return article
 
 
+def _designer_block_validation_issues(content: str, topic: dict[str, Any] | None) -> list[str]:
+    issues = _structured_list_component_issues(content)
+    if str((topic or {}).get("source_type") or "").strip().lower() == "semrush":
+        issues.extend(_semrush_cards_issues(content))
+    return issues
+
+
+def _repair_designer_blocks(
+    source_content: str,
+    candidate_content: str,
+    topic: dict[str, Any] | None,
+) -> tuple[str, list[str], bool]:
+    repairs: list[str] = []
+
+    def unwrap_plain_bullets(match: re.Match[str]) -> str:
+        block = match.group(0)
+        if block in source_content:
+            return block
+        lines = [line.strip() for line in match.group("body").splitlines() if line.strip()]
+        if not lines or not all(re.match(r"^-\s+\S", line) for line in lines):
+            return block
+        component_type = match.group("type")
+        repairs.append(f"designer :::{component_type} plain-bullet block converted back to a bullet list")
+        return "\n".join(lines)
+
+    repaired = STRUCTURED_LIST_BLOCK_RE.sub(unwrap_plain_bullets, candidate_content or "")
+    source_issues = set(_designer_block_validation_issues(source_content, topic))
+    introduced_issues = [
+        issue
+        for issue in _designer_block_validation_issues(repaired, topic)
+        if issue not in source_issues
+    ]
+    if introduced_issues:
+        repairs.append("designer skipped: invalid introduced block: " + "; ".join(introduced_issues))
+        return source_content, repairs, True
+    return repaired, repairs, False
+
+
 def _semrush_content_issues(content: str, topic: dict[str, Any] | None) -> list[str]:
     if str((topic or {}).get("source_type") or "").lower() != "semrush":
         return []
@@ -2634,6 +2672,8 @@ def _notify_run(
     published: bool = False,
 ) -> dict[str, Any]:
     article = article or {}
+    if status_label == "failed":
+        reason = str(reason or "").strip() or "Pipeline failed without a recorded blocking issue"
     if state and state.run_id and not state.dry_run:
         check_conn = get_db()
         try:
@@ -2681,6 +2721,13 @@ def _notify_run(
         finally:
             conn.close()
     return {"status": status, "notes": notes, "payload": payload}
+
+
+def _final_failure_reason(exc: Exception, checks: dict[str, Any] | None) -> str:
+    blocking_issues = list((checks or {}).get("blocking_issues") or [])
+    if blocking_issues:
+        return "; ".join(str(issue) for issue in blocking_issues)
+    return str(exc).strip() or exc.__class__.__name__
 
 
 def _publish_if_clean(
@@ -3058,6 +3105,7 @@ Each visual must include a short caption, maximum 12 words, suitable for the mar
 Visual labels are captions under the media, never Markdown headings. Do not write headings such as "## Screenshot:", "### Screenshot:", or "### Example Short:". For screenshot visuals, put the label in visual.caption; for video visuals, put the description in visual.caption and the pipeline will render it as "Example Short: …" below the video.
 Never use placeholder image text such as "Alt text", "Image", or "Placeholder"; every visual alt must describe the actual visual.
 Use only the supplied published_articles URLs for blog links. These site-page links are also allowed, as relative paths or absolute mintistudio.com URLs: /pricing, /autopilot, /tools/youtube-to-shorts, /services/short-form-video-editing, /video_shorts/register. Do not invent blog URLs.
+Every source link may support only a claim that the linked page actually states. Never infer support from a URL or reuse a source for a different claim. https://support.google.com/youtube/answer/12796915 is YouTube's health-features page for licensed healthcare professionals: never label it "Create Shorts" and never use it for format or length claims. Use https://support.google.com/youtube/answer/57407 for YouTube Shorts format and length claims.
 Never claim anything about Minti Studio unless it is in minti_facts.md.
 Any third-party (competitor) pricing, features, limits, or comparison claims may ONLY use competitor_facts.md. If a competitor detail is not in competitor_facts.md, omit it; never invent or guess competitor pricing or features. You may name and compare competitors when their data is present in competitor_facts.md.
 Do not state prices for Minti Studio or competitors. Compare products on features and workflow only, and link readers to the relevant pricing page for current plan details.
@@ -3097,6 +3145,7 @@ Blocking issues regardless of total score: any price mention, including a Minti 
 For Semrush posts, 700–1,300 words is the advisory range. The register CTA may appear only once, at the end; a near-top register CTA is blocking. The fixed /autopilot and /tools/youtube-to-shorts card buttons are allowed in the single required :::cards block.
 {image_rule}
 Facts rule: flow/compare text may only describe Minti Studio features that appear in minti_facts.md. Third-party brand features, limits, or workflow claims are allowed only when they match competitor_facts.md. Any price mention is a blocking issue. Do not allow invented metrics, features, platform logos, or unverified third-party brand claims. For Autopilot, use the editor-led workflow and review-before-live description from minti_facts.md.
+Source-link rule: a link may support only a claim the linked page actually states. Treat a mismatched source label or unsupported use as blocking and give the exact replacement. https://support.google.com/youtube/answer/12796915 is the health-features page for licensed healthcare professionals; it must not be labeled "Create Shorts" or used for format/length claims. YouTube Shorts format/length claims must use https://support.google.com/youtube/answer/57407.
 Non-blocking fix: a Minti Studio section that reads as a feature list without tying features to the reader's problem.
 {doctor_rule}"""
 
@@ -3509,6 +3558,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
     conn = get_db()
     state: PipelineState | None = None
     article: dict[str, Any] | None = None
+    checks: dict[str, Any] | None = None
     try:
         topic = _pop_topic(conn, topic_id, dry_run=dry_run)
         if not topic:
@@ -3808,7 +3858,18 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
             )
             if designer_status == "skipped":
                 designer_notification_note = "designer skipped: prose changed"
+        selected_design, designer_block_repairs, designer_block_fallback = _repair_designer_blocks(
+            before_design,
+            selected_design,
+            topic,
+        )
+        if designer_block_fallback:
+            designer_status = "skipped"
+            designer_notification_note = "designer skipped: invalid block"
+            guard_note = _join_notes(guard_note, designer_notification_note) or guard_note
         article["content_md"] = selected_design
+        if designer_block_repairs:
+            article["visual_repairs"] = list(article.get("visual_repairs") or []) + designer_block_repairs
         article = _apply_post_designer_repairs(article, topic, published)
 
         checks = _code_checks(article, screenshots, published, topic)
@@ -3946,10 +4007,11 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
         return result
     except Exception as exc:
         if state and not state.dry_run:
+            failure_reason = _final_failure_reason(exc, checks)
             try:
                 fail_conn = get_db()
                 try:
-                    finish_run(fail_conn, state.run_id, status="failed", error=str(exc)[:1000])
+                    finish_run(fail_conn, state.run_id, status="failed", error=failure_reason[:1000])
                     failed_runs = fail_conn.execute(
                         "SELECT COUNT(*) FROM blog_pipeline_runs WHERE topic_id = ? AND status = 'failed'",
                         [int(state.topic["id"])],
@@ -3957,7 +4019,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                     topic_status = "failed" if int((failed_runs or [0])[0] or 0) >= 2 else "queued"
                     fail_conn.execute(
                         "UPDATE blog_topics SET status = ?, judge_reason = COALESCE(judge_reason, '') || ? WHERE id = ?",
-                        [topic_status, f"\nPipeline failed: {str(exc)[:500]}", int(state.topic["id"])],
+                        [topic_status, f"\nPipeline failed: {failure_reason[:500]}", int(state.topic["id"])],
                     )
                     fail_conn.commit()
                 finally:
@@ -3969,7 +4031,7 @@ def run_pipeline(*, topic_id: int | None = None, dry_run: bool = False) -> dict[
                     title=str(state.topic.get("title") or "Untitled topic"),
                     reviewer_score=None,
                     total_cost=str(state.run_cost),
-                    reason=str(exc)[:500],
+                    reason=failure_reason[:500],
                 )
         raise
 
