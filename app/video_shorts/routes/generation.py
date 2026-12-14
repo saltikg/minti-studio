@@ -258,6 +258,7 @@ from app.video_shorts.services.autopilot_leads import (
     _get_or_create_local_uploads_channel,
     apply_outreach_video_style,
     autopilot_leads_table_ready,
+    outreach_video_style_values,
     provision_discovery_lead_email,
 )
 from app.video_shorts.services.admin_operation_scope import (
@@ -9848,6 +9849,7 @@ def apply_short_editor_defaults_to_video_if_null(
     video_pk: int,
     force: bool = False,
     defaults_override: Optional[Dict[str, Any]] = None,
+    clear_unlocked_crop: bool = False,
 ) -> Dict[str, Any]:
     conn = get_db()
     try:
@@ -9864,6 +9866,10 @@ def apply_short_editor_defaults_to_video_if_null(
         select_columns = list(selectable)
         if "subtitle_margin_custom" in columns and "subtitle_margin_custom" not in selectable:
             select_columns.append("subtitle_margin_custom")
+        if clear_unlocked_crop:
+            for column in ("crop_locked", "user_reframed"):
+                if column in columns and column not in select_columns:
+                    select_columns.append(column)
         row = conn.execute(
             f"SELECT {', '.join(select_columns)} FROM youtube_videos WHERE id = ? AND owner_user_id = ? AND brand_id = ?",
             [int(video_pk), owner_user_id, brand_id],
@@ -9939,6 +9945,24 @@ def apply_short_editor_defaults_to_video_if_null(
                 value = json.dumps(value, sort_keys=True) if value else None
             params.append(value)
             updated_fields.append(column_name)
+        preserve_crop = bool(current_by_column.get("crop_locked") or current_by_column.get("user_reframed"))
+        if clear_unlocked_crop and not preserve_crop:
+            for column_name in (
+                "crop_x_ratio",
+                "crop_y_ratio",
+                "crop_w_ratio",
+                "crop_h_ratio",
+                "crop2_x_ratio",
+                "crop2_y_ratio",
+                "crop2_w_ratio",
+                "crop2_h_ratio",
+                "original_zoom_rect",
+            ):
+                if column_name not in columns:
+                    continue
+                assignments.append(f"{column_name} = ?")
+                params.append(None)
+                updated_fields.append(column_name)
         if not assignments:
             conn.commit()
             return {"updated": False, "fields": []}
@@ -10001,9 +10025,12 @@ def apply_autopilot_design_to_video(
     if not saved_defaults:
         if service_mode != "autopilot":
             return {"updated": False, "fields": [], "reason": "no_saved_default"}
-        saved_defaults = _clean_short_editor_default_payload(
-            {"subtitle_preset": "podcast", "enable_subscribe_overlay": False}
-        )
+        outreach_style = outreach_video_style_values()
+        saved_defaults = {
+            default_name: outreach_style[column_name]
+            for default_name, column_name in AUTO_RENDER_DESIGN_FIELD_MAP.items()
+            if column_name in outreach_style
+        }
         source = "podcast_fallback"
     result = apply_short_editor_defaults_to_video_if_null(
         owner_user_id=clean_owner,
@@ -10011,6 +10038,7 @@ def apply_autopilot_design_to_video(
         video_pk=int(video_pk),
         force=force,
         defaults_override=saved_defaults,
+        clear_unlocked_crop=source == "podcast_fallback",
     )
     result["source"] = source
     return result

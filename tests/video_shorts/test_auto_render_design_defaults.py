@@ -293,21 +293,33 @@ def test_autopilot_design_uses_saved_brand_default(monkeypatch):
 
 
 def test_autopilot_design_without_saved_default_uses_podcast_fallback(monkeypatch):
-    captured = {}
+    current = {
+        "layout_mode": "manual",
+        "crop_aspect": "landscape",
+        "crop_locked": False,
+        "user_reframed": False,
+        "crop_x_ratio": 0.217491,
+        "crop_y_ratio": 0.0,
+        "crop_w_ratio": 0.316406,
+        "crop_h_ratio": 1.0,
+    }
+    conn = _DesignDefaultsConnection(current)
     monkeypatch.setattr(generation, "get_db_readonly", lambda: _AutopilotLookupConnection([None]))
-    monkeypatch.setattr(
-        generation,
-        "apply_short_editor_defaults_to_video_if_null",
-        lambda **kwargs: captured.update(kwargs) or {"updated": True, "fields": ["subtitle_preset"]},
-    )
+    monkeypatch.setattr(generation, "get_db", lambda: conn)
+    monkeypatch.setattr(generation, "_ensure_video_crop_schema", lambda _conn: set(current))
+    monkeypatch.setattr(generation, "table_columns", lambda _conn, _table: set(current))
 
     result = generation.apply_autopilot_design_to_video(
         owner_user_id="owner-1", brand_id="brand-1", video_pk=101
     )
 
     assert result["source"] == "podcast_fallback"
-    assert captured["defaults_override"]["subtitle_preset"] == "podcast"
-    assert captured["defaults_override"]["enable_subscribe_overlay"] is False
+    assert conn.updated["layout_mode"] == "auto"
+    assert conn.updated["crop_aspect"] == "portrait"
+    assert conn.updated["crop_x_ratio"] is None
+    assert conn.updated["crop_y_ratio"] is None
+    assert conn.updated["crop_w_ratio"] is None
+    assert conn.updated["crop_h_ratio"] is None
 
 
 def test_new_self_serve_video_copies_current_brand_default(monkeypatch):

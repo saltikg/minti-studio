@@ -125,7 +125,7 @@ def _bold_pop_template() -> Dict[str, Any]:
     )
 
 
-def _bold_pop_video_style_values() -> Dict[str, Any]:
+def outreach_video_style_values() -> Dict[str, Any]:
     template = _bold_pop_template()
     return {
         "title_font_key": str(template.get("title_font_key") or "montserrat_black"),
@@ -162,7 +162,7 @@ def _stamp_bold_pop_video_style(conn, video_pk: Any) -> None:
     video_columns = table_columns(conn, "youtube_videos")
     assignments = []
     params = []
-    for column, value in _bold_pop_video_style_values().items():
+    for column, value in outreach_video_style_values().items():
         if column in video_columns:
             assignments.append(f"{column} = ?")
             params.append(value)
