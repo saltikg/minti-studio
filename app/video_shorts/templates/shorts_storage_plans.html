@@ -454,7 +454,7 @@
     {% set is_selected_plan = (plan.service_tier == autopilot_tier) if is_autopilot else (current_plan_id == plan.plan_id) %}
     {% set tier_label = plan.label %}
     {% set monthly_price = plan.price_monthly %}
-    <div class="col-sm-6 col-lg-3">
+    <div class="col-12 col-md-6 {% if is_autopilot %}col-lg-3{% else %}col-lg-4{% endif %}">
       <div class="card shadow-sm h-100 position-relative plan-card {% if is_selected_plan %}plan-card-selected{% endif %}">
         {% if is_selected_plan %}
           <div class="vs-badge vs-badge-success text-uppercase fw-semibold position-absolute top-0 start-50 translate-middle px-3 py-1 plan-badge">
