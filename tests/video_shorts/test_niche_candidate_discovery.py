@@ -341,3 +341,15 @@ def test_outreach_db_refreshes_only_activity_older_than_fourteen_days():
     by_id = {item["candidate"]["channel_id"]: item for item in candidates}
     assert by_id["UCfresh"]["needs_refresh"] is False
     assert by_id["UCstale"]["needs_refresh"] is True
+
+
+def test_outreach_db_prefilters_before_applying_candidate_cap():
+    ineligible = [_outreach_row(f"UCbad{index:018d}") for index in range(700)]
+    ineligible = [(*row[:3], 999, *row[4:]) for row in ineligible]
+    eligible = [_outreach_row(f"UCgood{index:017d}") for index in range(150)]
+    candidates = discovery._load_outreach_db_candidates(
+        _OutreachConnection(ineligible + eligible), 8, _identity(),
+        prefilter_settings={"subscriber_min": 1000, "language": "en"},
+    )
+    assert len(candidates) == discovery.MAX_OUTREACH_DB_CANDIDATES
+    assert all(item["channel"]["subscribers"] >= 1000 for item in candidates)

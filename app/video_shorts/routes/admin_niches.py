@@ -72,6 +72,10 @@ from app.video_shorts.services.niche_candidate_discovery import (
     niche_daily_youtube_cap,
     niche_daily_youtube_used,
 )
+from app.video_shorts.services.niche_seed_suggestions import (
+    SeedSuggestionError,
+    suggest_niche_seeds,
+)
 from app.video_shorts.services.niche_auditor import (
     NicheAuditError, decide_approval,
     enqueue_audit,
@@ -874,6 +878,102 @@ def admin_niche_settings():
     ensure_niche_policy(niche_id, force=True)
     flash("Niche settings updated.", "success")
     return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+
+
+@video_shorts_bp.route("/admin/niches/seeds/suggest", methods=["POST"])
+@require_admin
+def admin_niche_seed_suggest():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    if not niche_slug:
+        abort(400)
+    conn = get_db_readonly()
+    try:
+        niche = conn.execute(
+            """SELECT id,name,slug,COALESCE(anchor_channel_id,'')
+                 FROM niches WHERE slug=?""",
+            [niche_slug],
+        ).fetchone()
+    finally:
+        conn.close()
+    if not niche:
+        abort(404)
+    if not str(niche[3] or ""):
+        flash("Set and save an anchor channel before suggesting seeds.", "warning")
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+    try:
+        report = suggest_niche_seeds(niche[0])
+    except SeedSuggestionError as exc:
+        flash(str(exc), "warning")
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+    except Exception:
+        current_app.logger.exception("Could not suggest niche seeds niche=%s", niche_slug)
+        flash("Seed suggestions could not be generated.", "danger")
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+    return render_template(
+        "shorts_admin_niche_seed_suggestions.html",
+        niche={"id": niche[0], "name": str(niche[1]), "slug": str(niche[2])},
+        report=report,
+    )
+
+
+@video_shorts_bp.route("/admin/niches/seeds/add-selected", methods=["POST"])
+@require_admin
+def admin_niche_seed_add_selected():
+    niche_slug = str(request.form.get("niche") or "").strip()
+    channel_ids = list(dict.fromkeys(
+        str(item).strip() for item in request.form.getlist("channel_ids") if str(item).strip()
+    ))[:10]
+    if not niche_slug or not channel_ids:
+        flash("Select at least one suggested channel.", "warning")
+        return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="settings"))
+    conn = get_db_readonly()
+    try:
+        niche = conn.execute(
+            "SELECT id,COALESCE(owner_type,'minti') FROM niches WHERE slug=?",
+            [niche_slug],
+        ).fetchone()
+    finally:
+        conn.close()
+    if not niche:
+        abort(404)
+    if str(niche[1]) != "brand":
+        report = add_niche_channels(
+            niche_slug, channel_ids,
+            admin_reason="trusted anchor-based seed suggestion",
+            fill_missing=False,
+        )
+        added = len(report.get("resolved") or [])
+        unresolved = report.get("unresolved") or []
+    else:
+        added, unresolved = 0, []
+        admin_user_id = str((getattr(g, "vs_current_user", None) or {}).get("id") or "")
+        for channel_id in channel_ids:
+            try:
+                add_brand_niche_channel(
+                    niche_id=niche[0], channel_input=channel_id, added_by="admin",
+                    user_id=admin_user_id, enqueue_build=False,
+                )
+                added += 1
+            except Exception as exc:
+                unresolved.append(f"{channel_id}: {exc}")
+        conn = get_db_readonly()
+        try:
+            seed_count = conn.execute(
+                """SELECT COUNT(DISTINCT youtube_channel_id) FROM niche_channels
+                    WHERE niche_id=?
+                      AND snapshot_date=(SELECT MAX(snapshot_date) FROM niche_channels WHERE niche_id=?)
+                      AND COALESCE(origin,'seed')='seed'
+                      AND COALESCE(admin_exclude,FALSE)=FALSE""",
+                [niche[0], niche[0]],
+            ).fetchone()
+        finally:
+            conn.close()
+        if added and int((seed_count or [0])[0]) >= 5:
+            enqueue_niche_build(niche[0])
+    flash(f"Added {added} selected channel(s) as trusted seeds.", "success")
+    if unresolved:
+        flash("Unresolved: " + ", ".join(str(item) for item in unresolved), "warning")
+    return redirect(url_for("video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels"))
 
 
 @video_shorts_bp.route("/admin/niches/customer-access", methods=["POST"])

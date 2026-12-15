@@ -239,6 +239,7 @@ def _stored_outreach_channel(row: dict[str, Any]) -> dict[str, Any]:
 def _load_outreach_db_candidates(
     conn: Any, niche_id: Any, identity: dict[str, Any], *,
     limit: int = MAX_OUTREACH_DB_CANDIDATES, now: datetime | None = None,
+    prefilter_settings: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Return fresh/stale discovery rows without changing outreach state."""
     terms = list(dict.fromkeys(_normal(term) for term in identity.get("core_terms") or [] if _normal(term)))
@@ -302,10 +303,8 @@ def _load_outreach_db_candidates(
                        OR COALESCE(es.global_unsubscribed,FALSE)=TRUE)
            )
          ORDER BY d.last_discovered_at DESC NULLS LAST,d.id DESC
-         LIMIT ?
         """,
-        [*[f"%{term}%" for term in terms], niche_id, niche_id, niche_id, niche_id,
-         max(MAX_OUTREACH_DB_CANDIDATES * 4, int(limit))],
+        [*[f"%{term}%" for term in terms], niche_id, niche_id, niche_id, niche_id],
     ).fetchall()
     names = ["youtube_channel_id", "channel_title", "channel_description", "subscriber_count",
              "longform_last_60d", "last_upload_at", "last_discovered_at", "category",
@@ -318,6 +317,9 @@ def _load_outreach_db_candidates(
         channel_id = str(row.get("youtube_channel_id") or "").strip()
         if not channel_id or channel_id in seen or not _outreach_identity_matches(row, identity):
             continue
+        channel = _stored_outreach_channel(row)
+        if prefilter_settings and _prefilter_reason(channel, prefilter_settings, identity):
+            continue
         seen.add(channel_id)
         output.append({
             "candidate": {
@@ -325,7 +327,7 @@ def _load_outreach_db_candidates(
                 "source_details": ["stored discovery match"],
                 "attributions": [{"round": 0, "source": "outreach_db", "detail": "stored discovery match"}],
             },
-            "channel": _stored_outreach_channel(row),
+            "channel": channel,
             "needs_refresh": (_as_utc(row.get("last_discovered_at")) or datetime.min.replace(tzinfo=timezone.utc)) < cutoff,
         })
         if len(output) >= min(MAX_OUTREACH_DB_CANDIDATES, int(limit)):
@@ -1525,10 +1527,16 @@ def run_candidate_discovery(
     }
     try:
         outreach_rows: list[dict[str, Any]] = []
+        outreach_prefilter_settings = {
+            **settings,
+            "subscriber_min": max(1000, int(settings.get("subscriber_min") or 1000)),
+        }
         if member_count < settings["target_size"]:
             read = get_db_readonly()
             try:
-                outreach_rows = _load_outreach_db_candidates(read, niche_id, identity)
+                outreach_rows = _load_outreach_db_candidates(
+                    read, niche_id, identity, prefilter_settings=outreach_prefilter_settings,
+                )
             finally:
                 read.close()
         if outreach_rows:
@@ -1575,10 +1583,6 @@ def run_candidate_discovery(
 
             outreach_survivors: list[tuple[dict[str, Any], dict[str, Any]]] = []
             fresh_ids = {item["candidate"]["channel_id"] for item in fresh_rows}
-            outreach_prefilter_settings = {
-                **settings,
-                "subscriber_min": max(1000, int(settings.get("subscriber_min") or 1000)),
-            }
             for index, item in enumerate(outreach_rows, start=1):
                 candidate = item["candidate"]
                 channel_id = candidate["channel_id"]
