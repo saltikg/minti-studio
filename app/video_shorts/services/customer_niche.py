@@ -124,6 +124,10 @@ def _rank_map(
         ranked = [
             row for row in ranked
             if int(weekly_views.get(str(row.get("youtube_channel_id") or ""), 0)) > 0
+            and (
+                ranking != "reach_ratio"
+                or int(row.get("subscriber_count") or 0) >= 1_000
+            )
         ]
     return {
         str(row.get("youtube_channel_id") or ""): index
@@ -149,7 +153,8 @@ def _display_rank_row(
     subscribers = int(row.get("subscriber_count") or 0)
     views_90d = int(row.get("views_90d") or 0)
     shorts_views = int((weekly_views or {}).get(channel_id, 0))
-    reach_ratio = shorts_views / subscribers if subscribers > 0 else None
+    reach_ratio = shorts_views / subscribers if subscribers >= 1_000 else None
+    reach_percent = round(reach_ratio * 100) if reach_ratio is not None else None
     return {
         "rank": rank,
         "youtube_channel_id": channel_id,
@@ -167,7 +172,8 @@ def _display_rank_row(
         "weekly_shorts_views_display": compact_number(shorts_views),
         "reach_ratio": reach_ratio,
         "reach_ratio_display": (
-            f"{round(reach_ratio * 100):d}%" if reach_ratio is not None else "—"
+            ">999%" if reach_percent is not None and reach_percent > 999
+            else f"{reach_percent:d}%" if reach_percent is not None else "—"
         ),
         "rank_change_display": _rank_change_display(rank, previous_rank, has_previous),
         "best_views_per_subscriber": False,

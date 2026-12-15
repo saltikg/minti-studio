@@ -21,9 +21,9 @@ class _CustomerConnection:
 
 def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     rows = [
-        {"youtube_channel_id": "UC-B", "title": "Source B", "subscriber_count": 300},
-        {"youtube_channel_id": "UC-A", "title": "Publishing A", "subscriber_count": 200},
-        {"youtube_channel_id": "UC-C", "title": "Source C", "subscriber_count": 100},
+        {"youtube_channel_id": "UC-B", "title": "Source B", "subscriber_count": 3_000},
+        {"youtube_channel_id": "UC-A", "title": "Publishing A", "subscriber_count": 2_000},
+        {"youtube_channel_id": "UC-C", "title": "Source C", "subscriber_count": 1_000},
     ]
     monkeypatch.setattr(
         customer_niche, "load_niche_snapshot",
@@ -127,12 +127,25 @@ def test_weekly_and_reach_rank_maps_leave_zero_view_channels_unranked():
         {"youtube_channel_id": "A", "title": "Alpha", "subscriber_count": 1_000},
         {"youtube_channel_id": "B", "title": "Beta", "subscriber_count": 500},
         {"youtube_channel_id": "C", "title": "Gamma", "subscriber_count": 2_000},
+        {"youtube_channel_id": "D", "title": "Delta", "subscriber_count": 999},
     ]
-    views = {"A": 100, "B": 0, "C": 50}
+    views = {"A": 100, "B": 0, "C": 50, "D": 500}
 
-    assert customer_niche._rank_map(rows, "weekly_views", views) == {"A": 1, "C": 2}
+    assert customer_niche._rank_map(rows, "weekly_views", views) == {"D": 1, "A": 2, "C": 3}
     assert customer_niche._rank_map(rows, "reach_ratio", views) == {"A": 1, "C": 2}
-    assert customer_niche._rank_map(rows, "subscribers", views) == {"C": 1, "A": 2, "B": 3}
+    assert customer_niche._rank_map(rows, "subscribers", views) == {
+        "C": 1, "A": 2, "D": 3, "B": 4,
+    }
+
+    unavailable = customer_niche._display_rank_row(
+        rows[-1], 1, set(), weekly_views=views,
+    )
+    assert unavailable["reach_ratio"] is None
+    assert unavailable["reach_ratio_display"] == "—"
+    capped = customer_niche._display_rank_row(
+        rows[0], 1, set(), weekly_views={"A": 10_000},
+    )
+    assert capped["reach_ratio_display"] == ">999%"
 
 
 def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
@@ -170,7 +183,11 @@ def test_customer_niche_template_has_three_ranking_options_and_new_columns():
     assert 'data-rank-sort="reach_ratio"' in template
     assert 'data-rank-sort="subscribers"' in template
     assert "No Shorts this week — post one to get ranked" in template
-    assert "Views on Shorts published in the latest full week (Mon–Sun)" in template
+    assert "Shorts views · {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}" in template
+    assert "Views so far on Shorts published that week" in template
+    assert "channels posted Shorts that week" in template
+    assert "Reach unavailable · under 1,000 subscribers" in template
+    assert "reachPercent>999?'>999%'" in template
 
 
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():
