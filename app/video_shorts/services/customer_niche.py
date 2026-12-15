@@ -116,6 +116,21 @@ def _rank_pool(
     return sorted(rows, key=values)
 
 
+def _rank_map(
+    rows: list[dict[str, Any]], ranking: str, weekly_views: dict[str, int],
+) -> dict[str, int]:
+    ranked = _rank_pool(rows, ranking, weekly_views)
+    if ranking != "subscribers":
+        ranked = [
+            row for row in ranked
+            if int(weekly_views.get(str(row.get("youtube_channel_id") or ""), 0)) > 0
+        ]
+    return {
+        str(row.get("youtube_channel_id") or ""): index
+        for index, row in enumerate(ranked, start=1)
+    }
+
+
 def _rank_change_display(rank: int, previous_rank: int | None, has_previous: bool) -> str:
     if not has_previous:
         return "—"
@@ -152,7 +167,7 @@ def _display_rank_row(
         "weekly_shorts_views_display": compact_number(shorts_views),
         "reach_ratio": reach_ratio,
         "reach_ratio_display": (
-            f"{reach_ratio:.3f}".rstrip("0").rstrip(".") if reach_ratio is not None else "—"
+            f"{round(reach_ratio * 100):d}%" if reach_ratio is not None else "—"
         ),
         "rank_change_display": _rank_change_display(rank, previous_rank, has_previous),
         "best_views_per_subscriber": False,
@@ -353,12 +368,31 @@ def load_customer_niche_page(
             previous_snapshot_found = True
     except Exception:
         previous_pool = subscriber_pool
-    has_previous = previous_snapshot_found if ranking == "subscribers" else previous_views is not None
-    previous_ranked = _rank_pool(previous_pool, ranking, previous_views or {})
-    previous_ranks = {
-        str(row.get("youtube_channel_id") or ""): index
-        for index, row in enumerate(previous_ranked, start=1)
-    } if has_previous else {}
+    current_rank_maps = {
+        key: _rank_map(subscriber_pool, key, weekly_views)
+        for key, _label in RANKING_OPTIONS
+    }
+    previous_rank_maps = {
+        "weekly_views": (
+            _rank_map(previous_pool, "weekly_views", previous_views or {})
+            if previous_views is not None else {}
+        ),
+        "reach_ratio": (
+            _rank_map(previous_pool, "reach_ratio", previous_views or {})
+            if previous_views is not None else {}
+        ),
+        "subscribers": (
+            _rank_map(previous_pool, "subscribers", previous_views or {})
+            if previous_snapshot_found else {}
+        ),
+    }
+    has_previous_by_ranking = {
+        "weekly_views": previous_views is not None,
+        "reach_ratio": previous_views is not None,
+        "subscribers": previous_snapshot_found,
+    }
+    has_previous = has_previous_by_ranking[ranking]
+    previous_ranks = previous_rank_maps[ranking]
     ranked_pool = _rank_pool(subscriber_pool, ranking, weekly_views)
     ranked_rows = []
     for rank, row in enumerate(ranked_pool, start=1):
@@ -369,6 +403,22 @@ def load_customer_niche_page(
             previous_rank=previous_ranks.get(channel_id),
             has_previous=has_previous,
         ))
+        display_row = ranked_rows[-1]
+        display_row["rank_by"] = {
+            key: current_rank_maps[key].get(channel_id)
+            for key, _label in RANKING_OPTIONS
+        }
+        display_row["rank_change_by"] = {}
+        for key, _label in RANKING_OPTIONS:
+            current_rank = current_rank_maps[key].get(channel_id)
+            display_row["rank_change_by"][key] = (
+                _rank_change_display(
+                    current_rank,
+                    previous_rank_maps[key].get(channel_id),
+                    has_previous_by_ranking[key],
+                )
+                if current_rank is not None else "—"
+            )
     peer_count = sum(
         str(row.get("youtube_channel_id") or "") not in own_channel_ids
         for row in subscriber_pool
@@ -475,6 +525,8 @@ def load_customer_niche_page(
         "ranking_options": [
             {"key": key, "label": label} for key, label in RANKING_OPTIONS
         ],
+        "ranking_rows": ranked_rows,
+        "show_weekly_change": previous_views is not None,
         "as_of": as_of,
         "as_of_display": _date_display(as_of or build.get("completed_at")),
         "place": place,

@@ -55,6 +55,12 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     own_row = next(row for row in page["place"]["neighbors"] if row.get("is_you"))
     assert own_row["rank_change_display"] == "↑1"
     assert [row["youtube_channel_id"] for row in page["place"]["neighbors"] if row["is_you"]] == ["UC-A"]
+    client_own = next(row for row in page["ranking_rows"] if row["is_you"])
+    assert client_own["rank_by"] == {
+        "weekly_views": 1, "reach_ratio": 1, "subscribers": 2,
+    }
+    assert client_own["rank_change_by"]["weekly_views"] == "↑1"
+    assert page["show_weekly_change"] is True
 
 
 def test_compact_number():
@@ -109,11 +115,24 @@ def test_ranking_modes_and_weekly_change_follow_selected_metric():
         rows[0], 2, {"A"}, weekly_views=views, previous_rank=4, has_previous=True,
     )
     assert display["weekly_shorts_views_display"] == "100"
-    assert display["reach_ratio_display"] == "0.1"
+    assert display["reach_ratio_display"] == "10%"
     assert display["rank_change_display"] == "↑2"
     assert customer_niche._rank_change_display(4, 2, True) == "↓2"
     assert customer_niche._rank_change_display(2, None, True) == "New"
     assert customer_niche._rank_change_display(2, None, False) == "—"
+
+
+def test_weekly_and_reach_rank_maps_leave_zero_view_channels_unranked():
+    rows = [
+        {"youtube_channel_id": "A", "title": "Alpha", "subscriber_count": 1_000},
+        {"youtube_channel_id": "B", "title": "Beta", "subscriber_count": 500},
+        {"youtube_channel_id": "C", "title": "Gamma", "subscriber_count": 2_000},
+    ]
+    views = {"A": 100, "B": 0, "C": 50}
+
+    assert customer_niche._rank_map(rows, "weekly_views", views) == {"A": 1, "C": 2}
+    assert customer_niche._rank_map(rows, "reach_ratio", views) == {"A": 1, "C": 2}
+    assert customer_niche._rank_map(rows, "subscribers", views) == {"C": 1, "A": 2, "B": 3}
 
 
 def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
@@ -142,10 +161,16 @@ def test_customer_niche_template_has_three_ranking_options_and_new_columns():
     template = Path("app/video_shorts/templates/customer_niche.html").read_text(encoding="utf-8")
 
     assert "This week's Shorts views" in template
-    assert "Reach ratio" in template
+    assert ">Reach <" in template
     assert "Subscribers" in template
     assert "Weekly change" in template
     assert "Views (90d)" not in template
+    assert "Rank by" not in template
+    assert 'data-rank-sort="weekly_views"' in template
+    assert 'data-rank-sort="reach_ratio"' in template
+    assert 'data-rank-sort="subscribers"' in template
+    assert "No Shorts this week — post one to get ranked" in template
+    assert "Views on Shorts published in the latest full week (Mon–Sun)" in template
 
 
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():
@@ -292,5 +317,6 @@ def test_niche_uses_expected_empty_cohort_and_counts_only_peers(monkeypatch):
     assert page["cohort_end_display"] == "Nov 15"
     assert page["early_start_display"] == "Nov 16"
     assert page["as_of_display"] == "Nov 28, 2026"
+    assert page["show_weekly_change"] is False
     own = next(channel for channel in page["managed_channels"] if channel["is_own"])
     assert own["added_by_label"] == "Your channel"

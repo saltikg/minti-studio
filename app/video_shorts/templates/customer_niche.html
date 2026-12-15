@@ -12,12 +12,21 @@
   .customer-niche-page .customer-niche-place-head { align-items:baseline; display:flex; flex-wrap:wrap; gap:10px; margin-bottom:18px; }
   .customer-niche-page .customer-niche-place-head h2 { font-size:22px; margin:0; }
   .customer-niche-page .customer-niche-rank { color:#5EEAD4; font-size:44px; font-variant-numeric:tabular-nums; font-weight:850; letter-spacing:-.06em; line-height:1; }
+  .customer-niche-page .customer-niche-rank.is-unranked { font-size:1rem; letter-spacing:0; line-height:1.3; }
   .customer-niche-page .customer-niche-rank-total { color:#A9B4C0; font-size:16px; }
-  .customer-niche-page .customer-niche-rank-select { margin-left:auto; min-width:230px; }
   .customer-niche-page .customer-niche-rank-change { font-weight:800; white-space:nowrap; }
+  .customer-niche-page .customer-niche-rank-change.is-up { color:#4ADE80; }
+  .customer-niche-page .customer-niche-rank-change.is-down { color:#F87171; }
+  .customer-niche-page .customer-niche-rank-context { color:#A9B4C0; flex-basis:100%; font-size:.78rem; margin-left:calc(22px + 10px); }
   .customer-niche-page .customer-niche-info { align-items:center; background:transparent; border:1px solid rgba(169,180,192,.45); border-radius:50%; color:#A9B4C0; display:inline-flex; font-size:11px; height:19px; justify-content:center; padding:0; width:19px; }
   .customer-niche-page .customer-niche-table { --bs-table-bg: transparent; --bs-table-color: #E8EDF2; --bs-table-border-color: rgba(255,255,255,.1); color: #E8EDF2; margin-bottom: 0; }
   .customer-niche-page .customer-niche-table th { background: rgba(255,255,255,.025) !important; color: #A9B4C0; font-size: .76rem; letter-spacing: .04em; text-transform: uppercase; }
+  .customer-niche-page .customer-niche-sort { background:none; border:0; color:inherit; font:inherit; letter-spacing:inherit; padding:0; text-transform:inherit; }
+  .customer-niche-page .customer-niche-sort:hover, .customer-niche-page .customer-niche-sort:focus-visible { color:#E8EDF2; }
+  .customer-niche-page th.is-active-sort { background:rgba(45,212,191,.1) !important; color:#5EEAD4; }
+  .customer-niche-page .customer-niche-sort-arrow { display:none; }
+  .customer-niche-page th.is-active-sort .customer-niche-sort-arrow { display:inline; }
+  .customer-niche-page .customer-niche-header-info { color:#64748B; cursor:help; font-size:.72rem; margin-left:3px; }
   .customer-niche-page .customer-niche-table td { background: transparent !important; color: #E8EDF2; }
   .customer-niche-page .customer-niche-table td, .customer-niche-page .customer-niche-table th { border-color: rgba(255,255,255,.1); padding: .8rem .75rem; vertical-align: middle; }
   .customer-niche-page .customer-niche-table .num { font-variant-numeric:tabular-nums; text-align:right; }
@@ -26,6 +35,7 @@
   .customer-niche-page .customer-niche-table tr.is-you td:nth-child(3) { font-weight:850; }
   .customer-niche-page .customer-niche-you-pill { background:rgba(45,212,191,.16); border:1px solid rgba(45,212,191,.3); border-radius:999px; color:#99f6e4; font-size:10px; font-weight:800; margin-left:6px; padding:3px 7px; }
   .customer-niche-page .customer-niche-divider td { border:0; padding:8px .75rem; }
+  .customer-niche-page .customer-niche-no-shorts td { border-top:1px solid rgba(169,180,192,.3); color:#94A3B8; font-size:.74rem; font-weight:750; letter-spacing:.06em; padding-bottom:6px; padding-top:14px; text-transform:uppercase; }
   .customer-niche-page .customer-niche-divider-mark { color:#64748B; font-size:18px; text-align:center; }
   .customer-niche-page .customer-niche-gap-dots { align-items:center; display:flex; flex-wrap:wrap; gap:6px; min-height:20px; }
   .customer-niche-page .customer-niche-gap-dot { background:#64748B; border-radius:50%; display:block; height:7px; opacity:.6; width:7px; }
@@ -85,22 +95,21 @@
   <section class="card shadow-sm vs-card mb-4">
     <div class="card-body p-4">
       {% if niche_page.place %}
-        <div class="customer-niche-place-head">
+        <div class="customer-niche-place-head" id="customerNichePlace">
           <h2 class="customer-niche-section-title">Your place</h2>
-          <div class="customer-niche-rank">#{{ niche_page.place.rank }}</div>
-          <div class="customer-niche-rank-total">of {{ niche_page.place.total }}</div>
+          <div class="customer-niche-rank" data-niche-rank>#{{ niche_page.place.rank }}</div>
+          <div class="customer-niche-rank-total" data-niche-rank-total>of {{ niche_page.place.total }}</div>
           {% if not niche_admin_operation %}<button class="customer-niche-info" type="button" data-bs-toggle="popover" data-bs-trigger="hover focus" data-bs-html="true" data-bs-content="Creators in your niche are hand-picked by Minti editors.<br><button type='button' class='btn btn-link btn-sm p-0 mt-1' data-bs-toggle='modal' data-bs-target='#suggestChannelModal'>Know one we missed? Suggest a channel →</button>" aria-label="About your niche ranking">i</button>{% endif %}
-          <label class="customer-niche-rank-select customer-niche-muted small">Rank by
-            <select class="form-select form-select-sm mt-1" aria-label="Choose niche ranking" onchange="const url=new URL(window.location.href);url.searchParams.set('ranking',this.value);window.location.assign(url.toString())">{% for option in niche_page.ranking_options %}<option value="{{ option.key }}" {% if option.key == niche_page.ranking %}selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
-          </label>
+          <div class="customer-niche-rank-context" data-niche-rank-context>by this week's Shorts views</div>
         </div>
         <div class="table-responsive mb-3">
-          <table class="table customer-niche-table">
-            <thead><tr><th>Rank</th><th>Creator</th><th class="text-end">This week's Shorts views</th><th class="text-end">Reach ratio</th><th class="text-end">Subscribers</th><th class="text-end">Weekly change</th></tr></thead>
-            <tbody>{% for row in niche_page.place.neighbors %}{% if row.is_divider %}<tr class="customer-niche-divider" title="{{ row.hidden_channels }} creators (#{{ row.hidden_start }}–#{{ row.hidden_end }})"><td class="customer-niche-divider-mark">⋮</td><td colspan="5"><div class="customer-niche-gap-dots">{% for _ in range(row.dot_count) %}<span class="customer-niche-gap-dot"></span>{% endfor %}</div></td></tr>{% else %}<tr class="{% if row.is_you %}is-you{% endif %}"><td class="num">#{{ row.rank }}</td><td>{{ row.channel_name }}{% if row.is_you %}<span class="customer-niche-you-pill">You</span>{% endif %}</td><td class="num">{{ row.weekly_shorts_views_display }}</td><td class="num">{{ row.reach_ratio_display }}</td><td class="num">{{ row.subscribers_display }}</td><td class="num customer-niche-rank-change">{{ row.rank_change_display }}</td></tr>{% endif %}{% endfor %}</tbody>
+          <table class="table customer-niche-table" id="customerNicheRankingTable">
+            <thead><tr><th>Rank</th><th>Creator</th><th class="text-end is-active-sort" data-rank-heading="weekly_views"><button class="customer-niche-sort" type="button" data-rank-sort="weekly_views">This week's Shorts views <span class="customer-niche-sort-arrow">▼</span></button><span class="customer-niche-header-info" tabindex="0" title="Views on Shorts published in the latest full week (Mon–Sun)">ⓘ</span></th><th class="text-end" data-rank-heading="reach_ratio"><button class="customer-niche-sort" type="button" data-rank-sort="reach_ratio">Reach <span class="customer-niche-sort-arrow">▼</span></button><span class="customer-niche-header-info" tabindex="0" title="This week's Shorts views as % of subscribers — how far beyond their audience a channel reached">ⓘ</span></th><th class="text-end" data-rank-heading="subscribers"><button class="customer-niche-sort" type="button" data-rank-sort="subscribers">Subscribers <span class="customer-niche-sort-arrow">▼</span></button><span class="customer-niche-header-info" tabindex="0" title="Current subscribers">ⓘ</span></th><th class="text-end" data-weekly-change-column {% if not niche_page.show_weekly_change %}hidden{% endif %}>Weekly change</th></tr></thead>
+            <tbody data-niche-ranking-body></tbody>
           </table>
         </div>
-        <div class="customer-niche-place-foot">Your place is ranked by {{ niche_page.ranking_label }}. Reach ratio = this week's Shorts views ÷ subscribers.</div>
+        <div class="customer-niche-place-foot">Click a metric to re-rank. Reach is this week's Shorts views as a percentage of subscribers.</div>
+        <script type="application/json" id="customerNicheRankingData">{{ niche_page.ranking_rows | tojson }}</script>
       {% elif not niche_page.publishing_channel_id %}
         <p class="customer-niche-muted mb-0">Connect your YouTube channel to see your rank.</p>
       {% else %}
@@ -249,6 +258,26 @@
 <script>
 document.addEventListener('DOMContentLoaded',function(){
 document.querySelectorAll('[data-bs-toggle="popover"]').forEach(function(element){new bootstrap.Popover(element,{sanitize:false})});
+var rankingData=document.getElementById('customerNicheRankingData');
+var rankingBody=document.querySelector('[data-niche-ranking-body]');
+if(rankingData&&rankingBody){
+var rankingRows=JSON.parse(rankingData.textContent||'[]');
+var showWeeklyChange={{ niche_page.show_weekly_change | tojson }};
+var rankingLabels={weekly_views:"by this week's Shorts views",reach_ratio:'by reach',subscribers:'by subscribers'};
+var metricValue=function(row,metric){if(metric==='subscribers')return Number(row.subscribers||0);if(metric==='reach_ratio')return Number(row.reach_ratio||0);return Number(row.weekly_shorts_views||0)};
+var sortRows=function(rows,metric){return rows.slice().sort(function(a,b){return metricValue(b,metric)-metricValue(a,metric)||Number(b.weekly_shorts_views||0)-Number(a.weekly_shorts_views||0)||Number(b.subscribers||0)-Number(a.subscribers||0)||String(a.channel_name||'').localeCompare(String(b.channel_name||''))})};
+var condensed=function(rows,ownId,fallbackCount){if(!rows.length)return[];var ownIndex=rows.findIndex(function(row){return row.youtube_channel_id===ownId});var indexes=new Set([0]);if(ownIndex>=0){for(var offset=-2;offset<=2;offset+=1){if(ownIndex+offset>=0&&ownIndex+offset<rows.length)indexes.add(ownIndex+offset)}if(ownIndex+10<rows.length)indexes.add(ownIndex+10)}else{for(var index=0;index<Math.min(fallbackCount,rows.length);index+=1)indexes.add(index)}var selected=Array.from(indexes).sort(function(a,b){return a-b});var output=[];var previous=null;selected.forEach(function(index){if(previous!==null&&index-previous>1)output.push({kind:'gap',hidden:index-previous-1});output.push({kind:'row',row:rows[index]});previous=index});return output};
+var appendCell=function(tr,text,className){var td=document.createElement('td');td.textContent=text;if(className)td.className=className;tr.appendChild(td);return td};
+var renderRanking=function(metric){
+document.querySelectorAll('[data-rank-heading]').forEach(function(th){th.classList.toggle('is-active-sort',th.dataset.rankHeading===metric)});
+var sorted=sortRows(rankingRows,metric);var ranked=metric==='subscribers'?sorted:sorted.filter(function(row){return Number(row.weekly_shorts_views||0)>0});var unranked=metric==='subscribers'?[]:sorted.filter(function(row){return Number(row.weekly_shorts_views||0)===0});ranked.forEach(function(row,index){row._rank=index+1});unranked.forEach(function(row){row._rank=null});
+var own=sorted.find(function(row){return row.is_you})||null;var ownId=own?own.youtube_channel_id:'';var items=condensed(ranked,ownId,1);if(unranked.length){items.push({kind:'no-shorts'});items=items.concat(condensed(unranked,ownId,2))}
+rankingBody.replaceChildren();var columns=showWeeklyChange?6:5;
+items.forEach(function(item){var tr=document.createElement('tr');if(item.kind==='gap'){tr.className='customer-niche-divider';appendCell(tr,'⋮','customer-niche-divider-mark');var gap=appendCell(tr,'');gap.colSpan=columns-1;gap.className='customer-niche-muted small';gap.textContent=item.hidden+' channels';rankingBody.appendChild(tr);return}if(item.kind==='no-shorts'){tr.className='customer-niche-no-shorts';var label=appendCell(tr,'No Shorts this week');label.colSpan=columns;rankingBody.appendChild(tr);return}var row=item.row;if(row.is_you)tr.classList.add('is-you');appendCell(tr,row._rank?'#'+row._rank:'—','num');var creator=appendCell(tr,row.channel_name||'Untitled channel');if(row.is_you){var you=document.createElement('span');you.className='customer-niche-you-pill';you.textContent='You';creator.appendChild(you)}appendCell(tr,row.weekly_shorts_views_display||'0','num');appendCell(tr,Number(row.subscribers||0)>0?Math.round(Number(row.reach_ratio||0)*100)+'%':'—','num');appendCell(tr,row.subscribers_display||'—','num');if(showWeeklyChange){var change=(row.rank_change_by||{})[metric]||'—';var changeCell=appendCell(tr,change,'num customer-niche-rank-change');if(change.startsWith('↑'))changeCell.classList.add('is-up');if(change.startsWith('↓'))changeCell.classList.add('is-down')}rankingBody.appendChild(tr)});
+var rankValue=document.querySelector('[data-niche-rank]');var rankTotal=document.querySelector('[data-niche-rank-total]');var rankContext=document.querySelector('[data-niche-rank-context]');if(own&&metric!=='subscribers'&&Number(own.weekly_shorts_views||0)===0){rankValue.textContent='No Shorts this week — post one to get ranked';rankValue.classList.add('is-unranked');rankTotal.textContent=ranked.length+' ranked channels'}else if(own){rankValue.textContent='#'+own._rank;rankValue.classList.remove('is-unranked');rankTotal.textContent='of '+ranked.length}if(rankContext)rankContext.textContent=rankingLabels[metric];
+};
+document.querySelectorAll('[data-rank-sort]').forEach(function(button){button.addEventListener('click',function(){renderRanking(button.dataset.rankSort)})});renderRanking('weekly_views');
+}
 document.querySelectorAll('[data-niche-tab]').forEach(function(button){button.addEventListener('click',function(){var section=button.closest('.vs-card');section.querySelectorAll('[data-niche-tab]').forEach(function(item){var active=item===button;item.classList.toggle('is-active',active);item.setAttribute('aria-selected',String(active))});section.querySelectorAll('[data-niche-panel]').forEach(function(panel){panel.hidden=panel.dataset.nichePanel!==button.dataset.nicheTab})})});
 document.querySelectorAll('[data-recent-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-recent-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-recent-panel]').forEach(function(panel){panel.hidden=panel.dataset.recentPanel!==button.dataset.recentTab})})});
 document.querySelectorAll('[data-recent-expand]').forEach(function(button){button.addEventListener('click',function(){var panel=button.closest('[data-recent-panel]');var expanded=button.getAttribute('aria-expanded')==='true';panel.querySelectorAll('[data-recent-extra]').forEach(function(row){row.hidden=expanded});button.setAttribute('aria-expanded',String(!expanded));button.textContent=expanded?'Show all ('+button.dataset.total+')':'Show less'})});
