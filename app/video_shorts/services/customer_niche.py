@@ -34,8 +34,8 @@ from app.video_shorts.services.brand_owned_niches import niche_build_status
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 RANKING_OPTIONS = (
-    ("weekly_views", "This week's Shorts views"),
-    ("reach_ratio", "Reach ratio"),
+    ("weekly_views", "Shorts views"),
+    ("reach_ratio", "Views / sub"),
     ("subscribers", "Subscribers"),
 )
 
@@ -154,7 +154,6 @@ def _display_rank_row(
     views_90d = int(row.get("views_90d") or 0)
     shorts_views = int((weekly_views or {}).get(channel_id, 0))
     reach_ratio = shorts_views / subscribers if subscribers >= 1_000 else None
-    reach_percent = round(reach_ratio * 100) if reach_ratio is not None else None
     return {
         "rank": rank,
         "youtube_channel_id": channel_id,
@@ -172,8 +171,8 @@ def _display_rank_row(
         "weekly_shorts_views_display": compact_number(shorts_views),
         "reach_ratio": reach_ratio,
         "reach_ratio_display": (
-            ">999%" if reach_percent is not None and reach_percent > 999
-            else f"{reach_percent:d}%" if reach_percent is not None else "—"
+            "<0.1×" if reach_ratio is not None and 0 < reach_ratio < 0.1
+            else f"{reach_ratio:.1f}×" if reach_ratio is not None else "—"
         ),
         "rank_change_display": _rank_change_display(rank, previous_rank, has_previous),
         "best_views_per_subscriber": False,

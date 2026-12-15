@@ -116,7 +116,7 @@ def test_ranking_modes_and_weekly_change_follow_selected_metric():
         rows[0], 2, {"A"}, weekly_views=views, previous_rank=4, has_previous=True,
     )
     assert display["weekly_shorts_views_display"] == "100"
-    assert display["reach_ratio_display"] == "10%"
+    assert display["reach_ratio_display"] == "0.1×"
     assert display["rank_change_display"] == "↑2"
     assert customer_niche._rank_change_display(4, 2, True) == "↓2"
     assert customer_niche._rank_change_display(2, None, True) == "New"
@@ -143,10 +143,14 @@ def test_weekly_and_reach_rank_maps_leave_zero_view_channels_unranked():
     )
     assert unavailable["reach_ratio"] is None
     assert unavailable["reach_ratio_display"] == "—"
-    capped = customer_niche._display_rank_row(
-        rows[0], 1, set(), weekly_views={"A": 10_000},
+    multiplier = customer_niche._display_rank_row(
+        rows[0], 1, set(), weekly_views={"A": 4_120},
     )
-    assert capped["reach_ratio_display"] == ">999%"
+    assert multiplier["reach_ratio_display"] == "4.1×"
+    tiny = customer_niche._display_rank_row(
+        rows[0], 1, set(), weekly_views={"A": 10},
+    )
+    assert tiny["reach_ratio_display"] == "<0.1×"
 
 
 def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
@@ -187,6 +191,15 @@ def test_customer_niche_template_has_segmented_ranking_and_four_columns():
     assert 'data-rank-sort="weekly_views"' in template
     assert 'data-rank-sort="reach_ratio"' in template
     assert 'data-rank-sort="subscribers"' in template
+    assert "<span>Shorts views</span>" in template
+    assert "<span>Views / sub</span>" in template
+    assert "metricLabels={weekly_views:'Shorts views',reach_ratio:'Views / sub',subscribers:'Subscribers'}" in template
+    assert "Views on Shorts posted {{ niche_page.cohort_start_display }} – {{ niche_page.cohort_end_display }}" in template
+    assert "Shorts views that week ÷ subscribers. 2× means twice as many views as subscribers." in template
+    assert 'title="Current subscribers"' in template
+    assert "Reach" not in template
+    assert "reachPercent" not in template
+    assert "+'%'" not in template
     assert "No Shorts that week" in template
     assert '<th>Rank</th><th>Creator</th><th class="text-end" data-niche-metric-heading>Views</th><th class="text-end">Change</th>' in template
     assert "customer-niche-place-foot" not in template
@@ -196,7 +209,7 @@ def test_customer_niche_template_has_segmented_ranking_and_four_columns():
     assert "ownIndex+6" in template
     assert "channels had no Shorts" in template
     assert "https://youtube.com/channel/" in template
-    assert "reachPercent>999?'>999%'" in template
+    assert "ratio>0&&ratio<0.1?'<0.1×':ratio.toFixed(1)+'×'" in template
     assert '<a class="customer-niche-short" href="{{ card.url }}" target="_blank"' in template
 
 
