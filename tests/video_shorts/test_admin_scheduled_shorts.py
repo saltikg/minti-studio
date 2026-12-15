@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import duckdb
@@ -519,6 +520,19 @@ def test_customer_workspace_has_tenant_filtered_scheduled_link():
 
     assert "url_for('video_shorts_bp.admin_scheduled_shorts', brand=customer.brand_id)" in template
     assert ">Scheduled</a>" in template
+
+
+def test_customer_workspace_has_customer_and_admin_niche_links():
+    template = Path(
+        "app/video_shorts/templates/shorts_admin_customer_workspace.html",
+    ).read_text(encoding="utf-8")
+
+    assert "customer_niche.customer_url" in template
+    assert "Your Niche" in template
+    assert "customer_niche.access_label" in template
+    assert "customer_niche.admin_url" in template
+    assert "Niche admin" in template
+    assert "No niche" in template
 
 
 class _ReadOnlyResult:

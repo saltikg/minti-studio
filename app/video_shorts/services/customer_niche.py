@@ -13,6 +13,7 @@ from app.video_shorts.services.niche_outliers import (
     customer_visible_outlier_rows,
     list_niche_cohorts,
     load_latest_niche_outliers,
+    load_weekly_channel_short_views,
     niche_signal_windows,
     _whole_percentile,
 )
@@ -32,6 +33,11 @@ from app.video_shorts.services.brand_owned_niches import niche_build_status
 
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
+RANKING_OPTIONS = (
+    ("weekly_views", "This week's Shorts views"),
+    ("reach_ratio", "Reach ratio"),
+    ("subscribers", "Subscribers"),
+)
 
 
 def compact_number(value: Any) -> str:
@@ -91,10 +97,44 @@ def _ranked_pool(rows: list[dict[str, Any]], niche: dict[str, Any]) -> list[dict
     )
 
 
-def _display_rank_row(row: dict[str, Any], rank: int, own_channel_ids: set[str]) -> dict[str, Any]:
+def _ranking_key(value: Any) -> str:
+    key = str(value or "weekly_views").strip().lower()
+    return key if key in {item[0] for item in RANKING_OPTIONS} else "weekly_views"
+
+
+def _rank_pool(
+    rows: list[dict[str, Any]], ranking: str, weekly_views: dict[str, int],
+) -> list[dict[str, Any]]:
+    def values(row: dict[str, Any]) -> tuple[Any, ...]:
+        channel_id = str(row.get("youtube_channel_id") or "")
+        subscribers = int(row.get("subscriber_count") or 0)
+        views = int(weekly_views.get(channel_id, 0))
+        ratio = views / subscribers if subscribers > 0 else 0.0
+        primary = subscribers if ranking == "subscribers" else ratio if ranking == "reach_ratio" else views
+        return (-primary, -views, -subscribers, str(row.get("title") or "").lower())
+
+    return sorted(rows, key=values)
+
+
+def _rank_change_display(rank: int, previous_rank: int | None, has_previous: bool) -> str:
+    if not has_previous:
+        return "—"
+    if previous_rank is None:
+        return "New"
+    change = int(previous_rank) - int(rank)
+    return f"↑{change}" if change > 0 else f"↓{abs(change)}" if change < 0 else "—"
+
+
+def _display_rank_row(
+    row: dict[str, Any], rank: int, own_channel_ids: set[str], *,
+    weekly_views: dict[str, int] | None = None,
+    previous_rank: int | None = None, has_previous: bool = False,
+) -> dict[str, Any]:
     channel_id = str(row.get("youtube_channel_id") or "")
     subscribers = int(row.get("subscriber_count") or 0)
     views_90d = int(row.get("views_90d") or 0)
+    shorts_views = int((weekly_views or {}).get(channel_id, 0))
+    reach_ratio = shorts_views / subscribers if subscribers > 0 else None
     return {
         "rank": rank,
         "youtube_channel_id": channel_id,
@@ -108,6 +148,13 @@ def _display_rank_row(row: dict[str, Any], rank: int, own_channel_ids: set[str])
             f"{views_90d / subscribers:.1f}".rstrip("0").rstrip(".")
             if subscribers > 0 and views_90d > 0 else "—"
         ),
+        "weekly_shorts_views": shorts_views,
+        "weekly_shorts_views_display": compact_number(shorts_views),
+        "reach_ratio": reach_ratio,
+        "reach_ratio_display": (
+            f"{reach_ratio:.3f}".rstrip("0").rstrip(".") if reach_ratio is not None else "—"
+        ),
+        "rank_change_display": _rank_change_display(rank, previous_rank, has_previous),
         "best_views_per_subscriber": False,
         "is_you": channel_id in own_channel_ids,
     }
@@ -241,16 +288,19 @@ def load_customer_niche_page(
     owner_user_id: str,
     brand_id: str,
     cohort_start: str = "",
+    ranking: str = "weekly_views",
+    include_hidden: bool = False,
 ) -> dict[str, Any] | None:
+    status_clause = "" if include_hidden else "AND COALESCE(n.status,'active')='active'"
     brand = conn.execute(
-        """
+        f"""
         SELECT CAST(b.id AS VARCHAR), b.name, n.id, n.slug, n.name,
                COALESCE(n.owner_type,'minti'),CAST(n.owner_brand_id AS VARCHAR)
         FROM shorts_brands b
         JOIN niches n ON n.id = b.niche_id
         WHERE CAST(b.id AS VARCHAR) = CAST(? AS VARCHAR)
           AND CAST(b.owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)
-          AND COALESCE(n.status,'active')='active'
+          {status_clause}
         LIMIT 1
         """,
         [brand_id, owner_user_id],
@@ -260,21 +310,68 @@ def load_customer_niche_page(
     niche, snapshot_rows = load_niche_snapshot(conn, str(brand[3]))
     if not niche:
         return None
-    ranked_pool = _ranked_pool(snapshot_rows, niche)
+    subscriber_pool = _ranked_pool(snapshot_rows, niche)
     owner_type = str((brand[5] if len(brand) > 5 else niche.get("owner_type")) or "minti")
     is_brand_owned = owner_type == "brand"
     publishing_channel_id = brand_publishing_channel_id(conn, owner_user_id, brand_id)
     own_channel_ids = {publishing_channel_id} if publishing_channel_id else set()
     pool_by_channel = {
-        str(row.get("youtube_channel_id") or ""): row for row in ranked_pool
+        str(row.get("youtube_channel_id") or ""): row for row in subscriber_pool
     }
-    ranked_rows = [
-        _display_rank_row(row, rank, own_channel_ids)
-        for rank, row in enumerate(ranked_pool, start=1)
-    ]
+    cohorts = list_niche_cohorts(conn, niche["id"])
+    # Always anchor the customer view to the latest settled week, even when
+    # that week produced zero qualifying winner rows.
+    cohorts = _cohort_options(cohorts, _pacific_today())
+    selected_cohort = cohort_start if cohort_start in cohorts else (cohorts[0] if cohorts else "")
+    ranking = _ranking_key(ranking)
+    weekly_views = (
+        load_weekly_channel_short_views(niche["slug"], selected_cohort) or {}
+        if selected_cohort else {}
+    )
+    previous_start = (
+        date.fromisoformat(selected_cohort) - timedelta(days=7)
+        if selected_cohort else None
+    )
+    previous_views = (
+        load_weekly_channel_short_views(niche["slug"], previous_start)
+        if previous_start else None
+    )
+    previous_pool = subscriber_pool
+    previous_snapshot_found = False
+    try:
+        snapshot = str(niche.get("snapshot_date") or "")
+        previous_snapshot = conn.execute(
+            """SELECT MAX(snapshot_date) FROM niche_channels
+               WHERE niche_id=? AND snapshot_date<?""",
+            [niche["id"], snapshot],
+        ).fetchone() if snapshot else None
+        if previous_snapshot and previous_snapshot[0]:
+            _previous_niche, previous_rows = load_niche_snapshot(
+                conn, niche["slug"], str(previous_snapshot[0]),
+            )
+            previous_pool = _ranked_pool(previous_rows, niche)
+            previous_snapshot_found = True
+    except Exception:
+        previous_pool = subscriber_pool
+    has_previous = previous_snapshot_found if ranking == "subscribers" else previous_views is not None
+    previous_ranked = _rank_pool(previous_pool, ranking, previous_views or {})
+    previous_ranks = {
+        str(row.get("youtube_channel_id") or ""): index
+        for index, row in enumerate(previous_ranked, start=1)
+    } if has_previous else {}
+    ranked_pool = _rank_pool(subscriber_pool, ranking, weekly_views)
+    ranked_rows = []
+    for rank, row in enumerate(ranked_pool, start=1):
+        channel_id = str(row.get("youtube_channel_id") or "")
+        ranked_rows.append(_display_rank_row(
+            row, rank, own_channel_ids,
+            weekly_views=weekly_views,
+            previous_rank=previous_ranks.get(channel_id),
+            has_previous=has_previous,
+        ))
     peer_count = sum(
         str(row.get("youtube_channel_id") or "") not in own_channel_ids
-        for row in ranked_pool
+        for row in subscriber_pool
     )
     own_index = next(
         (index for index, row in enumerate(ranked_rows) if row["is_you"]),
@@ -293,14 +390,10 @@ def load_customer_niche_page(
                 0.0 if total <= 1 else round((rank - 1) * 100 / (total - 1), 2)
             ),
             "neighbors": neighbors,
+            "ranking": ranking,
         }
 
     build = niche_build_status(conn, niche["id"]) if is_brand_owned else {"building": False}
-    cohorts = list_niche_cohorts(conn, niche["id"])
-    # Always anchor the customer view to the latest settled week, even when
-    # that week produced zero qualifying winners (and therefore no DB rows).
-    cohorts = _cohort_options(cohorts, _pacific_today())
-    selected_cohort = cohort_start if cohort_start in cohorts else (cohorts[0] if cohorts else "")
     as_of, outlier_rows = load_latest_niche_outliers(
         conn, niche["id"], cohort_start=selected_cohort, signal_type="weekly"
     )
@@ -377,6 +470,11 @@ def load_customer_niche_page(
         "insights_ready": peer_count >= 5 if is_brand_owned else len(ranked_rows) >= 5,
         "peer_count": peer_count,
         "pool_size": len(ranked_rows),
+        "ranking": ranking,
+        "ranking_label": dict(RANKING_OPTIONS)[ranking],
+        "ranking_options": [
+            {"key": key, "label": label} for key, label in RANKING_OPTIONS
+        ],
         "as_of": as_of,
         "as_of_display": _date_display(as_of or build.get("completed_at")),
         "place": place,

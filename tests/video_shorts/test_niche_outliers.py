@@ -78,6 +78,39 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
     assert result["early_end"] == "2026-11-23"
 
 
+def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
+    path = tmp_path / "niche_outliers" / "niche-a" / "2026-12-14.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "version": "niche-outliers-v1",
+        "uploads": {
+            "UC1": [
+                {"video_id": "one", "title": "One", "published_at": "2026-12-01T18:00:00Z"},
+                {"video_id": "long", "title": "Long", "published_at": "2026-12-02T18:00:00Z"},
+            ],
+            "UC2": [
+                {"video_id": "two", "title": "Two", "published_at": "2026-12-06T18:00:00Z"},
+                {"video_id": "later", "title": "Later", "published_at": "2026-12-07T18:00:00Z"},
+            ],
+        },
+        "videos": {
+            "one": {"duration_s": 60, "views": 1_200},
+            "long": {"duration_s": 181, "views": 50_000},
+            "two": {"duration_s": 30, "views": 800},
+            "later": {"duration_s": 30, "views": 9_000},
+        },
+    }), encoding="utf-8")
+
+    totals = niche_outliers.load_weekly_channel_short_views(
+        "niche-a", "2026-11-30", cache_root=tmp_path,
+    )
+
+    assert totals == {"UC1": 1_200, "UC2": 800}
+    assert niche_outliers.load_weekly_channel_short_views(
+        "missing", "2026-11-30", cache_root=tmp_path,
+    ) is None
+
+
 @pytest.mark.parametrize(
     "title",
     ["#DUET reply", "Duet With creator", "#Stitch this", "STITCH WITH me", "Quick repost"],

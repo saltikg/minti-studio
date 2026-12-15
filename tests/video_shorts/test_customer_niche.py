@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from pathlib import Path
 
 from app.video_shorts.services import customer_niche
 
@@ -35,12 +36,24 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     monkeypatch.setattr(customer_niche, "load_brand_recent_shorts", lambda *_args, **_kwargs: {"platforms": []})
     monkeypatch.setattr(customer_niche, "load_brand_weekly_ideas", lambda *_args, **_kwargs: ("", []))
     monkeypatch.setattr(customer_niche, "archive_match_customer_enabled", lambda: False)
+    monkeypatch.setattr(customer_niche, "list_niche_cohorts", lambda *_args: [])
+    monkeypatch.setattr(customer_niche, "_pacific_today", lambda: date(2026, 12, 14))
+    monkeypatch.setattr(
+        customer_niche, "load_weekly_channel_short_views",
+        lambda _slug, cohort: (
+            {"UC-A": 1_000, "UC-B": 200, "UC-C": 50}
+            if str(cohort) == "2026-11-30"
+            else {"UC-A": 100, "UC-B": 500, "UC-C": 50}
+        ),
+    )
 
     page = customer_niche.load_customer_niche_page(
         _CustomerConnection(), owner_user_id="owner-1", brand_id="brand-1"
     )
 
-    assert page["place"]["rank"] == 2
+    assert page["place"]["rank"] == 1
+    own_row = next(row for row in page["place"]["neighbors"] if row.get("is_you"))
+    assert own_row["rank_change_display"] == "↑1"
     assert [row["youtube_channel_id"] for row in page["place"]["neighbors"] if row["is_you"]] == ["UC-A"]
 
 
@@ -72,6 +85,67 @@ def test_rank_row_uses_dash_for_zero_views_and_ratio():
         "subscriber_count": 1, "views_90d": 488,
     }, 5, set())
     assert whole_ratio["views_per_subscriber_display"] == "488"
+
+
+def test_ranking_modes_and_weekly_change_follow_selected_metric():
+    rows = [
+        {"youtube_channel_id": "A", "title": "Alpha", "subscriber_count": 1_000},
+        {"youtube_channel_id": "B", "title": "Beta", "subscriber_count": 500},
+        {"youtube_channel_id": "C", "title": "Gamma", "subscriber_count": 2_000},
+    ]
+    views = {"A": 100, "B": 200, "C": 50}
+
+    assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
+        rows, "weekly_views", views,
+    )] == ["B", "A", "C"]
+    assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
+        rows, "reach_ratio", views,
+    )] == ["B", "A", "C"]
+    assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
+        rows, "subscribers", views,
+    )] == ["C", "A", "B"]
+
+    display = customer_niche._display_rank_row(
+        rows[0], 2, {"A"}, weekly_views=views, previous_rank=4, has_previous=True,
+    )
+    assert display["weekly_shorts_views_display"] == "100"
+    assert display["reach_ratio_display"] == "0.1"
+    assert display["rank_change_display"] == "↑2"
+    assert customer_niche._rank_change_display(4, 2, True) == "↓2"
+    assert customer_niche._rank_change_display(2, None, True) == "New"
+    assert customer_niche._rank_change_display(2, None, False) == "—"
+
+
+def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
+    class CaptureConnection:
+        def __init__(self):
+            self.sql = ""
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            return _Result([])
+
+    public = CaptureConnection()
+    admin = CaptureConnection()
+
+    assert customer_niche.load_customer_niche_page(
+        public, owner_user_id="owner", brand_id="brand", include_hidden=False,
+    ) is None
+    assert "COALESCE(n.status,'active')='active'" in public.sql
+    assert customer_niche.load_customer_niche_page(
+        admin, owner_user_id="owner", brand_id="brand", include_hidden=True,
+    ) is None
+    assert "COALESCE(n.status,'active')='active'" not in admin.sql
+
+
+def test_customer_niche_template_has_three_ranking_options_and_new_columns():
+    template = Path("app/video_shorts/templates/customer_niche.html").read_text(encoding="utf-8")
+
+    assert "This week's Shorts views" in template
+    assert "Reach ratio" in template
+    assert "Subscribers" in template
+    assert "Weekly change" in template
+    assert "Views (90d)" not in template
 
 
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():

@@ -13,6 +13,8 @@
   .customer-niche-page .customer-niche-place-head h2 { font-size:22px; margin:0; }
   .customer-niche-page .customer-niche-rank { color:#5EEAD4; font-size:44px; font-variant-numeric:tabular-nums; font-weight:850; letter-spacing:-.06em; line-height:1; }
   .customer-niche-page .customer-niche-rank-total { color:#A9B4C0; font-size:16px; }
+  .customer-niche-page .customer-niche-rank-select { margin-left:auto; min-width:230px; }
+  .customer-niche-page .customer-niche-rank-change { font-weight:800; white-space:nowrap; }
   .customer-niche-page .customer-niche-info { align-items:center; background:transparent; border:1px solid rgba(169,180,192,.45); border-radius:50%; color:#A9B4C0; display:inline-flex; font-size:11px; height:19px; justify-content:center; padding:0; width:19px; }
   .customer-niche-page .customer-niche-table { --bs-table-bg: transparent; --bs-table-color: #E8EDF2; --bs-table-border-color: rgba(255,255,255,.1); color: #E8EDF2; margin-bottom: 0; }
   .customer-niche-page .customer-niche-table th { background: rgba(255,255,255,.025) !important; color: #A9B4C0; font-size: .76rem; letter-spacing: .04em; text-transform: uppercase; }
@@ -88,14 +90,17 @@
           <div class="customer-niche-rank">#{{ niche_page.place.rank }}</div>
           <div class="customer-niche-rank-total">of {{ niche_page.place.total }}</div>
           {% if not niche_admin_operation %}<button class="customer-niche-info" type="button" data-bs-toggle="popover" data-bs-trigger="hover focus" data-bs-html="true" data-bs-content="Creators in your niche are hand-picked by Minti editors.<br><button type='button' class='btn btn-link btn-sm p-0 mt-1' data-bs-toggle='modal' data-bs-target='#suggestChannelModal'>Know one we missed? Suggest a channel →</button>" aria-label="About your niche ranking">i</button>{% endif %}
+          <label class="customer-niche-rank-select customer-niche-muted small">Rank by
+            <select class="form-select form-select-sm mt-1" aria-label="Choose niche ranking" onchange="const url=new URL(window.location.href);url.searchParams.set('ranking',this.value);window.location.assign(url.toString())">{% for option in niche_page.ranking_options %}<option value="{{ option.key }}" {% if option.key == niche_page.ranking %}selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
+          </label>
         </div>
         <div class="table-responsive mb-3">
           <table class="table customer-niche-table">
-            <thead><tr><th>Rank</th><th>Creator</th><th class="text-end">Subscribers</th><th class="text-end">Views (90d)</th><th class="text-end">Views / sub.</th></tr></thead>
-            <tbody>{% for row in niche_page.place.neighbors %}{% if row.is_divider %}<tr class="customer-niche-divider" title="{{ row.hidden_channels }} creators (#{{ row.hidden_start }}–#{{ row.hidden_end }})"><td class="customer-niche-divider-mark">⋮</td><td colspan="4"><div class="customer-niche-gap-dots">{% for _ in range(row.dot_count) %}<span class="customer-niche-gap-dot"></span>{% endfor %}</div></td></tr>{% else %}<tr class="{% if row.is_you %}is-you{% endif %}"><td class="num">#{{ row.rank }}</td><td>{{ row.channel_name }}{% if row.is_you %}<span class="customer-niche-you-pill">You</span>{% endif %}</td><td class="num">{{ row.subscribers_display }}</td><td class="num">{{ row.views_90d_display }}</td><td class="num">{{ row.views_per_subscriber_display }}</td></tr>{% endif %}{% endfor %}</tbody>
+            <thead><tr><th>Rank</th><th>Creator</th><th class="text-end">This week's Shorts views</th><th class="text-end">Reach ratio</th><th class="text-end">Subscribers</th><th class="text-end">Weekly change</th></tr></thead>
+            <tbody>{% for row in niche_page.place.neighbors %}{% if row.is_divider %}<tr class="customer-niche-divider" title="{{ row.hidden_channels }} creators (#{{ row.hidden_start }}–#{{ row.hidden_end }})"><td class="customer-niche-divider-mark">⋮</td><td colspan="5"><div class="customer-niche-gap-dots">{% for _ in range(row.dot_count) %}<span class="customer-niche-gap-dot"></span>{% endfor %}</div></td></tr>{% else %}<tr class="{% if row.is_you %}is-you{% endif %}"><td class="num">#{{ row.rank }}</td><td>{{ row.channel_name }}{% if row.is_you %}<span class="customer-niche-you-pill">You</span>{% endif %}</td><td class="num">{{ row.weekly_shorts_views_display }}</td><td class="num">{{ row.reach_ratio_display }}</td><td class="num">{{ row.subscribers_display }}</td><td class="num customer-niche-rank-change">{{ row.rank_change_display }}</td></tr>{% endif %}{% endfor %}</tbody>
           </table>
         </div>
-        <div class="customer-niche-place-foot">Views (90d) = views on videos posted in the last 90 days</div>
+        <div class="customer-niche-place-foot">Your place is ranked by {{ niche_page.ranking_label }}. Reach ratio = this week's Shorts views ÷ subscribers.</div>
       {% elif not niche_page.publishing_channel_id %}
         <p class="customer-niche-muted mb-0">Connect your YouTube channel to see your rank.</p>
       {% else %}

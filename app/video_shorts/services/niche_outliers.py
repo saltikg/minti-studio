@@ -361,6 +361,38 @@ def _load_manifest(niche: str, as_of: date, cache_root: Path | None = None) -> d
     return payload
 
 
+def load_weekly_channel_short_views(
+    niche: str, cohort_start: date | str, *, cache_root: Path | None = None,
+) -> dict[str, int] | None:
+    """Return per-channel views for Shorts posted in one settled Monday–Sunday cohort."""
+    start = cohort_start if isinstance(cohort_start, date) else date.fromisoformat(str(cohort_start))
+    as_of = start + timedelta(days=14)
+    try:
+        manifest = _load_manifest(str(niche), as_of, cache_root)
+    except NicheOutlierError:
+        return None
+    start_at = datetime.combine(start, time.min, tzinfo=PACIFIC)
+    end_at = start_at + timedelta(days=7)
+    videos = manifest.get("videos") or {}
+    totals: dict[str, int] = {}
+    for channel_id, uploads in (manifest.get("uploads") or {}).items():
+        total = 0
+        for upload in uploads or []:
+            published = _parse_timestamp(upload.get("published_at"))
+            details = videos.get(upload.get("video_id")) or {}
+            duration = details.get("duration_s")
+            if (
+                published is None or duration is None
+                or not start_at <= published.astimezone(PACIFIC) < end_at
+                or int(duration) > 180
+                or _is_excluded_short(upload.get("title"), duration)
+            ):
+                continue
+            total += max(0, int(details.get("views") or 0))
+        totals[str(channel_id)] = total
+    return totals
+
+
 def compute_niche_outlier_shorts(
     niche: str,
     as_of: date | datetime | str | None = None,

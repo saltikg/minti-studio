@@ -29702,6 +29702,7 @@ def admin_operation_customer_workspace(brand_id: str):
     from app.video_shorts.services.customer_short_notifications import format_pt_date, latest_successful_notifications
 
     notification_history = {}
+    customer_niche = {"exists": False}
     language_settings = {
         "spoken_language": "auto",
         "caption_language": "same",
@@ -29718,6 +29719,36 @@ def admin_operation_customer_workspace(brand_id: str):
         current_app.logger.warning("Customer notification history is unavailable", exc_info=True)
     finally:
         notification_conn.close()
+
+    niche_conn = get_db_readonly()
+    try:
+        niche_row = niche_conn.execute(
+            """SELECT n.slug,COALESCE(n.status,'active')
+                 FROM shorts_brands b
+                 LEFT JOIN niches n ON n.id=b.niche_id
+                WHERE CAST(b.id AS VARCHAR)=CAST(? AS VARCHAR)
+                  AND CAST(b.owner_user_id AS VARCHAR)=CAST(? AS VARCHAR)
+                LIMIT 1""",
+            [scope["brand_id"], scope["owner_user_id"]],
+        ).fetchone()
+        if niche_row and str(niche_row[0] or "").strip():
+            niche_slug = str(niche_row[0]).strip()
+            customer_niche = {
+                "exists": True,
+                "access_label": "Open" if str(niche_row[1] or "active") == "active" else "Hidden",
+                "customer_url": url_for(
+                    "video_shorts_bp.customer_niche_page",
+                    admin_operation_brand=scope["brand_id"],
+                    admin_operation_kind="customer",
+                ),
+                "admin_url": url_for(
+                    "video_shorts_bp.admin_niche_detail", slug=niche_slug, tab="channels",
+                ),
+            }
+    except Exception:
+        current_app.logger.warning("Customer niche link is unavailable", exc_info=True)
+    finally:
+        niche_conn.close()
 
     def _admin_item_urls(item):
         video_pk = int(item["id"])
@@ -29741,6 +29772,7 @@ def admin_operation_customer_workspace(brand_id: str):
             "admin_title": "Customer workspace",
             "my_videos_base": "vs_admin_base.html",
             "customer": {**customer, "brand_id": scope["brand_id"]},
+            "customer_niche": customer_niche,
             "description_prompt": description_prompt,
             "description_languages": description_languages,
             "description_mode": load_description_mode(scope["owner_user_id"], scope["brand_id"]),

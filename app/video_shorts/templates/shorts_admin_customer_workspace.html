@@ -68,6 +68,7 @@
           <button class="btn btn-sm btn-outline-light" type="button" data-bs-toggle="modal" data-bs-target="#languageSettingsModal">Languages</button>
           <a class="btn btn-sm btn-outline-light" href="{{ url_for('video_shorts_bp.video_stats_page', admin_operation_brand=customer.brand_id, admin_operation_kind='customer') }}" target="_blank" rel="noopener noreferrer">Dashboard</a>
           <a class="btn btn-sm btn-outline-light" href="{{ url_for('video_shorts_bp.admin_scheduled_shorts', brand=customer.brand_id) }}" target="_blank" rel="noopener noreferrer">Scheduled</a>
+          {% if customer_niche.exists %}<a class="btn btn-sm btn-outline-light" href="{{ customer_niche.customer_url }}" target="_blank" rel="noopener noreferrer">Your Niche <span class="badge {{ 'text-bg-success' if customer_niche.access_label == 'Open' else 'text-bg-secondary' }} ms-1">{{ customer_niche.access_label }}</span></a><a class="btn btn-sm btn-outline-light" href="{{ customer_niche.admin_url }}" target="_blank" rel="noopener noreferrer">Niche admin</a>{% else %}<button class="btn btn-sm btn-outline-secondary" type="button" disabled>No niche</button>{% endif %}
         </div>
       </div>
       <form method="post" action="{{ url_for('video_shorts_bp.admin_operation_exit_workspace', workspace_kind='customer', brand_id=customer.brand_id) }}">

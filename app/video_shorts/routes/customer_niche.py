@@ -99,6 +99,8 @@ def customer_niche_page():
             owner_user_id=owner_user_id,
             brand_id=brand_id,
             cohort_start=str(request.args.get("week") or "").strip(),
+            ranking=str(request.args.get("ranking") or "weekly_views").strip(),
+            include_hidden=is_admin_operation,
         )
     finally:
         conn.close()
