@@ -262,3 +262,82 @@ def test_keyword_performance_tracks_yield_and_cost():
     assert row["judged"] == 1
     assert row["accepted"] == 1
     assert row["llm_cost_usd"] == pytest.approx(.02)
+
+
+def _outreach_row(channel_id, *, title="Focused subject creator", discovered_days=1):
+    discovered = datetime.now(timezone.utc) - timedelta(days=discovered_days)
+    return (
+        channel_id, title, "Practical education", 5000, 3,
+        datetime.now(timezone.utc) - timedelta(days=2), discovered, "Education",
+        "focused subject", {"recent_video_titles": ["Focused subject explained"]},
+    )
+
+
+class _OutreachResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _OutreachConnection:
+    def __init__(self, rows):
+        self.rows = rows
+        self.sql = ""
+        self.params = []
+
+    def execute(self, sql, params):
+        self.sql = sql
+        self.params = params
+        return _OutreachResult(self.rows)
+
+
+def test_outreach_db_matching_uses_core_terms_across_stored_fields():
+    assert discovery._outreach_identity_matches(
+        {"channel_title": "Focused Subject Lab", "raw_json": {}}, _identity(),
+    ) is True
+    assert discovery._outreach_identity_matches(
+        {"channel_title": "Unrelated", "raw_json": {"recent_video_titles": ["A core phrase guide"]}},
+        _identity(),
+    ) is True
+    assert discovery._outreach_identity_matches(
+        {"channel_title": "Unrelated", "raw_json": {"recent_video_titles": ["Another topic"]}},
+        _identity(),
+    ) is False
+
+
+def test_outreach_db_query_excludes_existing_customers_tests_and_dnc():
+    conn = _OutreachConnection([])
+    discovery._load_outreach_db_candidates(conn, 8, _identity())
+    normalized = " ".join(conn.sql.split())
+    assert "NOT EXISTS (SELECT 1 FROM niche_channels" in normalized
+    assert "NOT EXISTS (SELECT 1 FROM niche_growth_candidates" in normalized
+    assert "NOT EXISTS (SELECT 1 FROM niche_channel_judgments" in normalized
+    assert "NOT EXISTS ( SELECT 1 FROM autopilot_leads" in normalized
+    assert "short_share_links" in normalized and "declined" in normalized
+    assert "email_subscriptions" in normalized and "unsubscribed" in normalized
+    assert "mintistudio.com" in normalized
+
+
+def test_outreach_db_candidates_are_deduplicated_and_capped():
+    rows = [_outreach_row(f"UC{index:022d}") for index in range(160)]
+    rows.insert(1, rows[0])
+    conn = _OutreachConnection(rows)
+    candidates = discovery._load_outreach_db_candidates(conn, 8, _identity())
+    ids = [item["candidate"]["channel_id"] for item in candidates]
+    assert len(ids) == discovery.MAX_OUTREACH_DB_CANDIDATES
+    assert len(ids) == len(set(ids))
+    assert all(item["candidate"]["sources"] == ["outreach_db"] for item in candidates)
+
+
+def test_outreach_db_refreshes_only_activity_older_than_fourteen_days():
+    conn = _OutreachConnection([
+        _outreach_row("UCfresh", discovered_days=13),
+        _outreach_row("UCstale", discovered_days=15),
+    ])
+    now = datetime.now(timezone.utc)
+    candidates = discovery._load_outreach_db_candidates(conn, 8, _identity(), now=now)
+    by_id = {item["candidate"]["channel_id"]: item for item in candidates}
+    assert by_id["UCfresh"]["needs_refresh"] is False
+    assert by_id["UCstale"]["needs_refresh"] is True

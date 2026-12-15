@@ -14,6 +14,7 @@ import requests
 from app.video_shorts import youtube_api
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.niche_identity import latest_niche_identity
+from app.video_shorts.services.outreach_reporting import outreach_account_filter_sql
 from app.video_shorts.services.niche_judges import (
     JUDGE_CONCURRENCY,
     TOPIC_MODEL,
@@ -38,6 +39,8 @@ JUDGE_COST_RESERVE = 0.06
 MAX_PREFILTER_CANDIDATES = 400
 MAX_CANDIDATES_PER_ROUND = 150
 MAX_KEYWORD_ROUNDS = 3
+MAX_OUTREACH_DB_CANDIDATES = 150
+OUTREACH_ACTIVITY_FRESH_DAYS = 14
 DEFAULT_NICHE_DAILY_YOUTUBE_CAP = 4000
 BRAND_NAME_RE = re.compile(
     r"\b(clinic|hospital|health system|medical center|medical centre|wellness center|"
@@ -166,6 +169,168 @@ class YoutubeBuildClient:
 
 def _normal(value: Any) -> str:
     return " ".join(str(value or "").casefold().split())
+
+
+def _as_utc(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def _outreach_identity_text(row: dict[str, Any]) -> str:
+    raw = _json(row.get("raw_json"), {})
+    titles = raw.get("recent_video_titles") or [] if isinstance(raw, dict) else []
+    return _normal(" ".join([
+        str(row.get("channel_title") or ""), str(row.get("channel_description") or ""),
+        str(row.get("category") or ""), str(row.get("matched_keyword") or ""),
+        " ".join(str(item or "") for item in titles if str(item or "").strip()),
+    ]))
+
+
+def _outreach_identity_matches(row: dict[str, Any], identity: dict[str, Any]) -> bool:
+    text = _outreach_identity_text(row)
+    return bool(text) and any(
+        _normal(term) in text for term in identity.get("core_terms") or [] if _normal(term)
+    )
+
+
+def _stored_outreach_channel(row: dict[str, Any]) -> dict[str, Any]:
+    raw = _json(row.get("raw_json"), {})
+    raw = raw if isinstance(raw, dict) else {}
+    last_upload = row.get("last_upload_at") or raw.get("last_upload_at")
+    titles = raw.get("recent_video_titles") or []
+    samples = raw.get("face_check_video_samples") or []
+    videos = []
+    for index, title in enumerate(titles[:30]):
+        sample = samples[index] if index < len(samples) and isinstance(samples[index], dict) else {}
+        videos.append({
+            "title": str(title or sample.get("title") or "").strip(),
+            "description": "",
+            "published_at": sample.get("published_at") or last_upload,
+            "duration_s": int(sample.get("duration_seconds") or 600),
+            "thumbnail_url": str(sample.get("thumbnail_url") or ""),
+        })
+    if not videos and last_upload:
+        videos = [{"title": str(row.get("channel_title") or "Recent upload"),
+                   "description": "", "published_at": last_upload, "duration_s": 600}]
+    observed_languages = raw.get("observed_languages") or []
+    for key in ("language", "lang", "default_language"):
+        if raw.get(key):
+            observed_languages.append(raw[key])
+    return {
+        "channel_id": str(row.get("youtube_channel_id") or ""),
+        "name": str(row.get("channel_title") or row.get("youtube_channel_id") or ""),
+        "description": str(row.get("channel_description") or ""),
+        "subscribers": int(row.get("subscriber_count") or 0),
+        "country": str(raw.get("country") or ""),
+        "videos": videos if int(row.get("longform_last_60d") or 0) > 0 else [],
+        "shorts": [], "uploads": videos,
+        "observed_languages": [str(item).casefold() for item in observed_languages if str(item).strip()],
+    }
+
+
+def _load_outreach_db_candidates(
+    conn: Any, niche_id: Any, identity: dict[str, Any], *,
+    limit: int = MAX_OUTREACH_DB_CANDIDATES, now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Return fresh/stale discovery rows without changing outreach state."""
+    terms = list(dict.fromkeys(_normal(term) for term in identity.get("core_terms") or [] if _normal(term)))
+    if not terms or limit <= 0:
+        return []
+    searchable = (
+        "lower(concat_ws(' ',COALESCE(d.channel_title,''),COALESCE(d.channel_description,''),"
+        "COALESCE(d.category,''),COALESCE(d.matched_keyword,''),COALESCE(CAST(d.raw_json AS VARCHAR),'')))"
+    )
+    term_sql = " OR ".join(f"{searchable} LIKE ?" for _ in terms)
+    account_filter = outreach_account_filter_sql(
+        "d", email_column="creator_email", name_column="channel_title",
+    )
+    rows = conn.execute(
+        f"""
+        SELECT d.youtube_channel_id,d.channel_title,d.channel_description,d.subscriber_count,
+               d.longform_last_60d,d.last_upload_at,d.last_discovered_at,d.category,
+               d.matched_keyword,d.raw_json
+          FROM discovery_leads d
+         WHERE ({term_sql})
+           AND COALESCE(d.is_blocklisted,FALSE)=FALSE
+           AND lower(COALESCE(d.status,'')) NOT IN ('dismissed','converted','archived')
+           AND ({account_filter})
+           AND NOT EXISTS (SELECT 1 FROM niche_channels nc
+                            WHERE nc.niche_id=? AND nc.youtube_channel_id=d.youtube_channel_id)
+           AND NOT EXISTS (SELECT 1 FROM niche_growth_candidates ngc
+                            WHERE ngc.niche_id=? AND ngc.youtube_channel_id=d.youtube_channel_id)
+           AND NOT EXISTS (SELECT 1 FROM niche_channel_judgments ncj
+                            WHERE ncj.niche_id=? AND ncj.youtube_channel_id=d.youtube_channel_id)
+           AND NOT EXISTS (SELECT 1 FROM niche_labels nl
+                            WHERE nl.niche_id=? AND nl.youtube_channel_id=d.youtube_channel_id)
+           AND NOT EXISTS (
+               SELECT 1 FROM autopilot_leads al
+               LEFT JOIN shorts_users su ON CAST(su.id AS VARCHAR)=CAST(al.user_id AS VARCHAR)
+               WHERE al.youtube_channel_id=d.youtube_channel_id
+                 AND (al.user_id IS NOT NULL OR al.brand_id IS NOT NULL OR al.converted_at IS NOT NULL
+                      OR lower(COALESCE(su.role,''))='admin'
+                      OR (lower(COALESCE(su.subscription_status,''))='active'
+                          AND COALESCE(su.stripe_subscription_id,'')<>''))
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM shorts_users su
+                WHERE lower(COALESCE(su.email,''))=lower(COALESCE(d.creator_email,''))
+                  AND COALESCE(d.creator_email,'')<>''
+                  AND (lower(COALESCE(su.role,''))='admin'
+                       OR COALESCE(su.password_hash,'')<>'' OR COALESCE(su.google_sub,'')<>''
+                       OR su.last_login_at IS NOT NULL
+                       OR (lower(COALESCE(su.subscription_status,''))='active'
+                           AND COALESCE(su.stripe_subscription_id,'')<>''))
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM short_share_links sl
+                WHERE lower(trim(COALESCE(sl.recipient_email,'')))=
+                      lower(trim(COALESCE(d.creator_email,'')))
+                  AND COALESCE(sl.declined,FALSE)=TRUE
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM email_subscriptions es
+                WHERE lower(COALESCE(es.email_normalized,''))=lower(COALESCE(d.creator_email,''))
+                  AND (lower(COALESCE(es.status,''))='unsubscribed'
+                       OR COALESCE(es.global_unsubscribed,FALSE)=TRUE)
+           )
+         ORDER BY d.last_discovered_at DESC NULLS LAST,d.id DESC
+         LIMIT ?
+        """,
+        [*[f"%{term}%" for term in terms], niche_id, niche_id, niche_id, niche_id,
+         max(MAX_OUTREACH_DB_CANDIDATES * 4, int(limit))],
+    ).fetchall()
+    names = ["youtube_channel_id", "channel_title", "channel_description", "subscriber_count",
+             "longform_last_60d", "last_upload_at", "last_discovered_at", "category",
+             "matched_keyword", "raw_json"]
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=OUTREACH_ACTIVITY_FRESH_DAYS)
+    output: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for values in rows:
+        row = dict(zip(names, values))
+        channel_id = str(row.get("youtube_channel_id") or "").strip()
+        if not channel_id or channel_id in seen or not _outreach_identity_matches(row, identity):
+            continue
+        seen.add(channel_id)
+        output.append({
+            "candidate": {
+                "channel_id": channel_id, "sources": ["outreach_db"],
+                "source_details": ["stored discovery match"],
+                "attributions": [{"round": 0, "source": "outreach_db", "detail": "stored discovery match"}],
+            },
+            "channel": _stored_outreach_channel(row),
+            "needs_refresh": (_as_utc(row.get("last_discovered_at")) or datetime.min.replace(tzinfo=timezone.utc)) < cutoff,
+        })
+        if len(output) >= min(MAX_OUTREACH_DB_CANDIDATES, int(limit)):
+            break
+    return output
 
 
 def _query_has_core_term(query: str, core_terms: list[str]) -> bool:
@@ -517,7 +682,7 @@ def _fit_score(result: dict[str, Any]) -> int:
 def _primary_source(candidate: dict[str, Any]) -> str:
     if candidate.get("primary_source_override"):
         return str(candidate["primary_source_override"])
-    for source in ("keywords", "snowball", "guests"):
+    for source in ("outreach_db", "keywords", "snowball", "guests"):
         if source in candidate.get("sources", []):
             return source
     return str((candidate.get("sources") or ["keywords"])[0])
@@ -948,9 +1113,13 @@ def latest_growth_report(conn: Any, niche_id: Any) -> dict[str, Any] | None:
             "created_at": item[1], "before": int(report.get("starting_members") or 0),
             "after": int(report.get("ending_members") or 0), "youtube_units": 0,
             "llm_cost_usd": 0.0, "stop_reason": str(item[5] or ""),
+            "outreach_found": 0, "outreach_accepted": 0,
         })
         entry["youtube_units"] += int(item[3] or 0)
         entry["llm_cost_usd"] += float(item[4] or 0)
+        outreach = (report.get("sources") or {}).get("outreach_db") or {}
+        entry["outreach_found"] += int(outreach.get("found") or 0)
+        entry["outreach_accepted"] += int(outreach.get("accepted") or 0)
         if report.get("starting_members") is not None:
             entry["before"] = min(entry["before"] or int(report["starting_members"]), int(report["starting_members"]))
         if report.get("ending_members") is not None:
@@ -1324,7 +1493,7 @@ def run_candidate_discovery(
     performance: dict[tuple[int, str, str], dict[str, Any]] = {}
     report: dict[str, Any] = {
         "sources": {source: {"found": 0, "prefiltered": 0, "judged": 0, "accepted": 0, "unsure": 0, "out": 0}
-                    for source in ("reevaluation", "keywords", "snowball", "guests")},
+                    for source in ("outreach_db", "reevaluation", "keywords", "snowball", "guests")},
         "rounds": [], "queries": [], "guest_searches": [], "accepted": [], "unsure": [],
         "prefilter_rejected": {}, "snowball": {"featured_members_checked": 0,
         "featured_members_hit": 0, "featured_channels": 0, "fallback_channels": 0},
@@ -1355,9 +1524,194 @@ def run_candidate_discovery(
         "review_policy_version": settings["review_policy_version"],
     }
     try:
+        outreach_rows: list[dict[str, Any]] = []
+        if member_count < settings["target_size"]:
+            read = get_db_readonly()
+            try:
+                outreach_rows = _load_outreach_db_candidates(read, niche_id, identity)
+            finally:
+                read.close()
+        if outreach_rows:
+            source_metric = _metric(performance, 0, "outreach_db", "stored discovery match")
+            source_metric["found"] += len(outreach_rows)
+            report["sources"]["outreach_db"]["found"] += len(outreach_rows)
+            if progress:
+                progress(stage="candidates", current=0, total=len(outreach_rows),
+                         message=f"Outreach DB candidates ({len(outreach_rows)} matched)")
+            for item in outreach_rows:
+                _persist_candidate(niche_id, growth_run_id, item["candidate"], status="found")
+
+            fresh_rows = [item for item in outreach_rows if not item["needs_refresh"]]
+            stale_rows = [item for item in outreach_rows if item["needs_refresh"]]
+            refreshed: dict[str, dict[str, Any]] = {}
+            refresh_units_before = budget.youtube_units
+            credited_refresh_units = 0
+            if stale_rows:
+                stale_ids = [item["candidate"]["channel_id"] for item in stale_rows]
+                try:
+                    metadata = _channel_metadata(client, stale_ids)
+                except (BuildBudgetExhausted, YoutubeQuotaCapExceeded):
+                    metadata = {}
+                for item in stale_rows:
+                    channel_id = item["candidate"]["channel_id"]
+                    metadata_row = metadata.get(channel_id)
+                    if not metadata_row:
+                        continue
+                    units_before = budget.youtube_units
+                    try:
+                        refreshed[channel_id] = _enrich_channel(client, metadata_row)
+                    except (BuildBudgetExhausted, YoutubeQuotaCapExceeded, requests.RequestException):
+                        continue
+                    _credit_candidate(
+                        performance, item["candidate"], "youtube_units",
+                        budget.youtube_units - units_before,
+                    )
+                    credited_refresh_units += budget.youtube_units - units_before
+                metadata_units = max(
+                    0, budget.youtube_units - refresh_units_before - credited_refresh_units,
+                )
+                if metadata_units:
+                    source_metric["youtube_units"] += metadata_units
+
+            outreach_survivors: list[tuple[dict[str, Any], dict[str, Any]]] = []
+            fresh_ids = {item["candidate"]["channel_id"] for item in fresh_rows}
+            outreach_prefilter_settings = {
+                **settings,
+                "subscriber_min": max(1000, int(settings.get("subscriber_min") or 1000)),
+            }
+            for index, item in enumerate(outreach_rows, start=1):
+                candidate = item["candidate"]
+                channel_id = candidate["channel_id"]
+                channel = item["channel"] if channel_id in fresh_ids else refreshed.get(channel_id)
+                if not channel:
+                    reason = "stale_activity_refresh_unavailable"
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate,
+                        status="prefilter_rejected", reason=reason,
+                    )
+                    report["prefilter_rejected"][reason] = report["prefilter_rejected"].get(reason, 0) + 1
+                    continue
+                reason = _prefilter_reason(channel, outreach_prefilter_settings, identity)
+                if reason:
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate, status="prefilter_rejected",
+                        channel=channel, reason=reason,
+                    )
+                    report["prefilter_rejected"][reason] = report["prefilter_rejected"].get(reason, 0) + 1
+                else:
+                    outreach_survivors.append((candidate, channel))
+                    report["sources"]["outreach_db"]["prefiltered"] += 1
+                    _credit_candidate(performance, candidate, "prefiltered")
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate, status="prefiltered", channel=channel,
+                    )
+                if progress and (index % 10 == 0 or index == len(outreach_rows)):
+                    progress(
+                        stage="candidates", current=index, total=len(outreach_rows),
+                        message=(f"Outreach DB: {len(outreach_rows)} found / "
+                                 f"{len(outreach_survivors)} prefiltered"),
+                    )
+
+            report["flow"]["prefilter"]["in"] += len(outreach_rows)
+            report["flow"]["prefilter"]["out"] += len(outreach_survivors)
+            report["flow"]["prefilter"]["youtube_units"] += budget.youtube_units - refresh_units_before
+            outreach_survivors.sort(key=lambda pair: int(pair[1].get("subscribers") or 0))
+            outreach_judged = 0
+            outreach_accepted = 0
+            outreach_judge_started = time.monotonic()
+            outreach_judge_cost_before = budget.llm_cost
+            for candidate, channel in outreach_survivors:
+                if member_count >= settings["target_size"]:
+                    stop_reason = "target_reached"
+                    break
+                is_large = int(channel.get("subscribers") or 0) >= 100000
+                if is_large and current_large >= report["size_cap"]["limit"]:
+                    report["size_cap"]["skipped"] += 1
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate, status="skipped_size_cap",
+                        channel=channel, reason="large_channel_balance_cap",
+                    )
+                    continue
+                if not budget.can_judge(1):
+                    stop_reason = "llm_budget"
+                    break
+                evaluated_channel, result, size_ok, active_ok = _evaluate_channel(
+                    channel["channel_id"], identity, decision_settings, channel, admin_examples,
+                )
+                cost = float(result.get("cost_usd") or 0)
+                budget.add_llm(cost)
+                _credit_candidate(performance, candidate, "llm_cost_usd", cost)
+                judgment_id, inserted = _save_judgment(
+                    niche_id, judge_run_id, identity_version, None,
+                    evaluated_channel, result, size_ok, active_ok,
+                )
+                if not inserted:
+                    excluded.add(channel["channel_id"])
+                    continue
+                outreach_judged += 1
+                report["sources"]["outreach_db"]["judged"] += 1
+                _credit_candidate(performance, candidate, "judged")
+                verdict = str(result.get("final_verdict") or "UNSURE")
+                if verdict == "IN":
+                    _insert_auto_channel(
+                        niche_id, snapshot, channel, candidate, result, identity_version,
+                    )
+                    member_count += 1
+                    current_large += int(is_large)
+                    report["size_cap"]["large_added"] += int(is_large)
+                    outreach_accepted += 1
+                    report["sources"]["outreach_db"]["accepted"] += 1
+                    _credit_candidate(performance, candidate, "accepted")
+                    excluded.add(channel["channel_id"])
+                    newly_accepted_for_snowball.append(channel["channel_id"])
+                    report["accepted"].append({
+                        "round": 0, "channel_id": channel["channel_id"], "name": channel["name"],
+                        "subscribers": channel["subscribers"], "tier": size_tier(channel["subscribers"]),
+                        "share": result.get("on_topic_share"), "score": _fit_score(result),
+                        "source": "outreach_db",
+                    })
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate, status="accepted", channel=channel,
+                        result=result, judgment_id=judgment_id,
+                    )
+                elif verdict == "UNSURE":
+                    report["sources"]["outreach_db"]["unsure"] += 1
+                    _credit_candidate(performance, candidate, "unsure")
+                    report["unsure"].append({
+                        "round": 0, "channel_id": channel["channel_id"], "name": channel["name"],
+                        "subscribers": channel["subscribers"], "share": result.get("on_topic_share"),
+                        "score": _fit_score(result), "source": "outreach_db",
+                        "reason": result.get("decision_reason"),
+                    })
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate, status="unsure", channel=channel,
+                        result=result, judgment_id=judgment_id,
+                    )
+                else:
+                    report["sources"]["outreach_db"]["out"] += 1
+                    _credit_candidate(performance, candidate, "out")
+                    _persist_candidate(
+                        niche_id, growth_run_id, candidate, status="out", channel=channel,
+                        result=result, judgment_id=judgment_id,
+                    )
+            report["rounds"].append({
+                "round": 0, "source": "outreach_db", "queries": 0,
+                "found": len(outreach_rows), "prefiltered": len(outreach_survivors),
+                "judged": outreach_judged, "accepted": outreach_accepted,
+                "unsure": report["sources"]["outreach_db"]["unsure"],
+                "members_before": report["starting_members"], "members_after": member_count,
+            })
+            report["flow"]["judges"]["in"] += outreach_judged
+            report["flow"]["judges"]["out"] += outreach_judged
+            report["flow"]["judges"]["llm_cost_usd"] += budget.llm_cost - outreach_judge_cost_before
+            report["flow"]["judges"]["duration_seconds"] += time.monotonic() - outreach_judge_started
+            report["flow"]["added"]["in"] += outreach_accepted
+            report["flow"]["added"]["out"] += outreach_accepted
+            report["ending_members"] = member_count
+
         if member_count >= settings["target_size"]:
             stop_reason = "target_reached"
-        elif size_rechecks:
+        elif size_rechecks and stop_reason == "sources_exhausted":
             recheck_started = time.monotonic()
             recheck_units_before = budget.youtube_units
             recheck_llm_before = budget.llm_cost
@@ -1458,6 +1812,8 @@ def run_candidate_discovery(
             report["flow"]["added"]["in"] += report["reevaluation"]["accepted"]
             report["flow"]["added"]["out"] += report["reevaluation"]["accepted"]
         for round_number in range(1, MAX_KEYWORD_ROUNDS + 1):
+            if stop_reason in {"target_reached", "youtube_budget", "llm_budget", "niche_daily_youtube_budget"}:
+                break
             if member_count >= settings["target_size"]:
                 stop_reason = "target_reached"
                 break
