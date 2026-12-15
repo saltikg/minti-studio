@@ -384,8 +384,7 @@ def load_weekly_channel_short_views(
             if (
                 published is None or duration is None
                 or not start_at <= published.astimezone(PACIFIC) < end_at
-                or int(duration) > 180
-                or _is_excluded_short(upload.get("title"), duration)
+                or not 0 < int(duration) <= 180
             ):
                 continue
             total += max(0, int(details.get("views") or 0))

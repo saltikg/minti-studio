@@ -90,6 +90,7 @@ def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
             ],
             "UC2": [
                 {"video_id": "two", "title": "Two", "published_at": "2026-12-06T18:00:00Z"},
+                {"video_id": "tiny", "title": "#duet reply", "published_at": "2026-12-06T19:00:00Z"},
                 {"video_id": "later", "title": "Later", "published_at": "2026-12-07T18:00:00Z"},
             ],
         },
@@ -97,6 +98,7 @@ def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
             "one": {"duration_s": 60, "views": 1_200},
             "long": {"duration_s": 181, "views": 50_000},
             "two": {"duration_s": 30, "views": 800},
+            "tiny": {"duration_s": 10, "views": 300},
             "later": {"duration_s": 30, "views": 9_000},
         },
     }), encoding="utf-8")
@@ -105,7 +107,7 @@ def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
         "niche-a", "2026-11-30", cache_root=tmp_path,
     )
 
-    assert totals == {"UC1": 1_200, "UC2": 800}
+    assert totals == {"UC1": 1_200, "UC2": 1_100}
     assert niche_outliers.load_weekly_channel_short_views(
         "missing", "2026-11-30", cache_root=tmp_path,
     ) is None
