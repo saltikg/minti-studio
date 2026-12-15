@@ -277,6 +277,21 @@ def test_early_fallback_uses_speed_multiplier():
     assert all(row["selection_label"] == "Top Shorts this week" for row in selected)
 
 
+def test_views_phase_does_not_exceed_five_after_multiplier_fill():
+    rows = [
+        {"youtube_channel_id": str(index), "video_id": str(index), "views": 10_000 - index,
+         "speed_ratio": ratio, "in_category": True}
+        for index, ratio in enumerate((3.5, 2.5, 2.0, 1.8, 1.5, 0.9))
+    ]
+
+    selected = niche_outliers.customer_visible_outlier_rows(
+        rows, score_key="speed_ratio", views_floor=1_000,
+    )
+
+    assert len(selected) == 5
+    assert [row["video_id"] for row in selected] == ["0", "1", "2", "3", "4"]
+
+
 def test_pattern_without_repeated_theme_or_two_stories_only_shows_duration(monkeypatch):
     monkeypatch.setattr(niche_outliers, "OPENAI_MODEL", "gpt-4.1-mini")
     monkeypatch.setattr(

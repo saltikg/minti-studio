@@ -713,6 +713,8 @@ def short_selection_label(
 def _append_with_channel_cap(
     output: list[dict[str, Any]], candidates: list[dict[str, Any]], *, limit: int,
 ) -> None:
+    if len(output) >= limit:
+        return
     used_ids = {str(row.get("video_id") or "") for row in output}
     channel_counts: dict[str, int] = defaultdict(int)
     for row in output:
