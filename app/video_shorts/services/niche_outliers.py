@@ -409,12 +409,13 @@ def compute_niche_outlier_shorts(
             item for item in shorts
             if baseline_start <= item["published_at_value"].astimezone(PACIFIC) < baseline_end
         ]
-        if len(baseline_shorts) < 3:
-            continue
-        eligible_channels += 1
-        baseline = float(median(int(item["views"]) for item in baseline_shorts))
-        if baseline <= 0:
-            continue
+        baseline_ready = len(baseline_shorts) >= 3
+        if baseline_ready:
+            eligible_channels += 1
+        baseline = (
+            float(median(int(item["views"]) for item in baseline_shorts))
+            if baseline_ready else 0.0
+        )
         engagement_values = [
             (int(item.get("likes") or 0) + int(item.get("comments") or 0))
             / int(item["views"])
@@ -433,13 +434,9 @@ def compute_niche_outlier_shorts(
             if not signal_type:
                 continue
             views = int(item["views"])
-            ratio = views / baseline
+            ratio = views / baseline if baseline > 0 else 0.0
             age_days = max(0.01, (run_start - published_pt).total_seconds() / 86400)
-            speed_ratio = (views / age_days) / (baseline / 7)
-            score = ratio if signal_type == "weekly" else speed_ratio
-            views_floor = niche_views_floor(niche_row)
-            if views < views_floor or score < 3:
-                continue
+            speed_ratio = (views / age_days) / (baseline / 7) if baseline > 0 else 0.0
             likes = int(item.get("likes") or 0)
             comments = int(item.get("comments") or 0)
             output.append(
@@ -464,11 +461,17 @@ def compute_niche_outlier_shorts(
                     "hashtags": list(item.get("tags") or []),
                 }
             )
-    output.sort(
-        key=lambda row: float(
-            row["speed_ratio"] if row["signal_type"] == "early" else row["outlier_ratio"]
-        ), reverse=True,
-    )
+    views_floor = niche_views_floor(niche_row)
+    output = [
+        row
+        for signal_type, score_key in (("weekly", "outlier_ratio"), ("early", "speed_ratio"))
+        for row in select_niche_short_rows(
+            [item for item in output if item["signal_type"] == signal_type],
+            score_key=score_key,
+            views_floor=views_floor,
+            require_topic=False,
+        )
+    ]
     return {
         "niche": str(niche),
         "niche_id": niche_row["id"],
@@ -693,39 +696,114 @@ def _pattern_cost_usd(model: str, input_tokens: int, output_tokens: int) -> floa
     return (input_tokens * input_price + output_tokens * output_price) / 1_000_000
 
 
+def _short_score(row: dict[str, Any], score_key: str) -> float:
+    return float(row.get(score_key) or 0)
+
+
+def short_selection_label(
+    row: dict[str, Any], *, score_key: str = "outlier_ratio", views_floor: int = 5_000,
+) -> str:
+    is_standout = (
+        int(row.get("views") or 0) >= int(views_floor)
+        and _short_score(row, score_key) >= 3.0
+    )
+    return "" if is_standout else "Top Shorts this week"
+
+
+def _append_with_channel_cap(
+    output: list[dict[str, Any]], candidates: list[dict[str, Any]], *, limit: int,
+) -> None:
+    used_ids = {str(row.get("video_id") or "") for row in output}
+    channel_counts: dict[str, int] = defaultdict(int)
+    for row in output:
+        channel_counts[str(row.get("youtube_channel_id") or "")] += 1
+    for row in candidates:
+        video_id = str(row.get("video_id") or "")
+        channel_id = str(row.get("youtube_channel_id") or "")
+        if video_id in used_ids or channel_counts[channel_id] >= 2:
+            continue
+        output.append(row)
+        used_ids.add(video_id)
+        channel_counts[channel_id] += 1
+        if len(output) >= limit:
+            return
+
+
+def select_niche_short_rows(
+    rows: list[dict[str, Any]], *, score_key: str = "outlier_ratio",
+    views_floor: int = 5_000, require_topic: bool = True,
+) -> list[dict[str, Any]]:
+    """Select standouts, then deterministic fallback cards for a signal window."""
+    eligible = list(rows)
+    if require_topic and any("in_category" in row or "on_topic" in row for row in eligible):
+        on_topic = [
+            row for row in eligible
+            if row.get("in_category", row.get("on_topic")) is True
+        ]
+        if on_topic:
+            eligible = on_topic
+        elif not any(
+            row.get("in_category", row.get("on_topic")) is False for row in eligible
+        ):
+            return []
+    if not eligible:
+        return []
+    strong_engagement = [
+        row for row in eligible
+        if not (
+            float(row.get("baseline_engagement") or 0) > 0
+            and float(row.get("engagement") or 0)
+            < float(row.get("baseline_engagement") or 0) / 3
+        )
+    ]
+    quality = strong_engagement or eligible
+    by_score = sorted(
+        quality,
+        key=lambda row: (
+            -_short_score(row, score_key), -int(row.get("views") or 0),
+            str(row.get("video_id") or ""),
+        ),
+    )
+    standouts = [
+        row for row in by_score
+        if int(row.get("views") or 0) >= int(views_floor)
+        and _short_score(row, score_key) >= 3.0
+    ]
+    output: list[dict[str, Any]] = []
+    _append_with_channel_cap(output, standouts, limit=6)
+    if len(output) >= 3:
+        selected = output
+    else:
+        multiplier_fallback = [
+            row for row in by_score
+            if int(row.get("views") or 0) >= 500
+            and _short_score(row, score_key) >= 1.5
+        ]
+        _append_with_channel_cap(output, multiplier_fallback, limit=5)
+        by_views = sorted(
+            quality,
+            key=lambda row: (
+                -int(row.get("views") or 0), -_short_score(row, score_key),
+                str(row.get("video_id") or ""),
+            ),
+        )
+        _append_with_channel_cap(output, by_views, limit=5)
+        if not output:
+            _append_with_channel_cap(output, eligible, limit=5)
+        selected = output
+    for row in selected:
+        row["selection_label"] = short_selection_label(
+            row, score_key=score_key, views_floor=views_floor,
+        )
+    return selected
+
+
 def customer_visible_outlier_rows(
     rows: list[dict[str, Any]], *, score_key: str = "outlier_ratio", views_floor: int = 5_000
 ) -> list[dict[str, Any]]:
-    eligible = []
-    for row in rows:
-        if (
-            row.get("in_category", row.get("on_topic")) is not True
-            or int(row.get("views") or 0) < views_floor
-        ):
-            continue
-        engagement = float(row.get("engagement") or 0)
-        baseline_engagement = float(row.get("baseline_engagement") or 0)
-        if baseline_engagement > 0 and engagement < baseline_engagement / 3:
-            continue
-        eligible.append(row)
-    eligible.sort(
-        key=lambda row: (
-            -float(row.get(score_key) or 0),
-            -int(row.get("views") or 0),
-            str(row.get("video_id") or ""),
-        )
+    return select_niche_short_rows(
+        rows, score_key=score_key, views_floor=views_floor, require_topic=True,
     )
-    channel_counts: dict[str, int] = {}
-    output = []
-    for row in eligible:
-        channel_id = str(row.get("youtube_channel_id") or "")
-        if channel_counts.get(channel_id, 0) >= 2:
-            continue
-        channel_counts[channel_id] = channel_counts.get(channel_id, 0) + 1
-        output.append(row)
-        if len(output) == 6:
-            break
-    return output
 
 
 def _whole_percentile(values: list[int], percentile: float) -> int:

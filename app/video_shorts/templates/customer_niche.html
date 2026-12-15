@@ -125,14 +125,14 @@
           {% endfor %}
         </div>
       {% else %}
-        <p class="customer-niche-muted">No standout Shorts this week ({{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}).</p>
+        <p class="customer-niche-muted">No Shorts this week.</p>
       {% endif %}
       {% if niche_page.pattern %}<p class="customer-niche-pattern mt-4 mb-3">{{ niche_page.pattern }}</p>{% endif %}
       {% if niche_page.selected_cohort %}<p class="customer-niche-muted small mb-0">Shorts posted {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}, measured after 7+ days · next update {{ niche_page.next_update_display }}</p>{% endif %}
       </div>
       <div class="customer-niche-panel" data-niche-panel="early" hidden>
         <p class="customer-niche-muted mb-3">Early — may still change.</p>
-        {% if niche_page.early_cards %}<div class="customer-niche-cards">{% for card in niche_page.early_cards %}<a class="customer-niche-short" href="{{ card.url }}" target="_blank" rel="noopener noreferrer"><div class="customer-niche-thumb"><img src="{{ card.thumbnail_url }}" alt="" loading="lazy"><span class="customer-niche-duration">{{ card.duration_s }}s</span></div><div class="customer-niche-short-body"><div class="d-flex align-items-baseline gap-2 mb-1"><span class="customer-niche-short-ratio">{{ '%.1f'|format(card.speed_ratio) }}× speed</span><span class="customer-niche-short-views">{{ card.views_display }} · {{ '%.1f'|format(card.age_days) }}d</span></div><div class="customer-niche-short-title mb-1">{{ card.title }}</div><div class="customer-niche-short-meta mt-auto">{{ card.channel_name }} · ↗ still rising · Watch ↗</div></div></a>{% endfor %}</div>{% else %}<p class="customer-niche-muted mb-0">No early signals qualify yet.</p>{% endif %}
+        {% if niche_page.early_cards %}<div class="customer-niche-cards">{% for card in niche_page.early_cards %}<a class="customer-niche-short" href="{{ card.url }}" target="_blank" rel="noopener noreferrer"><div class="customer-niche-thumb"><img src="{{ card.thumbnail_url }}" alt="" loading="lazy"><span class="customer-niche-duration">{{ card.duration_s }}s</span></div><div class="customer-niche-short-body"><div class="d-flex align-items-baseline gap-2 mb-1"><span class="customer-niche-short-ratio">{{ '%.1f'|format(card.speed_ratio) }}× speed</span><span class="customer-niche-short-views">{{ card.views_display }} · {{ '%.1f'|format(card.age_days) }}d</span></div><div class="customer-niche-short-title mb-1">{{ card.title }}</div>{% if card.badges %}<div class="d-flex flex-wrap gap-1 mb-1">{% for badge in card.badges %}<span class="customer-niche-badge">{{ badge }}</span>{% endfor %}</div>{% endif %}<div class="customer-niche-short-meta mt-auto">{{ card.channel_name }} · ↗ still rising · Watch ↗</div></div></a>{% endfor %}</div>{% else %}<p class="customer-niche-muted mb-0">No Shorts this week.</p>{% endif %}
       </div>
     </div>
   </section>

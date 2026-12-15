@@ -192,7 +192,9 @@ def _top_outlier_cards(
                 "thumbnail_url": f"https://i.ytimg.com/vi/{row.get('video_id')}/hqdefault.jpg",
                 "theme_label": str(row.get("theme_label") or ""),
                 "format_label": str(row.get("format_label") or ""),
+                "selection_label": str(row.get("selection_label") or ""),
                 "badges": [badge for badge in (
+                    str(row.get("selection_label") or ""),
                     (
                         f"Worked for {len(creators_by_theme[str(row.get('theme_label') or '')])} creators"
                         if len(creators_by_theme[str(row.get("theme_label") or "")]) >= 2 else ""

@@ -12,9 +12,11 @@ from app.video_shorts.config import OUTREACH_MAX_SUBS
 from app.video_shorts.routes.auth import require_admin
 from app.video_shorts.services.db import get_db, get_db_readonly, table_columns
 from app.video_shorts.services.niche_outliers import (
+    customer_visible_outlier_rows,
     list_niche_cohorts,
     load_latest_niche_outliers,
     niche_signal_windows,
+    short_selection_label,
 )
 from app.video_shorts.services.niche_weekly_ideas import load_admin_weekly_ideas
 from app.video_shorts.services.niche_definitions import (
@@ -34,6 +36,7 @@ from app.video_shorts.services.niches import (
     load_niche_snapshot,
     load_snapshot_dates,
     near_miss_niche_rows,
+    niche_views_floor,
     pool_kpis,
 )
 from app.video_shorts.services.niche_admin_seeds import add_niche_channels
@@ -497,6 +500,11 @@ def admin_niche_detail(slug: str):
         outlier["topic_badge"] = (
             "off_topic" if outlier.get("topic_status") == "off_topic" else ""
         )
+        outlier["selection_label"] = short_selection_label(
+            outlier,
+            score_key="speed_ratio" if short_view == "early" else "outlier_ratio",
+            views_floor=niche_views_floor(selected),
+        )
         if outlier["channel_in_pool"] and outlier.get("topic_status") != "off_topic":
             best_by_channel.setdefault(channel_id, outlier)
     short_sort = str(request.args.get("short_sort") or "views").strip().lower()
@@ -514,26 +522,17 @@ def admin_niche_detail(slug: str):
     short_dir = str(request.args.get("short_dir") or "desc").strip().lower()
     if short_dir not in {"asc", "desc"}:
         short_dir = "desc"
+    outlier_total_count = len(outlier_rows)
     if not shorts_show_all:
-        outlier_rows = [row for row in outlier_rows if row.get("channel_in_pool")]
+        outlier_rows = customer_visible_outlier_rows(
+            [row for row in outlier_rows if row.get("channel_in_pool")],
+            score_key="speed_ratio" if short_view == "early" else "outlier_ratio",
+            views_floor=niche_views_floor(selected),
+        )
     outlier_rows.sort(
         key=lambda row: row.get(sort_fields[short_sort]),
         reverse=short_dir == "desc",
     )
-    outlier_total_count = len(outlier_rows)
-    if not shorts_show_all:
-        outlier_rows = [
-            row for row in outlier_rows if row.get("topic_status") != "off_topic"
-        ]
-        channel_counts = {}
-        capped_rows = []
-        for outlier in outlier_rows:
-            channel_id = str(outlier.get("youtube_channel_id") or "")
-            if channel_counts.get(channel_id, 0) >= 2:
-                continue
-            capped_rows.append(outlier)
-            channel_counts[channel_id] = channel_counts.get(channel_id, 0) + 1
-        outlier_rows = capped_rows
     for rank, outlier in enumerate(outlier_rows, start=1):
         outlier["rank"] = rank
 

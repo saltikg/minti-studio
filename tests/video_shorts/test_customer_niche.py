@@ -147,8 +147,9 @@ def test_top_outlier_cards_filters_promoted_and_caps_channels():
         own_channel_ids={"UC1"},
     )
 
-    assert [card["video_id"] for card in cards] == ["one", "two"]
-    assert all(card["channel_name"] == "You" for card in cards)
+    assert [card["video_id"] for card in cards] == ["one", "two", "small"]
+    assert [card["channel_name"] for card in cards] == ["You", "You", "Channel Two"]
+    assert cards[-1]["selection_label"] == "Top Shorts this week"
 
 
 def test_condensed_ladder_includes_nearby_future_and_dot_gaps():

@@ -60,10 +60,13 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
     )
 
     assert result["channels_with_3_shorts"] == 1
-    assert result["outlier_count"] == 2
-    weekly = next(row for row in result["rows"] if row["signal_type"] == "weekly")
+    assert result["outlier_count"] == 3
+    weekly_rows = [row for row in result["rows"] if row["signal_type"] == "weekly"]
+    weekly = next(row for row in weekly_rows if row["video_id"] == "hit")
     early = next(row for row in result["rows"] if row["signal_type"] == "early")
     assert weekly["video_id"] == "hit"
+    assert [row["video_id"] for row in weekly_rows] == ["hit", "a3"]
+    assert weekly_rows[1]["selection_label"] == "Top Shorts this week"
     assert weekly["baseline"] == 100
     assert weekly["outlier_ratio"] == 100
     assert weekly["engagement"] == 0.05
@@ -169,6 +172,7 @@ def test_pattern_generation_uses_customer_top_six_and_builds_sentence(monkeypatc
                 "title": f"Title {index}",
                 "duration_s": 20 + index,
                 "views": 10_000 + index,
+                "outlier_ratio": 4,
                 "engagement": 0.02,
                 "baseline_engagement": 0.02,
                 "in_category": True,
@@ -217,6 +221,60 @@ def test_customer_visible_rows_fail_closed_when_topic_verdict_is_missing():
     }]
 
     assert niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000) == []
+
+
+def test_topic_fallback_is_not_empty_when_every_weekly_short_is_off_topic():
+    rows = [{
+        "youtube_channel_id": "channel-1", "video_id": "only-short",
+        "views": 800, "outlier_ratio": 1.2, "in_category": False,
+    }]
+
+    selected = niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000)
+
+    assert [row["video_id"] for row in selected] == ["only-short"]
+    assert selected[0]["selection_label"] == "Top Shorts this week"
+
+
+def test_fallback_prefers_multiplier_then_views_and_labels_fillers():
+    rows = [
+        {"youtube_channel_id": "A", "video_id": "standout-1", "views": 8_000,
+         "outlier_ratio": 5.0, "in_category": True},
+        {"youtube_channel_id": "B", "video_id": "standout-2", "views": 7_000,
+         "outlier_ratio": 4.0, "in_category": True},
+        {"youtube_channel_id": "C", "video_id": "multiplier-1", "views": 900,
+         "outlier_ratio": 2.0, "in_category": True},
+        {"youtube_channel_id": "D", "video_id": "multiplier-2", "views": 600,
+         "outlier_ratio": 1.5, "in_category": True},
+        {"youtube_channel_id": "E", "video_id": "views-1", "views": 12_000,
+         "outlier_ratio": 1.2, "in_category": True},
+        {"youtube_channel_id": "F", "video_id": "views-2", "views": 11_000,
+         "outlier_ratio": 1.1, "in_category": True},
+    ]
+
+    selected = niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000)
+
+    assert [row["video_id"] for row in selected] == [
+        "standout-1", "standout-2", "multiplier-1", "multiplier-2", "views-1",
+    ]
+    assert [row["selection_label"] for row in selected] == [
+        "", "", "Top Shorts this week", "Top Shorts this week", "Top Shorts this week",
+    ]
+
+
+def test_early_fallback_uses_speed_multiplier():
+    rows = [
+        {"youtube_channel_id": str(index), "video_id": str(index), "views": 500 + index,
+         "speed_ratio": ratio, "in_category": True}
+        for index, ratio in enumerate((2.5, 2.0, 1.5, 1.4, 1.3, 1.2))
+    ]
+
+    selected = niche_outliers.customer_visible_outlier_rows(
+        rows, score_key="speed_ratio", views_floor=1_000,
+    )
+
+    assert len(selected) == 5
+    assert [row["video_id"] for row in selected[:3]] == ["0", "1", "2"]
+    assert all(row["selection_label"] == "Top Shorts this week" for row in selected)
 
 
 def test_pattern_without_repeated_theme_or_two_stories_only_shows_duration(monkeypatch):
