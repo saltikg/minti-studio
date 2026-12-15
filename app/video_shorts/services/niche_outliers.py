@@ -147,6 +147,30 @@ def _is_excluded_short(title: Any, duration_s: Any) -> bool:
     )
 
 
+def _weekly_channel_views_from_manifest(
+    manifest: dict[str, Any], cohort_start: date,
+) -> dict[str, int]:
+    start_at = datetime.combine(cohort_start, time.min, tzinfo=PACIFIC)
+    end_at = start_at + timedelta(days=7)
+    videos = manifest.get("videos") or {}
+    totals: dict[str, int] = {}
+    for channel_id, uploads in (manifest.get("uploads") or {}).items():
+        total = 0
+        for upload in uploads or []:
+            published = _parse_timestamp(upload.get("published_at"))
+            details = videos.get(upload.get("video_id")) or {}
+            duration = details.get("duration_s")
+            if (
+                published is None or duration is None
+                or not start_at <= published.astimezone(PACIFIC) < end_at
+                or not 0 < int(duration) <= 180
+            ):
+                continue
+            total += max(0, int(details.get("views") or 0))
+        totals[str(channel_id)] = total
+    return totals
+
+
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -338,6 +362,11 @@ def refresh_niche_outlier_cache(
         "videos": videos,
         "quota": {"units_used": quota.units_used, "calls": dict(quota.calls), "cap": quota.max_units},
     }
+    settled_cohort_start = as_of_date - timedelta(days=14)
+    manifest["weekly_cohort_start"] = settled_cohort_start.isoformat()
+    manifest["weekly_channel_short_views"] = _weekly_channel_views_from_manifest(
+        manifest, settled_cohort_start,
+    )
     manifest_path = root / "niche_outliers" / str(niche) / f"{as_of_date.isoformat()}.json"
     _atomic_json(manifest_path, manifest)
     return {
@@ -371,25 +400,66 @@ def load_weekly_channel_short_views(
         manifest = _load_manifest(str(niche), as_of, cache_root)
     except NicheOutlierError:
         return None
-    start_at = datetime.combine(start, time.min, tzinfo=PACIFIC)
-    end_at = start_at + timedelta(days=7)
-    videos = manifest.get("videos") or {}
-    totals: dict[str, int] = {}
-    for channel_id, uploads in (manifest.get("uploads") or {}).items():
-        total = 0
-        for upload in uploads or []:
-            published = _parse_timestamp(upload.get("published_at"))
-            details = videos.get(upload.get("video_id")) or {}
-            duration = details.get("duration_s")
-            if (
-                published is None or duration is None
-                or not start_at <= published.astimezone(PACIFIC) < end_at
-                or not 0 < int(duration) <= 180
-            ):
+    if str(manifest.get("weekly_cohort_start") or "") == start.isoformat():
+        stored = manifest.get("weekly_channel_short_views")
+        if isinstance(stored, dict):
+            return {
+                str(channel_id): max(0, int(value or 0))
+                for channel_id, value in stored.items()
+            }
+    return _weekly_channel_views_from_manifest(manifest, start)
+
+
+def load_weekly_channel_short_views_snapshot(
+    niche: str, cohort_start: date | str, *, cache_root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Load the exact settle snapshot, or the closest manifest when history is incomplete."""
+    start = (
+        cohort_start
+        if isinstance(cohort_start, date)
+        else date.fromisoformat(str(cohort_start))
+    )
+    target_as_of = start + timedelta(days=14)
+    root = _cache_root(cache_root) / "niche_outliers" / str(niche)
+    candidates: list[tuple[date, Path]] = []
+    if root.is_dir():
+        for path in root.glob("*.json"):
+            try:
+                candidates.append((date.fromisoformat(path.stem), path))
+            except ValueError:
                 continue
-            total += max(0, int(details.get("views") or 0))
-        totals[str(channel_id)] = total
-    return totals
+    if not candidates:
+        return None
+    snapshot_date, _path = min(
+        candidates,
+        key=lambda item: (
+            abs((item[0] - target_as_of).days),
+            0 if item[0] >= target_as_of else 1,
+            item[0],
+        ),
+    )
+    try:
+        manifest = _load_manifest(str(niche), snapshot_date, cache_root)
+    except NicheOutlierError:
+        return None
+    values = (
+        {
+            str(channel_id): max(0, int(value or 0))
+            for channel_id, value
+            in (manifest.get("weekly_channel_short_views") or {}).items()
+        }
+        if str(manifest.get("weekly_cohort_start") or "") == start.isoformat()
+        and isinstance(manifest.get("weekly_channel_short_views"), dict)
+        else _weekly_channel_views_from_manifest(manifest, start)
+    )
+    return {
+        "views": values,
+        "cohort_start": start.isoformat(),
+        "target_snapshot_date": target_as_of.isoformat(),
+        "snapshot_date": snapshot_date.isoformat(),
+        "exact": snapshot_date == target_as_of,
+        "offset_days": (snapshot_date - target_as_of).days,
+    }
 
 
 def compute_niche_outlier_shorts(

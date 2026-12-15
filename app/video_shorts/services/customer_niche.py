@@ -14,6 +14,7 @@ from app.video_shorts.services.niche_outliers import (
     list_niche_cohorts,
     load_latest_niche_outliers,
     load_weekly_channel_short_views,
+    load_weekly_channel_short_views_snapshot,
     niche_signal_windows,
     _whole_percentile,
 )
@@ -35,7 +36,7 @@ from app.video_shorts.services.brand_owned_niches import niche_build_status
 PACIFIC = ZoneInfo("America/Los_Angeles")
 RANKING_OPTIONS = (
     ("weekly_views", "Shorts views"),
-    ("reach_ratio", "Views / sub"),
+    ("growth", "Growth"),
     ("subscribers", "Subscribers"),
 )
 
@@ -104,35 +105,77 @@ def _ranking_key(value: Any) -> str:
 
 def _rank_pool(
     rows: list[dict[str, Any]], ranking: str, weekly_views: dict[str, int],
+    growth_metrics: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     def values(row: dict[str, Any]) -> tuple[Any, ...]:
         channel_id = str(row.get("youtube_channel_id") or "")
         subscribers = int(row.get("subscriber_count") or 0)
         views = int(weekly_views.get(channel_id, 0))
-        ratio = views / subscribers if subscribers > 0 else 0.0
-        primary = subscribers if ranking == "subscribers" else ratio if ranking == "reach_ratio" else views
-        return (-primary, -views, -subscribers, str(row.get("title") or "").lower())
+        growth = (growth_metrics or {}).get(channel_id) or {}
+        measured = growth.get("status") == "measured"
+        primary = (
+            subscribers if ranking == "subscribers"
+            else float(growth.get("value") or 0) if ranking == "growth" and measured
+            else views
+        )
+        unavailable = ranking == "growth" and not measured
+        return (unavailable, -primary, -views, -subscribers, str(row.get("title") or "").lower())
 
     return sorted(rows, key=values)
 
 
 def _rank_map(
     rows: list[dict[str, Any]], ranking: str, weekly_views: dict[str, int],
+    growth_metrics: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, int]:
-    ranked = _rank_pool(rows, ranking, weekly_views)
+    ranked = _rank_pool(rows, ranking, weekly_views, growth_metrics)
     if ranking != "subscribers":
         ranked = [
             row for row in ranked
             if int(weekly_views.get(str(row.get("youtube_channel_id") or ""), 0)) > 0
             and (
-                ranking != "reach_ratio"
-                or int(row.get("subscriber_count") or 0) >= 1_000
+                ranking != "growth"
+                or (growth_metrics or {}).get(
+                    str(row.get("youtube_channel_id") or ""), {}
+                ).get("status") == "measured"
             )
         ]
     return {
         str(row.get("youtube_channel_id") or ""): index
         for index, row in enumerate(ranked, start=1)
     }
+
+
+def _channel_growth_metrics(
+    channel_ids: list[str],
+    weekly_views: dict[str, int],
+    previous_snapshots: list[dict[str, Any] | None],
+) -> dict[str, dict[str, Any]]:
+    metrics: dict[str, dict[str, Any]] = {}
+    for channel_id in channel_ids:
+        current = int(weekly_views.get(channel_id, 0))
+        previous = [
+            int((snapshot.get("views") or {}).get(channel_id, 0))
+            for snapshot in previous_snapshots
+            if snapshot is not None and channel_id in (snapshot.get("views") or {})
+        ]
+        if current <= 0:
+            status, value = "no_shorts", None
+        elif len(previous) < 2:
+            status, value = "insufficient", None
+        else:
+            average = sum(previous) / len(previous)
+            if average <= 0:
+                status, value = "new", None
+            else:
+                status, value = "measured", current / average - 1
+        metrics[channel_id] = {
+            "status": status,
+            "value": value,
+            "weeks": len(previous),
+            "previous_views": previous,
+        }
+    return metrics
 
 
 def _rank_change_display(rank: int, previous_rank: int | None, has_previous: bool) -> str:
@@ -147,13 +190,26 @@ def _rank_change_display(rank: int, previous_rank: int | None, has_previous: boo
 def _display_rank_row(
     row: dict[str, Any], rank: int, own_channel_ids: set[str], *,
     weekly_views: dict[str, int] | None = None,
+    growth_metrics: dict[str, dict[str, Any]] | None = None,
     previous_rank: int | None = None, has_previous: bool = False,
 ) -> dict[str, Any]:
     channel_id = str(row.get("youtube_channel_id") or "")
     subscribers = int(row.get("subscriber_count") or 0)
     views_90d = int(row.get("views_90d") or 0)
     shorts_views = int((weekly_views or {}).get(channel_id, 0))
-    reach_ratio = shorts_views / subscribers if subscribers >= 1_000 else None
+    growth = (growth_metrics or {}).get(channel_id) or {"status": "insufficient", "value": None}
+    growth_value = growth.get("value") if growth.get("status") == "measured" else None
+    growth_display = "—"
+    if growth_value is not None:
+        percent = round(float(growth_value) * 100)
+        if percent > 999:
+            growth_display = ">+999%"
+        elif percent > 0:
+            growth_display = f"+{percent}%"
+        elif percent < 0:
+            growth_display = f"−{abs(percent)}%"
+        else:
+            growth_display = "0%"
     return {
         "rank": rank,
         "youtube_channel_id": channel_id,
@@ -169,11 +225,10 @@ def _display_rank_row(
         ),
         "weekly_shorts_views": shorts_views,
         "weekly_shorts_views_display": compact_number(shorts_views),
-        "reach_ratio": reach_ratio,
-        "reach_ratio_display": (
-            "<0.1×" if reach_ratio is not None and 0 < reach_ratio < 0.1
-            else f"{reach_ratio:.1f}×" if reach_ratio is not None else "—"
-        ),
+        "growth_value": growth_value,
+        "growth_status": str(growth.get("status") or "insufficient"),
+        "growth_display": growth_display,
+        "growth_weeks": int(growth.get("weeks") or 0),
         "rank_change_display": _rank_change_display(rank, previous_rank, has_previous),
         "best_views_per_subscriber": False,
         "is_you": channel_id in own_channel_ids,
@@ -348,9 +403,20 @@ def load_customer_niche_page(
         load_weekly_channel_short_views(niche["slug"], selected_cohort) or {}
         if selected_cohort else {}
     )
+    selected_start = date.fromisoformat(selected_cohort) if selected_cohort else None
+    growth_snapshots = [
+        load_weekly_channel_short_views_snapshot(
+            niche["slug"], selected_start - timedelta(days=7 * offset),
+        )
+        for offset in range(1, 5)
+    ] if selected_start else []
+    growth_metrics = _channel_growth_metrics(
+        [str(row.get("youtube_channel_id") or "") for row in subscriber_pool],
+        weekly_views,
+        growth_snapshots,
+    )
     previous_start = (
-        date.fromisoformat(selected_cohort) - timedelta(days=7)
-        if selected_cohort else None
+        selected_start - timedelta(days=7) if selected_start else None
     )
     previous_views = (
         load_weekly_channel_short_views(niche["slug"], previous_start)
@@ -374,7 +440,7 @@ def load_customer_niche_page(
     except Exception:
         previous_pool = subscriber_pool
     current_rank_maps = {
-        key: _rank_map(subscriber_pool, key, weekly_views)
+        key: _rank_map(subscriber_pool, key, weekly_views, growth_metrics)
         for key, _label in RANKING_OPTIONS
     }
     previous_rank_maps = {
@@ -382,10 +448,7 @@ def load_customer_niche_page(
             _rank_map(previous_pool, "weekly_views", previous_views or {})
             if previous_views is not None else {}
         ),
-        "reach_ratio": (
-            _rank_map(previous_pool, "reach_ratio", previous_views or {})
-            if previous_views is not None else {}
-        ),
+        "growth": {},
         "subscribers": (
             _rank_map(previous_pool, "subscribers", previous_views or {})
             if previous_snapshot_found else {}
@@ -393,18 +456,19 @@ def load_customer_niche_page(
     }
     has_previous_by_ranking = {
         "weekly_views": previous_views is not None,
-        "reach_ratio": previous_views is not None,
+        "growth": False,
         "subscribers": previous_snapshot_found,
     }
     has_previous = has_previous_by_ranking[ranking]
     previous_ranks = previous_rank_maps[ranking]
-    ranked_pool = _rank_pool(subscriber_pool, ranking, weekly_views)
+    ranked_pool = _rank_pool(subscriber_pool, ranking, weekly_views, growth_metrics)
     ranked_rows = []
     for rank, row in enumerate(ranked_pool, start=1):
         channel_id = str(row.get("youtube_channel_id") or "")
         ranked_rows.append(_display_rank_row(
             row, rank, own_channel_ids,
             weekly_views=weekly_views,
+            growth_metrics=growth_metrics,
             previous_rank=previous_ranks.get(channel_id),
             has_previous=has_previous,
         ))
@@ -532,6 +596,15 @@ def load_customer_niche_page(
         ],
         "ranking_rows": ranked_rows,
         "show_weekly_change": previous_views is not None,
+        "growth_snapshot_quality": [
+            {
+                "cohort_start": snapshot.get("cohort_start") if snapshot else "",
+                "snapshot_date": snapshot.get("snapshot_date") if snapshot else "",
+                "exact": bool(snapshot and snapshot.get("exact")),
+                "offset_days": snapshot.get("offset_days") if snapshot else None,
+            }
+            for snapshot in growth_snapshots
+        ],
         "initial_rank": (
             current_rank_maps["weekly_views"].get(publishing_channel_id)
             if publishing_channel_id else None

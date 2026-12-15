@@ -46,6 +46,14 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
             else {"UC-A": 100, "UC-B": 500, "UC-C": 50}
         ),
     )
+    monkeypatch.setattr(
+        customer_niche, "load_weekly_channel_short_views_snapshot",
+        lambda _slug, cohort: {
+            "views": {"UC-A": 250, "UC-B": 400, "UC-C": 50},
+            "cohort_start": str(cohort), "snapshot_date": "2026-12-07",
+            "exact": True, "offset_days": 0,
+        },
+    )
 
     page = customer_niche.load_customer_niche_page(
         _CustomerConnection(), owner_user_id="owner-1", brand_id="brand-1"
@@ -57,7 +65,7 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     assert [row["youtube_channel_id"] for row in page["place"]["neighbors"] if row["is_you"]] == ["UC-A"]
     client_own = next(row for row in page["ranking_rows"] if row["is_you"])
     assert client_own["rank_by"] == {
-        "weekly_views": 1, "reach_ratio": 1, "subscribers": 2,
+        "weekly_views": 1, "growth": 1, "subscribers": 2,
     }
     assert client_own["rank_change_by"]["weekly_views"] == "↑1"
     assert page["show_weekly_change"] is True
@@ -101,29 +109,35 @@ def test_ranking_modes_and_weekly_change_follow_selected_metric():
         {"youtube_channel_id": "C", "title": "Gamma", "subscriber_count": 2_000},
     ]
     views = {"A": 100, "B": 200, "C": 50}
+    growth = {
+        "A": {"status": "measured", "value": 1.0},
+        "B": {"status": "measured", "value": -0.5},
+        "C": {"status": "new", "value": None},
+    }
 
     assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
         rows, "weekly_views", views,
     )] == ["B", "A", "C"]
     assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
-        rows, "reach_ratio", views,
-    )] == ["B", "A", "C"]
+        rows, "growth", views, growth,
+    )] == ["A", "B", "C"]
     assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
         rows, "subscribers", views,
     )] == ["C", "A", "B"]
 
     display = customer_niche._display_rank_row(
-        rows[0], 2, {"A"}, weekly_views=views, previous_rank=4, has_previous=True,
+        rows[0], 2, {"A"}, weekly_views=views, growth_metrics=growth,
+        previous_rank=4, has_previous=True,
     )
     assert display["weekly_shorts_views_display"] == "100"
-    assert display["reach_ratio_display"] == "0.1×"
+    assert display["growth_display"] == "+100%"
     assert display["rank_change_display"] == "↑2"
     assert customer_niche._rank_change_display(4, 2, True) == "↓2"
     assert customer_niche._rank_change_display(2, None, True) == "New"
     assert customer_niche._rank_change_display(2, None, False) == "—"
 
 
-def test_weekly_and_reach_rank_maps_leave_zero_view_channels_unranked():
+def test_weekly_and_growth_rank_maps_leave_unavailable_channels_unranked():
     rows = [
         {"youtube_channel_id": "A", "title": "Alpha", "subscriber_count": 1_000},
         {"youtube_channel_id": "B", "title": "Beta", "subscriber_count": 500},
@@ -131,26 +145,51 @@ def test_weekly_and_reach_rank_maps_leave_zero_view_channels_unranked():
         {"youtube_channel_id": "D", "title": "Delta", "subscriber_count": 999},
     ]
     views = {"A": 100, "B": 0, "C": 50, "D": 500}
+    growth = {
+        "A": {"status": "measured", "value": 0.5},
+        "B": {"status": "no_shorts", "value": None},
+        "C": {"status": "measured", "value": -0.2},
+        "D": {"status": "new", "value": None},
+    }
 
     assert customer_niche._rank_map(rows, "weekly_views", views) == {"D": 1, "A": 2, "C": 3}
-    assert customer_niche._rank_map(rows, "reach_ratio", views) == {"A": 1, "C": 2}
+    assert customer_niche._rank_map(rows, "growth", views, growth) == {"A": 1, "C": 2}
     assert customer_niche._rank_map(rows, "subscribers", views) == {
         "C": 1, "A": 2, "D": 3, "B": 4,
     }
 
-    unavailable = customer_niche._display_rank_row(
-        rows[-1], 1, set(), weekly_views=views,
+    measured = customer_niche._display_rank_row(
+        rows[0], 1, set(), weekly_views=views, growth_metrics=growth,
     )
-    assert unavailable["reach_ratio"] is None
-    assert unavailable["reach_ratio_display"] == "—"
-    multiplier = customer_niche._display_rank_row(
-        rows[0], 1, set(), weekly_views={"A": 4_120},
+    assert measured["growth_display"] == "+50%"
+    negative = customer_niche._display_rank_row(
+        rows[2], 2, set(), weekly_views=views, growth_metrics=growth,
     )
-    assert multiplier["reach_ratio_display"] == "4.1×"
-    tiny = customer_niche._display_rank_row(
-        rows[0], 1, set(), weekly_views={"A": 10},
+    assert negative["growth_display"] == "−20%"
+    capped = customer_niche._display_rank_row(
+        rows[0], 1, set(), weekly_views=views,
+        growth_metrics={"A": {"status": "measured", "value": 12.0}},
     )
-    assert tiny["reach_ratio_display"] == "<0.1×"
+    assert capped["growth_display"] == ">+999%"
+
+
+def test_growth_edge_cases_require_two_previous_weeks_and_zero_average_is_new():
+    metrics = customer_niche._channel_growth_metrics(
+        ["measured", "new", "insufficient", "none"],
+        {"measured": 200, "new": 50, "insufficient": 10, "none": 0},
+        [
+            {"views": {"measured": 100, "new": 0, "insufficient": 4, "none": 8}},
+            {"views": {"measured": 50, "new": 0, "none": 4}},
+            None,
+            None,
+        ],
+    )
+
+    assert metrics["measured"]["status"] == "measured"
+    assert round(metrics["measured"]["value"], 3) == 1.667
+    assert metrics["new"]["status"] == "new"
+    assert metrics["insufficient"]["status"] == "insufficient"
+    assert metrics["none"]["status"] == "no_shorts"
 
 
 def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
@@ -184,18 +223,18 @@ def test_customer_niche_template_has_segmented_ranking_and_four_columns():
     assert "{{ niche_page.pool_size }} channels · {{ niche_page.cohort_start_display }} – {{ niche_page.cohort_end_display }}" in template
     assert "customer-niche-switcher" in template
     assert "ti-player-play" in template
-    assert "ti-broadcast" in template
+    assert "ti-trending-up" in template
     assert "ti-users" in template
     assert "Views (90d)" not in template
     assert "Rank by" not in template
     assert 'data-rank-sort="weekly_views"' in template
-    assert 'data-rank-sort="reach_ratio"' in template
+    assert 'data-rank-sort="growth"' in template
     assert 'data-rank-sort="subscribers"' in template
     assert "<span>Shorts views</span>" in template
-    assert "<span>Views / sub</span>" in template
-    assert "metricLabels={weekly_views:'Shorts views',reach_ratio:'Views / sub',subscribers:'Subscribers'}" in template
+    assert "<span>Growth</span>" in template
+    assert "metricLabels={weekly_views:'Shorts views',growth:'Growth',subscribers:'Subscribers'}" in template
     assert "Views on Shorts posted {{ niche_page.cohort_start_display }} – {{ niche_page.cohort_end_display }}" in template
-    assert "Shorts views that week ÷ subscribers. 2× means twice as many views as subscribers." in template
+    assert "This week's Shorts views vs this channel's average of the 4 weeks before." in template
     assert 'title="Current subscribers"' in template
     assert "Reach" not in template
     assert "reachPercent" not in template
@@ -209,7 +248,9 @@ def test_customer_niche_template_has_segmented_ranking_and_four_columns():
     assert "ownIndex+6" in template
     assert "channels had no Shorts" in template
     assert "https://youtube.com/channel/" in template
-    assert "ratio>0&&ratio<0.1?'<0.1×':ratio.toFixed(1)+'×'" in template
+    assert "growth_status==='new'?'New'" in template
+    assert "growth_display" in template
+    assert "Views / sub" not in template
     assert '<a class="customer-niche-short" href="{{ card.url }}" target="_blank"' in template
 
 

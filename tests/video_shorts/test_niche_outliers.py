@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -111,6 +111,47 @@ def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
     assert niche_outliers.load_weekly_channel_short_views(
         "missing", "2026-11-30", cache_root=tmp_path,
     ) is None
+
+
+def test_weekly_snapshot_prefers_exact_settle_then_closest_manifest(tmp_path):
+    cache_dir = tmp_path / "niche_outliers" / "test-niche"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "2026-12-07.json").write_text(json.dumps({
+        "version": "niche-outliers-v1",
+        "weekly_cohort_start": "2026-11-23",
+        "weekly_channel_short_views": {"UC-1": 125},
+        "uploads": {"UC-1": [{
+            "video_id": "short-1", "published_at": "2026-11-17T08:00:00Z",
+        }]},
+        "videos": {"short-1": {"duration_s": 30, "views": 220}},
+    }), encoding="utf-8")
+    (cache_dir / "2026-12-14.json").write_text(json.dumps({
+        "version": "niche-outliers-v1",
+        "uploads": {"UC-1": [{
+            "video_id": "short-1", "published_at": "2026-11-17T08:00:00Z",
+        }]},
+        "videos": {"short-1": {"duration_s": 30, "views": 220}},
+    }), encoding="utf-8")
+
+    exact = niche_outliers.load_weekly_channel_short_views_snapshot(
+        "test-niche", date(2026, 11, 23), cache_root=tmp_path,
+    )
+    assert exact == {
+        "views": {"UC-1": 125},
+        "cohort_start": "2026-11-23",
+        "target_snapshot_date": "2026-12-07",
+        "snapshot_date": "2026-12-07",
+        "exact": True,
+        "offset_days": 0,
+    }
+
+    fallback = niche_outliers.load_weekly_channel_short_views_snapshot(
+        "test-niche", date(2026, 11, 16), cache_root=tmp_path,
+    )
+    assert fallback["views"] == {"UC-1": 220}
+    assert fallback["snapshot_date"] == "2026-12-07"
+    assert fallback["exact"] is False
+    assert fallback["offset_days"] == 7
 
 
 @pytest.mark.parametrize(
