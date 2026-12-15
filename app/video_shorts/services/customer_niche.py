@@ -12,6 +12,7 @@ from app.video_shorts.services.db import table_columns
 from app.video_shorts.services.niche_outliers import (
     customer_visible_outlier_rows,
     list_niche_cohorts,
+    load_channel_short_counts,
     load_latest_niche_outliers,
     load_weekly_channel_short_views,
     load_weekly_channel_short_views_snapshot,
@@ -36,6 +37,7 @@ from app.video_shorts.services.brand_owned_niches import niche_build_status
 PACIFIC = ZoneInfo("America/Los_Angeles")
 RANKING_OPTIONS = (
     ("subscribers", "Subscribers"),
+    ("shorts_per_week", "Shorts / week"),
     ("weekly_views", "Shorts views"),
     ("growth", "Change"),
 )
@@ -108,16 +110,19 @@ def _ranking_key(value: Any) -> str:
 def _rank_pool(
     rows: list[dict[str, Any]], ranking: str, weekly_views: dict[str, int],
     growth_metrics: dict[str, dict[str, Any]] | None = None,
+    four_week_short_counts: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     def values(row: dict[str, Any]) -> tuple[Any, ...]:
         channel_id = str(row.get("youtube_channel_id") or "")
         subscribers = int(row.get("subscriber_count") or 0)
         views = int(weekly_views.get(channel_id, 0))
+        short_count = int((four_week_short_counts or {}).get(channel_id, 0))
         growth = (growth_metrics or {}).get(channel_id) or {}
         measured = growth.get("status") == "measured"
         is_change = ranking in {"change", "growth"}
         primary = (
             subscribers if ranking == "subscribers"
+            else short_count if ranking == "shorts_per_week"
             else float(growth.get("value") or 0) if is_change and measured
             else views
         )
@@ -130,9 +135,12 @@ def _rank_pool(
 def _rank_map(
     rows: list[dict[str, Any]], ranking: str, weekly_views: dict[str, int],
     growth_metrics: dict[str, dict[str, Any]] | None = None,
+    four_week_short_counts: dict[str, int] | None = None,
 ) -> dict[str, int]:
-    ranked = _rank_pool(rows, ranking, weekly_views, growth_metrics)
-    if ranking != "subscribers":
+    ranked = _rank_pool(
+        rows, ranking, weekly_views, growth_metrics, four_week_short_counts,
+    )
+    if ranking in {"weekly_views", "change", "growth"}:
         ranked = [
             row for row in ranked
             if int(weekly_views.get(str(row.get("youtube_channel_id") or ""), 0)) > 0
@@ -200,6 +208,7 @@ def _rank_change_display(rank: int, previous_rank: int | None, has_previous: boo
 def _display_rank_row(
     row: dict[str, Any], rank: int, own_channel_ids: set[str], *,
     weekly_views: dict[str, int] | None = None,
+    four_week_short_counts: dict[str, int] | None = None,
     growth_metrics: dict[str, dict[str, Any]] | None = None,
     previous_rank: int | None = None, has_previous: bool = False,
 ) -> dict[str, Any]:
@@ -207,6 +216,8 @@ def _display_rank_row(
     subscribers = int(row.get("subscriber_count") or 0)
     views_90d = int(row.get("views_90d") or 0)
     shorts_views = int((weekly_views or {}).get(channel_id, 0))
+    shorts_last_4_weeks = int((four_week_short_counts or {}).get(channel_id, 0))
+    shorts_per_week = shorts_last_4_weeks / 4
     growth = (growth_metrics or {}).get(channel_id) or {"status": "insufficient", "value": None}
     growth_value = growth.get("value") if growth.get("status") == "measured" else None
     growth_display = "—"
@@ -237,6 +248,11 @@ def _display_rank_row(
         ),
         "weekly_shorts_views": shorts_views,
         "weekly_shorts_views_display": compact_number(shorts_views),
+        "shorts_last_4_weeks": shorts_last_4_weeks,
+        "shorts_per_week": shorts_per_week,
+        "shorts_per_week_display": (
+            f"{shorts_per_week:.1f}" if shorts_per_week else "0"
+        ),
         "growth_value": growth_value,
         "growth_status": str(growth.get("status") or "insufficient"),
         "growth_display": growth_display,
@@ -425,6 +441,10 @@ def load_customer_niche_page(
         if selected_cohort else {}
     )
     selected_start = date.fromisoformat(selected_cohort) if selected_cohort else None
+    four_week_short_counts = (
+        load_channel_short_counts(niche["slug"], selected_start, weeks=4) or {}
+        if selected_start else {}
+    )
     growth_snapshots = [
         load_weekly_channel_short_views_snapshot(
             niche["slug"], selected_start - timedelta(days=7 * offset),
@@ -461,7 +481,10 @@ def load_customer_niche_page(
     except Exception:
         previous_pool = subscriber_pool
     current_rank_maps = {
-        key: _rank_map(subscriber_pool, key, weekly_views, growth_metrics)
+        key: _rank_map(
+            subscriber_pool, key, weekly_views, growth_metrics,
+            four_week_short_counts,
+        )
         for key, _label in RANKING_OPTIONS
     }
     previous_rank_maps = {
@@ -470,6 +493,7 @@ def load_customer_niche_page(
             if previous_views is not None else {}
         ),
         "growth": {},
+        "shorts_per_week": {},
         "subscribers": (
             _rank_map(previous_pool, "subscribers", previous_views or {})
             if previous_snapshot_found else {}
@@ -478,17 +502,22 @@ def load_customer_niche_page(
     has_previous_by_ranking = {
         "weekly_views": previous_views is not None,
         "growth": False,
+        "shorts_per_week": False,
         "subscribers": previous_snapshot_found,
     }
     has_previous = has_previous_by_ranking[ranking]
     previous_ranks = previous_rank_maps[ranking]
-    ranked_pool = _rank_pool(subscriber_pool, ranking, weekly_views, growth_metrics)
+    ranked_pool = _rank_pool(
+        subscriber_pool, ranking, weekly_views, growth_metrics,
+        four_week_short_counts,
+    )
     ranked_rows = []
     for rank, row in enumerate(ranked_pool, start=1):
         channel_id = str(row.get("youtube_channel_id") or "")
         ranked_rows.append(_display_rank_row(
             row, rank, own_channel_ids,
             weekly_views=weekly_views,
+            four_week_short_counts=four_week_short_counts,
             growth_metrics=growth_metrics,
             previous_rank=previous_ranks.get(channel_id),
             has_previous=has_previous,

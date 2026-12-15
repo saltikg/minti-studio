@@ -171,6 +171,30 @@ def _weekly_channel_views_from_manifest(
     return totals
 
 
+def _channel_short_counts_from_manifest(
+    manifest: dict[str, Any], start: date, end: date,
+) -> dict[str, int]:
+    start_at = datetime.combine(start, time.min, tzinfo=PACIFIC)
+    end_at = datetime.combine(end, time.min, tzinfo=PACIFIC)
+    videos = manifest.get("videos") or {}
+    counts: dict[str, int] = {}
+    for channel_id, uploads in (manifest.get("uploads") or {}).items():
+        count = 0
+        for upload in uploads or []:
+            published = _parse_timestamp(upload.get("published_at"))
+            details = videos.get(upload.get("video_id")) or {}
+            duration = details.get("duration_s")
+            if (
+                published is None or duration is None
+                or not start_at <= published.astimezone(PACIFIC) < end_at
+                or not 0 < int(duration) <= 180
+            ):
+                continue
+            count += 1
+        counts[str(channel_id)] = count
+    return counts
+
+
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -408,6 +432,32 @@ def load_weekly_channel_short_views(
                 for channel_id, value in stored.items()
             }
     return _weekly_channel_views_from_manifest(manifest, start)
+
+
+def load_channel_short_counts(
+    niche: str,
+    cohort_start: date | str,
+    *,
+    weeks: int = 4,
+    cache_root: Path | None = None,
+) -> dict[str, int] | None:
+    """Count Shorts by publish date across the selected settled-week window."""
+    start = (
+        cohort_start
+        if isinstance(cohort_start, date)
+        else date.fromisoformat(str(cohort_start))
+    )
+    week_count = max(1, int(weeks))
+    try:
+        manifest = _load_manifest(
+            str(niche), start + timedelta(days=14), cache_root,
+        )
+    except NicheOutlierError:
+        return None
+    window_start = start - timedelta(days=7 * (week_count - 1))
+    return _channel_short_counts_from_manifest(
+        manifest, window_start, start + timedelta(days=7),
+    )
 
 
 def load_weekly_channel_short_views_snapshot(

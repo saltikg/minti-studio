@@ -113,6 +113,40 @@ def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
     ) is None
 
 
+def test_channel_short_counts_use_publish_dates_across_four_settled_weeks(tmp_path):
+    path = tmp_path / "niche_outliers" / "niche-a" / "2026-12-14.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "version": "niche-outliers-v1",
+        "uploads": {
+            "UC1": [
+                {"video_id": "before", "published_at": "2026-11-09T07:59:59Z"},
+                {"video_id": "first", "published_at": "2026-11-09T08:00:00Z"},
+                {"video_id": "last", "published_at": "2026-12-07T07:59:59Z"},
+                {"video_id": "after", "published_at": "2026-12-07T08:00:00Z"},
+                {"video_id": "long", "published_at": "2026-11-20T18:00:00Z"},
+            ],
+            "UC2": [],
+        },
+        "videos": {
+            "before": {"duration_s": 30},
+            "first": {"duration_s": 180},
+            "last": {"duration_s": 30},
+            "after": {"duration_s": 30},
+            "long": {"duration_s": 181},
+        },
+    }), encoding="utf-8")
+
+    counts = niche_outliers.load_channel_short_counts(
+        "niche-a", date(2026, 11, 30), weeks=4, cache_root=tmp_path,
+    )
+
+    assert counts == {"UC1": 2, "UC2": 0}
+    assert niche_outliers.load_channel_short_counts(
+        "missing", date(2026, 11, 30), weeks=4, cache_root=tmp_path,
+    ) is None
+
+
 def test_weekly_snapshot_uses_exact_settle_and_never_falls_back(tmp_path):
     cache_dir = tmp_path / "niche_outliers" / "test-niche"
     cache_dir.mkdir(parents=True)

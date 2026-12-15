@@ -54,6 +54,10 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
             "exact": True, "offset_days": 0,
         },
     )
+    monkeypatch.setattr(
+        customer_niche, "load_channel_short_counts",
+        lambda _slug, _cohort, weeks=4: {"UC-A": 8, "UC-B": 2, "UC-C": 0},
+    )
 
     page = customer_niche.load_customer_niche_page(
         _CustomerConnection(), owner_user_id="owner-1", brand_id="brand-1"
@@ -66,7 +70,11 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     client_own = next(row for row in page["ranking_rows"] if row["is_you"])
     assert client_own["rank_by"] == {
         "weekly_views": 1, "growth": 1, "subscribers": 2,
+        "shorts_per_week": 1,
     }
+    assert client_own["shorts_last_4_weeks"] == 8
+    assert client_own["shorts_per_week"] == 2.0
+    assert client_own["shorts_per_week_display"] == "2.0"
     assert client_own["rank_change_by"]["weekly_views"] == "↑1"
     assert page["show_weekly_change"] is True
     assert page["initial_rank"] == 2
@@ -103,6 +111,24 @@ def test_rank_row_uses_dash_for_zero_views_and_ratio():
     assert whole_ratio["views_per_subscriber_display"] == "488"
 
 
+def test_rank_row_formats_shorts_per_week_with_one_decimal_and_zero_plain():
+    base = {
+        "youtube_channel_id": "UC-RATE", "title": "Rate",
+        "subscriber_count": 1_000,
+    }
+    half = customer_niche._display_rank_row(
+        base, 1, set(), four_week_short_counts={"UC-RATE": 2},
+    )
+    zero = customer_niche._display_rank_row(
+        base, 1, set(), four_week_short_counts={"UC-RATE": 0},
+    )
+
+    assert half["shorts_last_4_weeks"] == 2
+    assert half["shorts_per_week"] == 0.5
+    assert half["shorts_per_week_display"] == "0.5"
+    assert zero["shorts_per_week_display"] == "0"
+
+
 def test_ranking_modes_and_weekly_change_follow_selected_metric():
     rows = [
         {"youtube_channel_id": "A", "title": "Alpha", "subscriber_count": 1_000},
@@ -125,6 +151,10 @@ def test_ranking_modes_and_weekly_change_follow_selected_metric():
     assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
         rows, "subscribers", views,
     )] == ["C", "A", "B"]
+    assert [row["youtube_channel_id"] for row in customer_niche._rank_pool(
+        rows, "shorts_per_week", views,
+        four_week_short_counts={"A": 2, "B": 8, "C": 4},
+    )] == ["B", "C", "A"]
 
     display = customer_niche._display_rank_row(
         rows[0], 2, {"A"}, weekly_views=views, growth_metrics=growth,
@@ -285,7 +315,7 @@ def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
     assert "COALESCE(n.status,'active')='active'" not in admin.sql
 
 
-def test_customer_niche_template_has_one_sortable_five_column_table():
+def test_customer_niche_template_has_one_sortable_six_column_table():
     template = Path("app/video_shorts/templates/customer_niche.html").read_text(encoding="utf-8")
 
     assert "customer-niche-eyebrow" not in template
@@ -299,18 +329,28 @@ def test_customer_niche_template_has_one_sortable_five_column_table():
     assert 'data-rank-sort="weekly_views"' in template
     assert 'data-rank-sort="growth"' in template
     assert 'data-rank-sort="subscribers"' in template
+    assert 'data-rank-sort="shorts_per_week"' in template
     assert "var sortState={key:'subscribers',direction:'desc'}" in template
-    assert "metricLabels={weekly_views:'Shorts views',growth:'change',subscribers:'subscribers'}" in template
+    assert "shorts_per_week:'Shorts / week'" in template
+    assert "metric==='shorts_per_week'" in template
     assert "sortState.direction=sortState.direction==='desc'?'asc':'desc'" in template
     assert "direction==='desc'?'▼':'▲'" in template
     assert "This week's Shorts views vs this channel's average of the 4 weeks before." in template
+    assert "Average Shorts published per week over the last 4 weeks." in template
     assert "Reach" not in template
     assert "reachPercent" not in template
     assert "+'%'" not in template
     assert "<th>Rank</th><th>Creator</th>" in template
     assert ">Subscribers <span" in template
+    assert ">Shorts / week <span" in template
     assert ">Shorts views <span" in template
     assert ">Change <span" in template
+    header = template[template.index("<thead>"):template.index("</thead>")]
+    assert header.index('data-rank-sort="subscribers"') < header.index(
+        'data-rank-sort="shorts_per_week"'
+    ) < header.index('data-rank-sort="weekly_views"') < header.index(
+        'data-rank-sort="growth"'
+    )
     assert "customer-niche-place-foot" not in template
     assert "visibleRows" in template
     assert "ownIndex<15" in template
@@ -324,8 +364,8 @@ def test_customer_niche_template_has_one_sortable_five_column_table():
     assert "data-niche-growth-empty" not in template
     assert "Growth appears once we have 2 weeks of data" not in template
     assert "rankNote.textContent='by '+metricLabels[metric]" in template
-    assert "gap.colSpan=5" in template
-    assert "label.colSpan=5" in template
+    assert "gap.colSpan=6" in template
+    assert "label.colSpan=6" in template
     assert "Views / sub" not in template
     assert '<a class="customer-niche-short" href="{{ card.url }}" target="_blank"' in template
 
