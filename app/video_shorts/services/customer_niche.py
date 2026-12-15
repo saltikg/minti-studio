@@ -154,10 +154,14 @@ def _channel_growth_metrics(
     metrics: dict[str, dict[str, Any]] = {}
     for channel_id in channel_ids:
         current = int(weekly_views.get(channel_id, 0))
+        exact_snapshots = [
+            snapshot for snapshot in previous_snapshots
+            if snapshot is not None and snapshot.get("exact") is True
+        ][:4]
         previous = [
             int((snapshot.get("views") or {}).get(channel_id, 0))
-            for snapshot in previous_snapshots
-            if snapshot is not None and channel_id in (snapshot.get("views") or {})
+            for snapshot in exact_snapshots
+            if channel_id in (snapshot.get("views") or {})
         ]
         if current <= 0:
             status, value = "no_shorts", None
@@ -167,6 +171,8 @@ def _channel_growth_metrics(
             average = sum(previous) / len(previous)
             if average <= 0:
                 status, value = "new", None
+            elif current < 1_000:
+                status, value = "under_minimum", current / average - 1
             else:
                 status, value = "measured", current / average - 1
         metrics[channel_id] = {
@@ -174,6 +180,9 @@ def _channel_growth_metrics(
             "value": value,
             "weeks": len(previous),
             "previous_views": previous,
+            "previous_average": (
+                sum(previous) / len(previous) if previous else None
+            ),
         }
     return metrics
 
@@ -198,7 +207,11 @@ def _display_rank_row(
     views_90d = int(row.get("views_90d") or 0)
     shorts_views = int((weekly_views or {}).get(channel_id, 0))
     growth = (growth_metrics or {}).get(channel_id) or {"status": "insufficient", "value": None}
-    growth_value = growth.get("value") if growth.get("status") == "measured" else None
+    growth_value = (
+        growth.get("value")
+        if growth.get("status") in {"measured", "under_minimum"}
+        else None
+    )
     growth_display = "—"
     if growth_value is not None:
         percent = round(float(growth_value) * 100)
@@ -229,6 +242,13 @@ def _display_rank_row(
         "growth_status": str(growth.get("status") or "insufficient"),
         "growth_display": growth_display,
         "growth_weeks": int(growth.get("weeks") or 0),
+        "growth_previous_average": growth.get("previous_average"),
+        "growth_reason": {
+            "no_shorts": "No Shorts this week",
+            "insufficient": "Not enough history",
+            "under_minimum": "Under 1,000 views",
+            "new": "Not enough history",
+        }.get(str(growth.get("status") or "insufficient"), ""),
         "rank_change_display": _rank_change_display(rank, previous_rank, has_previous),
         "best_views_per_subscriber": False,
         "is_you": channel_id in own_channel_ids,
@@ -414,6 +434,21 @@ def load_customer_niche_page(
         [str(row.get("youtube_channel_id") or "") for row in subscriber_pool],
         weekly_views,
         growth_snapshots,
+    )
+    growth_ready_count = sum(
+        metric.get("status") in {"measured", "under_minimum"}
+        for metric in growth_metrics.values()
+    )
+    exact_previous_weeks = sum(
+        bool(snapshot and snapshot.get("exact") is True)
+        for snapshot in growth_snapshots
+    )
+    additional_snapshot_weeks = max(0, 2 - exact_previous_weeks)
+    if growth_ready_count < 5:
+        additional_snapshot_weeks = max(1, additional_snapshot_weeks)
+    growth_available_date = (
+        selected_start + timedelta(days=14 + 7 * additional_snapshot_weeks)
+        if selected_start else None
     )
     previous_start = (
         selected_start - timedelta(days=7) if selected_start else None
@@ -605,6 +640,14 @@ def load_customer_niche_page(
             }
             for snapshot in growth_snapshots
         ],
+        "growth_ready_count": growth_ready_count,
+        "growth_available_date": (
+            growth_available_date.isoformat() if growth_available_date else ""
+        ),
+        "growth_available_date_display": (
+            growth_available_date.strftime("%b %-d")
+            if growth_available_date else ""
+        ),
         "initial_rank": (
             current_rank_maps["weekly_views"].get(publishing_channel_id)
             if publishing_channel_id else None

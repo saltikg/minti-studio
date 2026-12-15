@@ -113,7 +113,7 @@ def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
     ) is None
 
 
-def test_weekly_snapshot_prefers_exact_settle_then_closest_manifest(tmp_path):
+def test_weekly_snapshot_uses_exact_settle_and_never_falls_back(tmp_path):
     cache_dir = tmp_path / "niche_outliers" / "test-niche"
     cache_dir.mkdir(parents=True)
     (cache_dir / "2026-12-07.json").write_text(json.dumps({
@@ -145,13 +145,10 @@ def test_weekly_snapshot_prefers_exact_settle_then_closest_manifest(tmp_path):
         "offset_days": 0,
     }
 
-    fallback = niche_outliers.load_weekly_channel_short_views_snapshot(
+    missing_exact = niche_outliers.load_weekly_channel_short_views_snapshot(
         "test-niche", date(2026, 11, 16), cache_root=tmp_path,
     )
-    assert fallback["views"] == {"UC-1": 220}
-    assert fallback["snapshot_date"] == "2026-12-07"
-    assert fallback["exact"] is False
-    assert fallback["offset_days"] == 7
+    assert missing_exact is None
 
 
 @pytest.mark.parametrize(

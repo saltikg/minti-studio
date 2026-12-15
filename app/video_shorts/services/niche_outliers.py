@@ -413,33 +413,15 @@ def load_weekly_channel_short_views(
 def load_weekly_channel_short_views_snapshot(
     niche: str, cohort_start: date | str, *, cache_root: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Load the exact settle snapshot, or the closest manifest when history is incomplete."""
+    """Load views captured on the cohort's exact settle date, never a fallback."""
     start = (
         cohort_start
         if isinstance(cohort_start, date)
         else date.fromisoformat(str(cohort_start))
     )
     target_as_of = start + timedelta(days=14)
-    root = _cache_root(cache_root) / "niche_outliers" / str(niche)
-    candidates: list[tuple[date, Path]] = []
-    if root.is_dir():
-        for path in root.glob("*.json"):
-            try:
-                candidates.append((date.fromisoformat(path.stem), path))
-            except ValueError:
-                continue
-    if not candidates:
-        return None
-    snapshot_date, _path = min(
-        candidates,
-        key=lambda item: (
-            abs((item[0] - target_as_of).days),
-            0 if item[0] >= target_as_of else 1,
-            item[0],
-        ),
-    )
     try:
-        manifest = _load_manifest(str(niche), snapshot_date, cache_root)
+        manifest = _load_manifest(str(niche), target_as_of, cache_root)
     except NicheOutlierError:
         return None
     values = (
@@ -456,9 +438,9 @@ def load_weekly_channel_short_views_snapshot(
         "views": values,
         "cohort_start": start.isoformat(),
         "target_snapshot_date": target_as_of.isoformat(),
-        "snapshot_date": snapshot_date.isoformat(),
-        "exact": snapshot_date == target_as_of,
-        "offset_days": (snapshot_date - target_as_of).days,
+        "snapshot_date": target_as_of.isoformat(),
+        "exact": True,
+        "offset_days": 0,
     }
 
 
