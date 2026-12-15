@@ -533,6 +533,10 @@ def load_customer_niche_page(
         ],
         "ranking_rows": ranked_rows,
         "show_weekly_change": previous_views is not None,
+        "initial_rank": (
+            current_rank_maps["weekly_views"].get(publishing_channel_id)
+            if publishing_channel_id else None
+        ),
         "as_of": as_of,
         "as_of_display": _date_display(as_of or build.get("completed_at")),
         "place": place,

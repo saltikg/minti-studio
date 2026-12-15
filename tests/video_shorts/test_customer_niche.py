@@ -61,6 +61,7 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     }
     assert client_own["rank_change_by"]["weekly_views"] == "↑1"
     assert page["show_weekly_change"] is True
+    assert page["initial_rank"] == 1
 
 
 def test_compact_number():
@@ -170,24 +171,33 @@ def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
     assert "COALESCE(n.status,'active')='active'" not in admin.sql
 
 
-def test_customer_niche_template_has_three_ranking_options_and_new_columns():
+def test_customer_niche_template_has_segmented_ranking_and_four_columns():
     template = Path("app/video_shorts/templates/customer_niche.html").read_text(encoding="utf-8")
 
-    assert "This week's Shorts views" in template
-    assert ">Reach <" in template
-    assert "Subscribers" in template
-    assert "Weekly change" in template
+    assert "customer-niche-eyebrow" not in template
+    assert "creators Minti follows, checked by hand" not in template
+    assert "refreshes every Monday" not in template
+    assert "{{ niche_page.pool_size }} channels · {{ niche_page.cohort_start_display }} – {{ niche_page.cohort_end_display }}" in template
+    assert "customer-niche-switcher" in template
+    assert "ti-player-play" in template
+    assert "ti-broadcast" in template
+    assert "ti-users" in template
     assert "Views (90d)" not in template
     assert "Rank by" not in template
     assert 'data-rank-sort="weekly_views"' in template
     assert 'data-rank-sort="reach_ratio"' in template
     assert 'data-rank-sort="subscribers"' in template
-    assert "No Shorts this week — post one to get ranked" in template
-    assert "Shorts views · {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}" in template
-    assert "Views so far on Shorts published that week" in template
-    assert "channels posted Shorts that week" in template
-    assert "Reach unavailable · under 1,000 subscribers" in template
+    assert "No Shorts that week" in template
+    assert '<th>Rank</th><th>Creator</th><th class="text-end" data-niche-metric-heading>Views</th><th class="text-end">Change</th>' in template
+    assert "customer-niche-place-foot" not in template
+    assert "visibleRows" in template
+    assert "ownIndex<15" in template
+    assert "ownIndex-5" in template
+    assert "ownIndex+6" in template
+    assert "channels had no Shorts" in template
+    assert "https://youtube.com/channel/" in template
     assert "reachPercent>999?'>999%'" in template
+    assert '<a class="customer-niche-short" href="{{ card.url }}" target="_blank"' in template
 
 
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():
