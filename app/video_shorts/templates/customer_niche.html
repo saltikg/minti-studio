@@ -13,26 +13,19 @@
   .customer-niche-page .customer-niche-rank { color:#5EEAD4; font-size:64px; font-variant-numeric:tabular-nums; font-weight:850; letter-spacing:-.06em; line-height:1; }
   .customer-niche-page .customer-niche-rank-total { color:#A9B4C0; font-size:24px; }
   .customer-niche-page .customer-niche-rank-note { color:#A9B4C0; flex-basis:100%; font-size:.82rem; }
-  .customer-niche-page .customer-niche-hero-change { font-size:16px; font-weight:800; }
-  .customer-niche-page .customer-niche-hero-change.is-up { color:#4ADE80; }
-  .customer-niche-page .customer-niche-hero-change.is-down { color:#F87171; }
-  .customer-niche-page .customer-niche-switcher { background:rgba(255,255,255,.035); border:1px solid rgba(169,180,192,.25); border-radius:10px; display:inline-flex; flex:0 0 auto; overflow:hidden; }
-  .customer-niche-page .customer-niche-switch { align-items:center; background:transparent; border:0; border-right:1px solid rgba(169,180,192,.2); color:#A9B4C0; display:flex; font-size:.82rem; font-weight:750; gap:6px; padding:9px 12px; }
-  .customer-niche-page .customer-niche-switch:last-child { border-right:0; }
-  .customer-niche-page .customer-niche-switch:hover, .customer-niche-page .customer-niche-switch:focus-visible { color:#E8EDF2; }
-  .customer-niche-page .customer-niche-switch.is-active { background:rgba(45,212,191,.14); color:#5EEAD4; }
   .customer-niche-page .customer-niche-rank-change { font-weight:800; white-space:nowrap; }
   .customer-niche-page .customer-niche-rank-change.is-up { color:#4ADE80; }
   .customer-niche-page .customer-niche-rank-change.is-down { color:#F87171; }
   .customer-niche-page .customer-niche-growth.is-up { color:#4ADE80; font-weight:800; }
   .customer-niche-page .customer-niche-growth.is-down { color:#F87171; font-weight:800; }
-  .customer-niche-page .customer-niche-growth.is-muted { color:#94A3B8; font-weight:700; }
-  .customer-niche-page .customer-niche-growth-empty { color:#A9B4C0; padding:24px 0 8px; }
   .customer-niche-page .customer-niche-table { --bs-table-bg: transparent; --bs-table-color: #E8EDF2; --bs-table-border-color: rgba(255,255,255,.1); color: #E8EDF2; margin-bottom: 0; }
   .customer-niche-page .customer-niche-table th { background: rgba(255,255,255,.025) !important; color: #A9B4C0; font-size: .76rem; letter-spacing: .04em; text-transform: uppercase; }
   .customer-niche-page .customer-niche-table td { background: transparent !important; color: #E8EDF2; }
   .customer-niche-page .customer-niche-table td, .customer-niche-page .customer-niche-table th { border-color: rgba(255,255,255,.1); padding: .8rem .75rem; vertical-align: middle; }
   .customer-niche-page .customer-niche-table .num { font-variant-numeric:tabular-nums; text-align:right; }
+  .customer-niche-page .customer-niche-sort { align-items:center; background:none; border:0; color:inherit; display:inline-flex; font:inherit; gap:4px; letter-spacing:inherit; padding:0; text-transform:inherit; }
+  .customer-niche-page .customer-niche-sort:hover, .customer-niche-page .customer-niche-sort:focus-visible, .customer-niche-page .customer-niche-sort.is-active { color:#5EEAD4; }
+  .customer-niche-page .customer-niche-sort-indicator { display:inline-block; min-width:.7em; }
   .customer-niche-page .customer-niche-table tr.is-you td { background:rgba(45,212,191,.09) !important; }
   .customer-niche-page .customer-niche-table tr.is-you td:first-child { border-left:3px solid #2dd4bf; font-weight:850; }
   .customer-niche-page .customer-niche-table tr.is-you td:nth-child(3) { font-weight:850; }
@@ -79,7 +72,7 @@
   .customer-niche-page .customer-niche-best { color:#E8EDF2; font-weight:700; }
   @media (max-width: 991px) { .customer-niche-page .customer-niche-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 767px) { .customer-niche-page .customer-niche-idea-grid { grid-template-columns:1fr; } }
-  @media (max-width: 575px) { .customer-niche-page .customer-niche-cards { grid-template-columns: 1fr; } .customer-niche-page .customer-niche-ranking-top { flex-direction:column; } .customer-niche-page .customer-niche-switcher { align-self:stretch; width:100%; } .customer-niche-page .customer-niche-switch { flex:1; justify-content:center; padding-inline:8px; } .customer-niche-page .customer-niche-table td, .customer-niche-page .customer-niche-table th { padding-inline:.5rem; } }
+  @media (max-width: 575px) { .customer-niche-page .customer-niche-cards { grid-template-columns: 1fr; } .customer-niche-page .customer-niche-table td, .customer-niche-page .customer-niche-table th { padding-inline:.5rem; } }
 </style>
 {% endblock %}
 
@@ -99,24 +92,17 @@
       {% if niche_page.place %}
         <div class="customer-niche-ranking-top">
           <div class="customer-niche-place-head" id="customerNichePlace">
-            <div class="customer-niche-rank" data-niche-rank>{% if niche_page.initial_rank %}#{{ niche_page.initial_rank }}{% else %}—{% endif %}</div>
-            <div class="customer-niche-rank-total" data-niche-rank-total>{% if niche_page.initial_rank %}/ {{ niche_page.pool_size }}{% endif %}</div>
-            <div class="customer-niche-hero-change" data-niche-hero-change></div>
-            <div class="customer-niche-rank-note" data-niche-rank-note>{% if not niche_page.initial_rank %}No Shorts that week{% endif %}</div>
-          </div>
-          <div class="customer-niche-switcher" role="tablist" aria-label="Rank channels by">
-            <button class="customer-niche-switch is-active" type="button" role="tab" aria-selected="true" data-rank-sort="weekly_views" title="Views on Shorts posted {{ niche_page.cohort_start_display }} – {{ niche_page.cohort_end_display }}"><i class="ti ti-player-play"></i><span>Shorts views</span></button>
-            <button class="customer-niche-switch" type="button" role="tab" aria-selected="false" data-rank-sort="growth" title="This week's Shorts views vs this channel's average of the 4 weeks before."><i class="ti ti-trending-up"></i><span>Growth</span></button>
-            <button class="customer-niche-switch" type="button" role="tab" aria-selected="false" data-rank-sort="subscribers" title="Current subscribers"><i class="ti ti-users"></i><span>Subscribers</span></button>
+            <div class="customer-niche-rank" data-niche-rank>—</div>
+            <div class="customer-niche-rank-total" data-niche-rank-total></div>
+            <div class="customer-niche-rank-note" data-niche-rank-note>by subscribers</div>
           </div>
         </div>
-        <div class="table-responsive" data-niche-ranking-table>
+        <div class="table-responsive">
           <table class="table customer-niche-table" id="customerNicheRankingTable">
-            <thead><tr><th>Rank</th><th>Creator</th><th class="text-end" data-niche-metric-heading>Views</th><th class="text-end">Change</th></tr></thead>
+            <thead><tr><th>Rank</th><th>Creator</th><th class="text-end"><button class="customer-niche-sort is-active" type="button" data-rank-sort="subscribers">Subscribers <span class="customer-niche-sort-indicator" data-sort-indicator>▼</span></button></th><th class="text-end"><button class="customer-niche-sort" type="button" data-rank-sort="weekly_views">Shorts views <span class="customer-niche-sort-indicator" data-sort-indicator></span></button></th><th class="text-end"><button class="customer-niche-sort" type="button" data-rank-sort="growth" title="This week's Shorts views vs this channel's average of the 4 weeks before.">Change <span class="customer-niche-sort-indicator" data-sort-indicator></span></button></th></tr></thead>
             <tbody data-niche-ranking-body></tbody>
           </table>
         </div>
-        <div class="customer-niche-growth-empty" data-niche-growth-empty hidden>Growth appears once we have 2 weeks of data for this niche — around {{ niche_page.growth_available_date_display }}.</div>
         <script type="application/json" id="customerNicheRankingData">{{ niche_page.ranking_rows | tojson }}</script>
       {% elif not niche_page.publishing_channel_id %}
         <p class="customer-niche-muted mb-0">Connect your YouTube channel to see your rank.</p>
@@ -270,23 +256,22 @@ var rankingData=document.getElementById('customerNicheRankingData');
 var rankingBody=document.querySelector('[data-niche-ranking-body]');
 if(rankingData&&rankingBody){
 var rankingRows=JSON.parse(rankingData.textContent||'[]');
-var growthReadyCount={{ niche_page.growth_ready_count | default(0) | tojson }};
-var metricLabels={weekly_views:'Shorts views',growth:'Growth',subscribers:'Subscribers'};
-var metricValue=function(row,metric){if(metric==='subscribers')return Number(row.subscribers||0);if(metric==='growth')return Number(row.growth_value||0);return Number(row.weekly_shorts_views||0)};
-var sortRows=function(rows,metric){return rows.slice().sort(function(a,b){return metricValue(b,metric)-metricValue(a,metric)||Number(b.weekly_shorts_views||0)-Number(a.weekly_shorts_views||0)||Number(b.subscribers||0)-Number(a.subscribers||0)||String(a.channel_name||'').localeCompare(String(b.channel_name||''))})};
+var sortState={key:'subscribers',direction:'desc'};
+var metricLabels={weekly_views:'Shorts views',growth:'change',subscribers:'subscribers'};
+var metricValue=function(row,metric){if(metric==='subscribers')return Number(row.subscribers||0);if(metric==='growth')return row.growth_value===null||row.growth_value===undefined?null:Number(row.growth_value);var views=Number(row.weekly_shorts_views||0);return views>0?views:null};
+var hasMetricValue=function(row,metric){return metric==='subscribers'||metricValue(row,metric)!==null};
+var sortRows=function(rows,metric,direction){var factor=direction==='asc'?1:-1;return rows.slice().sort(function(a,b){var av=metricValue(a,metric),bv=metricValue(b,metric);if(av!==bv)return(av-bv)*factor;return Number(b.weekly_shorts_views||0)-Number(a.weekly_shorts_views||0)||Number(b.subscribers||0)-Number(a.subscribers||0)||String(a.channel_name||'').localeCompare(String(b.channel_name||''))})};
 var visibleRows=function(rows,ownId){var ownIndex=rows.findIndex(function(row){return row.youtube_channel_id===ownId});if(ownIndex>=0&&ownIndex<15)return rows.slice(0,Math.min(rows.length,ownIndex+6)).map(function(row){return{kind:'row',row:row}});var output=rows.slice(0,5).map(function(row){return{kind:'row',row:row}});if(ownIndex>=0){var start=Math.max(5,ownIndex-5);var end=Math.min(rows.length,ownIndex+6);if(start>5)output.push({kind:'gap'});for(var index=start;index<end;index+=1)output.push({kind:'row',row:rows[index]})}return output};
 var appendCell=function(tr,text,className){var td=document.createElement('td');td.textContent=text;if(className)td.className=className;tr.appendChild(td);return td};
-var renderRanking=function(metric){
-document.querySelectorAll('[data-rank-sort]').forEach(function(button){var active=button.dataset.rankSort===metric;button.classList.toggle('is-active',active);button.setAttribute('aria-selected',String(active))});
-var metricHeading=document.querySelector('[data-niche-metric-heading]');if(metricHeading)metricHeading.textContent=metricLabels[metric];
-var rankingTable=document.querySelector('[data-niche-ranking-table]');var growthEmpty=document.querySelector('[data-niche-growth-empty]');var showGrowthEmpty=metric==='growth'&&growthReadyCount<5;if(rankingTable)rankingTable.hidden=showGrowthEmpty;if(growthEmpty)growthEmpty.hidden=!showGrowthEmpty;
-var sorted=sortRows(rankingRows,metric);var posted=sorted.filter(function(row){return Number(row.weekly_shorts_views||0)>0});var ranked=metric==='subscribers'?sorted:metric==='growth'?sorted.filter(function(row){return row.growth_status==='measured'}):posted;var newGrowth=metric==='growth'?sorted.filter(function(row){return row.growth_status==='new'}):[];var underMinimum=metric==='growth'?sorted.filter(function(row){return row.growth_status==='under_minimum'}):[];var insufficient=metric==='growth'?sorted.filter(function(row){return row.growth_status==='insufficient'}):[];var noShorts=metric==='subscribers'?[]:sorted.filter(function(row){return Number(row.weekly_shorts_views||0)===0});ranked.forEach(function(row,index){row._rank=index+1});newGrowth.concat(underMinimum,insufficient,noShorts).forEach(function(row){row._rank=null});
-var own=sorted.find(function(row){return row.is_you})||null;var ownId=own?own.youtube_channel_id:'';var items=visibleRows(ranked,ownId);if(newGrowth.length){items.push({kind:'new-growth'});items=items.concat(visibleRows(newGrowth,ownId))}if(underMinimum.length){items.push({kind:'under-minimum'});items=items.concat(visibleRows(underMinimum,ownId))}if(insufficient.length)items.push({kind:'insufficient',count:insufficient.length});if(noShorts.length)items.push({kind:'no-shorts',count:noShorts.length});
+var renderRanking=function(metric,direction){
+document.querySelectorAll('[data-rank-sort]').forEach(function(button){var active=button.dataset.rankSort===metric;button.classList.toggle('is-active',active);button.setAttribute('aria-sort',active?(direction==='desc'?'descending':'ascending'):'none');var indicator=button.querySelector('[data-sort-indicator]');if(indicator)indicator.textContent=active?(direction==='desc'?'▼':'▲'):''});
+var available=rankingRows.filter(function(row){return hasMetricValue(row,metric)});var ranked=sortRows(available,metric,direction);var unavailable=rankingRows.length-ranked.length;ranked.forEach(function(row,index){row._rank=index+1});rankingRows.filter(function(row){return!hasMetricValue(row,metric)}).forEach(function(row){row._rank=null});
+var own=rankingRows.find(function(row){return row.is_you})||null;var ownId=own?own.youtube_channel_id:'';var items=visibleRows(ranked,ownId);if(unavailable)items.push({kind:'unavailable',count:unavailable});
 rankingBody.replaceChildren();
-items.forEach(function(item){var tr=document.createElement('tr');if(item.kind==='gap'){tr.className='customer-niche-divider';var gap=appendCell(tr,'⋮','customer-niche-divider-mark');gap.colSpan=4;rankingBody.appendChild(tr);return}if(item.kind==='no-shorts'||item.kind==='insufficient'||item.kind==='new-growth'||item.kind==='under-minimum'){tr.className='customer-niche-no-shorts';var message=item.kind==='no-shorts'?item.count+' channels had no Shorts':item.kind==='insufficient'?item.count+' channels need more history':item.kind==='under-minimum'?'Under 1,000 views — not ranked':'New this week';var label=appendCell(tr,message);label.colSpan=4;rankingBody.appendChild(tr);return}var row=item.row;if(row.is_you)tr.classList.add('is-you');appendCell(tr,row._rank?'#'+row._rank:'—','num');var creator=appendCell(tr,'');var link=document.createElement('a');link.className='customer-niche-creator-link';link.href='https://youtube.com/channel/'+encodeURIComponent(row.youtube_channel_id);link.target='_blank';link.rel='noopener noreferrer';link.textContent=row.channel_name||'Untitled channel';creator.appendChild(link);if(row.is_you){var you=document.createElement('span');you.className='customer-niche-you-pill';you.textContent='You';creator.appendChild(you)}var value=metric==='subscribers'?(row.subscribers_display||'—'):metric==='growth'?(row.growth_display||'—'):(row.weekly_shorts_views_display||'0');var valueCell=appendCell(tr,value,'num customer-niche-growth');if(metric==='growth'&&row.growth_status==='under_minimum')valueCell.classList.add('is-muted');else if(metric==='growth'&&Number(row.growth_value||0)>0)valueCell.classList.add('is-up');else if(metric==='growth'&&Number(row.growth_value||0)<0)valueCell.classList.add('is-down');var change=metric==='growth'&&row.growth_status==='new'?'New':((row.rank_change_by||{})[metric]||'');if(change==='—')change='';var changeCell=appendCell(tr,change,'num customer-niche-rank-change');if(change.startsWith('↑'))changeCell.classList.add('is-up');if(change.startsWith('↓'))changeCell.classList.add('is-down');rankingBody.appendChild(tr)});
-var rankValue=document.querySelector('[data-niche-rank]');var rankTotal=document.querySelector('[data-niche-rank-total]');var rankNote=document.querySelector('[data-niche-rank-note]');var heroChange=document.querySelector('[data-niche-hero-change]');var unranked=!own||own._rank===null;var growthReason=function(row){if(!row)return'Not enough history';if(row.growth_reason)return row.growth_reason;if(row.growth_status==='no_shorts')return'No Shorts this week';if(row.growth_status==='under_minimum')return'Under 1,000 views';return'Not enough history'};if(unranked){rankValue.textContent='—';rankTotal.textContent='';rankNote.textContent=metric==='growth'?'':'No Shorts that week';rankValue.title=metric==='growth'?growthReason(own):'';heroChange.textContent='';heroChange.className='customer-niche-hero-change'}else{rankValue.textContent='#'+own._rank;rankTotal.textContent='/ '+rankingRows.length;rankNote.textContent=metric==='growth'?(own.growth_display||''):'';rankValue.title='';var hero=(own.rank_change_by||{})[metric]||'';heroChange.textContent=hero.startsWith('↑')||hero.startsWith('↓')?hero:'';heroChange.className='customer-niche-hero-change'+(hero.startsWith('↑')?' is-up':hero.startsWith('↓')?' is-down':'')}
+items.forEach(function(item){var tr=document.createElement('tr');if(item.kind==='gap'){tr.className='customer-niche-divider';var gap=appendCell(tr,'⋮','customer-niche-divider-mark');gap.colSpan=5;rankingBody.appendChild(tr);return}if(item.kind==='unavailable'){tr.className='customer-niche-no-shorts';var label=appendCell(tr,item.count+' channels had no Shorts / not enough history');label.colSpan=5;rankingBody.appendChild(tr);return}var row=item.row;if(row.is_you)tr.classList.add('is-you');appendCell(tr,'#'+row._rank,'num');var creator=appendCell(tr,'');var link=document.createElement('a');link.className='customer-niche-creator-link';link.href='https://youtube.com/channel/'+encodeURIComponent(row.youtube_channel_id);link.target='_blank';link.rel='noopener noreferrer';link.textContent=row.channel_name||'Untitled channel';creator.appendChild(link);if(row.is_you){var you=document.createElement('span');you.className='customer-niche-you-pill';you.textContent='You';creator.appendChild(you)}appendCell(tr,row.subscribers_display||'—','num');appendCell(tr,row.weekly_shorts_views_display||'0','num');var change=row.growth_status==='new'?'New':(row.growth_display||'—');var changeCell=appendCell(tr,change,'num customer-niche-growth');if(Number(row.growth_value||0)>0)changeCell.classList.add('is-up');if(Number(row.growth_value||0)<0)changeCell.classList.add('is-down');rankingBody.appendChild(tr)});
+var rankValue=document.querySelector('[data-niche-rank]');var rankTotal=document.querySelector('[data-niche-rank-total]');var rankNote=document.querySelector('[data-niche-rank-note]');var unranked=!own||own._rank===null;if(unranked){rankValue.textContent='—';rankTotal.textContent=''}else{rankValue.textContent='#'+own._rank;rankTotal.textContent='/ '+rankingRows.length}rankNote.textContent='by '+metricLabels[metric];rankValue.title=unranked?(metric==='weekly_views'?'No Shorts this week':'Not enough history'):'';
 };
-document.querySelectorAll('[data-rank-sort]').forEach(function(button){button.addEventListener('click',function(){renderRanking(button.dataset.rankSort)})});renderRanking('weekly_views');
+document.querySelectorAll('[data-rank-sort]').forEach(function(button){button.addEventListener('click',function(){var key=button.dataset.rankSort;if(sortState.key===key){sortState.direction=sortState.direction==='desc'?'asc':'desc'}else{sortState={key:key,direction:'desc'}}renderRanking(sortState.key,sortState.direction)})});renderRanking(sortState.key,sortState.direction);
 }
 document.querySelectorAll('[data-niche-tab]').forEach(function(button){button.addEventListener('click',function(){var section=button.closest('.vs-card');section.querySelectorAll('[data-niche-tab]').forEach(function(item){var active=item===button;item.classList.toggle('is-active',active);item.setAttribute('aria-selected',String(active))});section.querySelectorAll('[data-niche-panel]').forEach(function(panel){panel.hidden=panel.dataset.nichePanel!==button.dataset.nicheTab})})});
 document.querySelectorAll('[data-recent-tab]').forEach(function(button){button.addEventListener('click',function(){document.querySelectorAll('[data-recent-tab]').forEach(function(item){item.classList.toggle('is-active',item===button)});document.querySelectorAll('[data-recent-panel]').forEach(function(panel){panel.hidden=panel.dataset.recentPanel!==button.dataset.recentTab})})});

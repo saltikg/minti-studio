@@ -59,9 +59,9 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
         _CustomerConnection(), owner_user_id="owner-1", brand_id="brand-1"
     )
 
-    assert page["place"]["rank"] == 1
+    assert page["place"]["rank"] == 2
     own_row = next(row for row in page["place"]["neighbors"] if row.get("is_you"))
-    assert own_row["rank_change_display"] == "↑1"
+    assert own_row["rank_change_display"] == "—"
     assert [row["youtube_channel_id"] for row in page["place"]["neighbors"] if row["is_you"]] == ["UC-A"]
     client_own = next(row for row in page["ranking_rows"] if row["is_you"])
     assert client_own["rank_by"] == {
@@ -69,10 +69,8 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     }
     assert client_own["rank_change_by"]["weekly_views"] == "↑1"
     assert page["show_weekly_change"] is True
-    assert page["initial_rank"] == 1
-    assert page["growth_ready_count"] == 3
-    assert page["growth_available_date"] == "2026-12-21"
-    assert page["growth_available_date_display"] == "Dec 21"
+    assert page["initial_rank"] == 2
+    assert page["ranking"] == "subscribers"
 
 
 def test_compact_number():
@@ -197,7 +195,7 @@ def test_growth_uses_only_exact_history_and_at_most_four_previous_weeks():
     assert round(metrics["measured"]["value"], 3) == 3.267
 
 
-def test_growth_edge_cases_require_two_exact_weeks_and_one_thousand_current_views():
+def test_growth_edge_cases_require_two_exact_weeks_without_a_volume_floor():
     metrics = customer_niche._channel_growth_metrics(
         ["measured", "under", "new", "insufficient", "none"],
         {"measured": 2_000, "under": 900, "new": 1_500,
@@ -217,14 +215,14 @@ def test_growth_edge_cases_require_two_exact_weeks_and_one_thousand_current_view
     assert metrics["measured"]["status"] == "measured"
     assert round(metrics["measured"]["value"], 3) == 1.667
     assert metrics["measured"]["previous_average"] == 750
-    assert metrics["under"]["status"] == "under_minimum"
+    assert metrics["under"]["status"] == "measured"
     assert metrics["under"]["value"] == 1.0
     assert metrics["new"]["status"] == "new"
     assert metrics["insufficient"]["status"] == "insufficient"
     assert metrics["none"]["status"] == "no_shorts"
 
 
-def test_growth_rank_map_excludes_below_minimum_even_when_percent_is_available():
+def test_growth_rank_map_includes_below_one_thousand_views():
     rows = [
         {"youtube_channel_id": "ranked", "title": "Ranked", "subscriber_count": 1_000},
         {"youtube_channel_id": "under", "title": "Under", "subscriber_count": 1_000},
@@ -232,15 +230,37 @@ def test_growth_rank_map_excludes_below_minimum_even_when_percent_is_available()
     views = {"ranked": 1_000, "under": 999}
     growth = {
         "ranked": {"status": "measured", "value": 0.1},
-        "under": {"status": "under_minimum", "value": 5.0},
+        "under": {"status": "measured", "value": 5.0},
     }
 
-    assert customer_niche._rank_map(rows, "growth", views, growth) == {"ranked": 1}
+    assert customer_niche._rank_map(rows, "growth", views, growth) == {
+        "under": 1, "ranked": 2,
+    }
     under = customer_niche._display_rank_row(
         rows[1], 2, set(), weekly_views=views, growth_metrics=growth,
     )
     assert under["growth_display"] == "+500%"
-    assert under["growth_status"] == "under_minimum"
+    assert under["growth_status"] == "measured"
+
+
+def test_zero_previous_average_displays_new_and_is_not_change_ranked():
+    rows = [{
+        "youtube_channel_id": "new", "title": "New channel",
+        "subscriber_count": 2_000,
+    }]
+    metrics = customer_niche._channel_growth_metrics(
+        ["new"], {"new": 800}, [
+            {"exact": True, "views": {"new": 0}},
+            {"exact": True, "views": {"new": 0}},
+        ],
+    )
+
+    assert metrics["new"]["status"] == "new"
+    assert customer_niche._rank_map(rows, "growth", {"new": 800}, metrics) == {}
+    display = customer_niche._display_rank_row(
+        rows[0], 1, set(), weekly_views={"new": 800}, growth_metrics=metrics,
+    )
+    assert display["growth_display"] == "New"
 
 
 def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
@@ -265,53 +285,47 @@ def test_hidden_niche_is_only_allowed_for_admin_operation_preview():
     assert "COALESCE(n.status,'active')='active'" not in admin.sql
 
 
-def test_customer_niche_template_has_segmented_ranking_and_four_columns():
+def test_customer_niche_template_has_one_sortable_five_column_table():
     template = Path("app/video_shorts/templates/customer_niche.html").read_text(encoding="utf-8")
 
     assert "customer-niche-eyebrow" not in template
     assert "creators Minti follows, checked by hand" not in template
     assert "refreshes every Monday" not in template
     assert "{{ niche_page.pool_size }} channels · {{ niche_page.cohort_start_display }} – {{ niche_page.cohort_end_display }}" in template
-    assert "customer-niche-switcher" in template
-    assert "ti-player-play" in template
-    assert "ti-trending-up" in template
-    assert "ti-users" in template
+    assert "customer-niche-switcher" not in template
+    assert "customer-niche-switch" not in template
     assert "Views (90d)" not in template
     assert "Rank by" not in template
     assert 'data-rank-sort="weekly_views"' in template
     assert 'data-rank-sort="growth"' in template
     assert 'data-rank-sort="subscribers"' in template
-    assert "<span>Shorts views</span>" in template
-    assert "<span>Growth</span>" in template
-    assert "metricLabels={weekly_views:'Shorts views',growth:'Growth',subscribers:'Subscribers'}" in template
-    assert "Views on Shorts posted {{ niche_page.cohort_start_display }} – {{ niche_page.cohort_end_display }}" in template
+    assert "var sortState={key:'subscribers',direction:'desc'}" in template
+    assert "metricLabels={weekly_views:'Shorts views',growth:'change',subscribers:'subscribers'}" in template
+    assert "sortState.direction=sortState.direction==='desc'?'asc':'desc'" in template
+    assert "direction==='desc'?'▼':'▲'" in template
     assert "This week's Shorts views vs this channel's average of the 4 weeks before." in template
-    assert 'title="Current subscribers"' in template
     assert "Reach" not in template
     assert "reachPercent" not in template
     assert "+'%'" not in template
-    assert "No Shorts that week" in template
-    assert '<th>Rank</th><th>Creator</th><th class="text-end" data-niche-metric-heading>Views</th><th class="text-end">Change</th>' in template
+    assert "<th>Rank</th><th>Creator</th>" in template
+    assert ">Subscribers <span" in template
+    assert ">Shorts views <span" in template
+    assert ">Change <span" in template
     assert "customer-niche-place-foot" not in template
     assert "visibleRows" in template
     assert "ownIndex<15" in template
     assert "ownIndex-5" in template
     assert "ownIndex+6" in template
-    assert "channels had no Shorts" in template
+    assert "channels had no Shorts / not enough history" in template
     assert "https://youtube.com/channel/" in template
     assert "growth_status==='new'?'New'" in template
     assert "growth_display" in template
-    assert "growth_status==='under_minimum'" in template
-    assert ".customer-niche-growth.is-muted" in template
-    assert "valueCell.classList.add('is-muted')" in template
-    assert "data-niche-growth-empty" in template
-    assert "data-niche-ranking-table" in template
-    assert (
-        "Growth appears once we have 2 weeks of data for this niche — around "
-        "{{ niche_page.growth_available_date_display }}."
-    ) in template
-    assert "growth_reason" in template
-    assert "rankValue.title" in template
+    assert "growth_status==='under_minimum'" not in template
+    assert "data-niche-growth-empty" not in template
+    assert "Growth appears once we have 2 weeks of data" not in template
+    assert "rankNote.textContent='by '+metricLabels[metric]" in template
+    assert "gap.colSpan=5" in template
+    assert "label.colSpan=5" in template
     assert "Views / sub" not in template
     assert '<a class="customer-niche-short" href="{{ card.url }}" target="_blank"' in template
 
