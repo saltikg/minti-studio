@@ -1,6 +1,11 @@
 from app.video_shorts.services import compilation_media
 from app.video_shorts.services.social_queue_identity import queue_identity_filter
 from app.video_shorts.services import youtube_scheduling
+from app.video_shorts.services.outreach_category_policy import (
+    category_is_blocked,
+    load_blocked_outreach_categories,
+    save_blocked_outreach_categories,
+)
 
 import json
 import io
@@ -18775,6 +18780,52 @@ def admin_share_link_cancel_scheduled_email(share_link_id: int, schedule_id: int
         conn.close()
 
 
+@video_shorts_bp.route("/api/admin/outreach-schedules/<int:schedule_id>/release", methods=["POST"])
+@require_admin
+def admin_release_held_outreach_email(schedule_id: int):
+    conn = get_db()
+    try:
+        ensure_outreach_scheduled_email_schema(conn)
+        held = conn.execute(
+            """
+            SELECT id FROM outreach_scheduled_emails
+            WHERE id = ? AND status = 'held'
+              AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
+            LIMIT 1
+            """,
+            [schedule_id],
+        ).fetchone()
+        if not held:
+            return jsonify({"ok": False, "error": "not_held"}), 409
+        active = [
+            row[0] for row in conn.execute(
+                """
+                SELECT scheduled_at FROM outreach_scheduled_emails
+                WHERE status IN ('scheduled', 'processing')
+                  AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
+                """
+            ).fetchall() if row[0]
+        ]
+        scheduled_at = allocate_next_outreach_slot(now=datetime.now(timezone.utc), scheduled_datetimes=active)
+        conn.execute(
+            """
+            UPDATE outreach_scheduled_emails
+            SET status = 'scheduled', scheduled_at = ?, held_reason = NULL,
+                held_at = NULL, held_by = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'held'
+            """,
+            [scheduled_at, schedule_id],
+        )
+        conn.commit()
+        return jsonify({"ok": True, "status": "scheduled", "scheduled_at_pst": _format_datetime_pst(scheduled_at)})
+    except Exception:
+        conn.rollback()
+        current_app.logger.exception("Failed to release held outreach email id=%s", schedule_id)
+        return jsonify({"ok": False, "error": "release_failed"}), 500
+    finally:
+        conn.close()
+
+
 @video_shorts_bp.route("/api/generated-shorts/share-link/<int:share_link_id>/language", methods=["POST"])
 @require_admin
 def admin_generated_short_share_link_set_language(share_link_id: int):
@@ -22812,7 +22863,7 @@ def _load_admin_outreach_emails(
         return [], 0, empty_summary, {"dates": [], "sent": []}, "all", [], "all", "all", "", "", "", "", "", "bucket", "asc"
 
     normalized_status = str(status_filter or "all").strip().lower()
-    if normalized_status not in {"all", "scheduled", "processing", "sent", "failed", "cancelled", "skipped"}:
+    if normalized_status not in {"all", "scheduled", "processing", "sent", "failed", "cancelled", "skipped", "held"}:
         normalized_status = "all"
     bucket_keys = {"failed", "hot_repeat", "watched_no_convert", "visited_once", "sent_no_visit", "scheduled", "converted"}
     raw_bucket_values: list[str] = []
@@ -27485,6 +27536,7 @@ def admin_discovery_lead_pipeline():
         lead_dir = "desc"
     conn = get_db_readonly()
     try:
+        blocked_outreach_categories = load_blocked_outreach_categories(conn)
         discovery_columns = table_columns(conn, "discovery_leads")
         keyword_columns = table_columns(conn, "keyword_queue")
         has_discovery = bool(discovery_columns)
@@ -27598,6 +27650,7 @@ def admin_discovery_lead_pipeline():
                     email_lookup_dashboard=email_lookup_dashboard,
                     email_lookup_overview=None,
                     email_lookup=None,
+                    blocked_outreach_categories=blocked_outreach_categories,
                 )
             try:
                 promote_queue_count_value = promote_queue_count(conn)
@@ -27668,6 +27721,11 @@ def admin_discovery_lead_pipeline():
             best_source_video_id_sql = "best_source_video_id" if "best_source_video_id" in discovery_columns else "NULL"
             promoted_source_video_id_sql = "promoted_source_video_id" if "promoted_source_video_id" in discovery_columns else "NULL"
             raw_json_sql = "raw_json" if "raw_json" in discovery_columns else "NULL"
+            category_sql = (
+                "COALESCE(NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '')"
+                if "category" in discovery_columns and "raw_json" in discovery_columns
+                else "COALESCE(NULLIF(category, ''), '')" if "category" in discovery_columns else "''"
+            )
             shorts_90d_sql = (
                 "CAST(NULLIF(raw_json->>'shorts_last_90d', '') AS BIGINT)"
                 if "raw_json" in discovery_columns
@@ -27909,6 +27967,7 @@ def admin_discovery_lead_pipeline():
                     , {already_posting_shorts_sql} AS already_posting_shorts
                     , {last_upload_at_sql} AS last_upload_at
                     , {shorts_90d_sql} AS shorts_last_90d
+                    , {category_sql} AS category
                 FROM discovery_leads
                 WHERE id IN ({lead_id_placeholders})
                 """,
@@ -27947,7 +28006,7 @@ def admin_discovery_lead_pipeline():
                     "shorts_last_15d": row[6],
                     "s1_priority": 2 if int(row[6] or 0) >= 9 else 1,
                     "s1_priority_label": "Fallback" if int(row[6] or 0) >= 9 else "Standard",
-                    "shorts_last_90d": row[43],
+                    "shorts_last_90d": row[44],
                     "icp_fit": bool(row[7]) if row[7] is not None else None,
                     "creator_email": str(row[8] or ""),
                     "email_confidence": row[9],
@@ -27987,6 +28046,8 @@ def admin_discovery_lead_pipeline():
                     "face_checked_at": _format_datetime_pst(row[41]),
                     "already_posting_shorts": bool(row[42]),
                     "last_upload_at": _format_datetime_pst(row[43]),
+                    "category": str(row[45] or ""),
+                    "blocked_for_outreach": category_is_blocked(row[45], blocked_outreach_categories),
                     "outreach_greeting_name": outreach_greeting_value,
                     "outreach_greeting_text": outreach_greeting_text,
                     "outreach_greeting_is_generic": not bool(outreach_greeting_value),
@@ -28432,7 +28493,31 @@ def admin_discovery_lead_pipeline():
         email_lookup_dashboard=email_lookup_dashboard,
         email_lookup_overview=email_lookup_overview,
         email_lookup=email_lookup,
+        blocked_outreach_categories=blocked_outreach_categories,
     )
+
+
+@video_shorts_bp.route("/admin/lead-pipeline/outreach-blocked-categories", methods=["POST"])
+@require_admin
+def admin_save_outreach_blocked_categories():
+    raw = str(request.form.get("blocked_categories") or "")
+    categories = [line.strip() for line in raw.splitlines() if line.strip()]
+    conn = get_db()
+    try:
+        current_user = getattr(g, "vs_current_user", {}) or {}
+        saved = save_blocked_outreach_categories(
+            conn,
+            categories,
+            updated_by=str(current_user.get("id") or "admin"),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    flash(f"Saved {len(saved)} blocked outreach categories.", "success")
+    return redirect(url_for("video_shorts_bp.admin_discovery_lead_pipeline", tab="settings"))
 
 
 def _lookup_bool_arg(name: str, default: bool = True) -> bool:

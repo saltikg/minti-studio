@@ -278,7 +278,7 @@
       <div>
         <label class="form-label mb-2" for="outreach-status">Status</label>
         <select id="outreach-status" name="status" class="form-select">
-          {% for status in ['all', 'scheduled', 'processing', 'sent', 'failed', 'cancelled', 'skipped'] %}
+          {% for status in ['all', 'scheduled', 'held', 'processing', 'sent', 'failed', 'cancelled', 'skipped'] %}
             <option value="{{ status }}" {% if selected_status == status %}selected{% endif %}>{{ status|capitalize }}</option>
           {% endfor %}
         </select>
@@ -427,7 +427,10 @@
                           <td>{{ send.stage or '—' }}{% if send.language %} · {{ send.language }}{% endif %}</td>
                           <td>{{ send.scheduled_at_pst or '—' }}</td>
                           <td>{{ send.sent_at_pst or '—' }}</td>
-                          <td><span class="admin-outreach-pill status-{{ send.status }}">{{ send.status or '—' }}</span></td>
+                          <td>
+                            <span class="admin-outreach-pill status-{{ send.status }}">{{ send.status or '—' }}</span>
+                            {% if send.status == 'held' %}<button type="button" data-release-endpoint="{{ url_for('video_shorts_bp.admin_release_held_outreach_email', schedule_id=send.id) }}">Release</button>{% endif %}
+                          </td>
                           <td>{{ send.attempts }}/{{ send.max_attempts }}</td>
                           <td>{{ send.bucket_at_send or '—' }}</td>
                           <td>{{ send.provider_message_id or '—' }}</td>
@@ -597,6 +600,21 @@
     }
 
     document.addEventListener("click", async (event) => {
+      const releaseButton = event.target.closest("[data-release-endpoint]");
+      if (releaseButton && !releaseButton.disabled) {
+        releaseButton.disabled = true;
+        try {
+          const response = await fetch(releaseButton.dataset.releaseEndpoint, {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"}, body: "{}"});
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+          setOutreachFeedback(`Released; rescheduled for ${payload.scheduled_at_pst}.`, "is-success");
+          window.location.reload();
+        } catch (error) {
+          releaseButton.disabled = false;
+          setOutreachFeedback(`Release failed: ${error.message}`, "is-error");
+        }
+        return;
+      }
       const cancelButton = event.target.closest("[data-cancel-endpoint]");
       if (!cancelButton || cancelButton.disabled) return;
       const endpoint = String(cancelButton.dataset.cancelEndpoint || "").trim();

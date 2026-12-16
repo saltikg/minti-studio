@@ -335,6 +335,9 @@ def ensure_outreach_scheduled_email_schema(conn) -> None:
         ("created_at", timestamp_sql),
         ("updated_at", timestamp_sql),
         ("created_by", "VARCHAR"),
+        ("held_reason", "VARCHAR"),
+        ("held_at", timestamp_sql),
+        ("held_by", "VARCHAR"),
     ):
         if col_name in cols:
             continue
@@ -1384,7 +1387,7 @@ def _active_or_completed_sequence_exists(conn, *, share_link_id: int, sequence_n
         FROM outreach_scheduled_emails
         WHERE share_link_id = ?
           AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = ?
-          AND status IN ('scheduled', 'processing', 'sent', 'skipped')
+          AND status IN ('scheduled', 'processing', 'sent', 'skipped', 'held')
         LIMIT 1
         """,
         [share_link_id, sequence_number],

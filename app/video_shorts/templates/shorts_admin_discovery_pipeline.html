@@ -797,6 +797,14 @@
     {% set automation_control = automation.control or {} %}
     <div data-pipeline-panel="settings">
     <div class="discovery-action-bar">
+      <form method="post" action="{{ url_for('video_shorts_bp.admin_save_outreach_blocked_categories') }}">
+        <div class="discovery-summary-label">Blocked for outreach categories</div>
+        <div class="discovery-muted mb-2">One exact category label per line. S1 promotion requires an explicit override; follow-ups are unaffected.</div>
+        <textarea class="form-control" name="blocked_categories" rows="4">{{ blocked_outreach_categories|join('\n') }}</textarea>
+        <button type="submit" class="btn btn-sm btn-outline-warning mt-2">Save blocked categories</button>
+      </form>
+    </div>
+    <div class="discovery-action-bar">
       <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap">
         <div>
           <div class="discovery-summary-label">Discovery automation</div>
@@ -1127,6 +1135,7 @@
           class="discovery-lead-card discovery-lead-row{% if is_promotable %} discovery-frame-review-row{% endif %}"
           data-discovery-lead-id="{{ lead.id }}"
           data-promote-status="{{ promote_status }}"
+          data-blocked-category="{{ '1' if lead.blocked_for_outreach else '0' }}"
           {% if is_promotable %}data-frame-review-lead-id="{{ lead.id }}"{% endif %}
           data-channel-url="{{ lead.channel_url or ('https://www.youtube.com/channel/' ~ lead.youtube_channel_id) }}"
           tabindex="0"
@@ -1144,6 +1153,7 @@
             <span class="discovery-lead-separator">·</span>
             <span class="discovery-lead-stat"><strong>{{ lead.s1_priority }}</strong> S1 priority · {{ lead.s1_priority_label }}</span>
             <span class="discovery-status {{ lead.status }}">{{ lead.status }}</span>
+            {% if lead.blocked_for_outreach %}<span class="discovery-status face_fail">blocked category: {{ lead.category }}</span>{% endif %}
             {% if lead.already_posting_shorts %}<span class="discovery-status face_unsure">already posting Shorts</span>{% endif %}
           </div>
 
@@ -1841,6 +1851,15 @@
 
 	      async function enqueuePromote(leadIds, sourceVideoIdByLead = {}) {
 	        const payload = { lead_ids: leadIds };
+	        const blocked = leadIds.filter((leadId) => {
+	          const card = document.querySelector(`[data-discovery-lead-id="${leadId}"]`);
+	          return card && card.dataset.blockedCategory === '1';
+	        });
+	        if (blocked.length) {
+	          const approved = window.confirm(`Override blocked outreach category for ${blocked.length} selected lead${blocked.length === 1 ? '' : 's'}?`);
+	          if (!approved) throw new Error('Blocked category override was not approved.');
+	          payload.override_blocked_category = true;
+	        }
 	        const sourceMap = {};
 	        Object.keys(sourceVideoIdByLead).forEach((leadId) => {
 	          if (sourceVideoIdByLead[leadId]) sourceMap[leadId] = sourceVideoIdByLead[leadId];

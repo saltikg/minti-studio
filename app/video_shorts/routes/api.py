@@ -49,6 +49,7 @@ from app.video_shorts.services.discovery_blocklist import (
     refresh_discovery_lead_categories,
 )
 from app.video_shorts.services.discovery_keyword_metrics import ensure_discovery_keyword_unique_results
+from app.video_shorts.services.outreach_category_policy import category_is_blocked, load_blocked_outreach_categories
 from app.video_shorts.services.transcript_service import _normalize_segments_for_use
 from app.video_shorts.services.user_events import prepare_transcript_completed_transition, track_event
 from app.video_shorts.services.usage_metering import add_transcription_minutes, get_usage_snapshot
@@ -4099,6 +4100,7 @@ def admin_keyword_queue_delete():
         return jsonify(payload), status
 
     payload = request.get_json(silent=True) or {}
+    override_blocked_category = payload.get("override_blocked_category") is True
     raw_ids = payload.get("ids") or payload.get("keyword_ids") or []
     raw_texts = payload.get("texts") or payload.get("keywords") or []
     delete_searched = bool(payload.get("delete_searched") or payload.get("all_searched"))
@@ -4905,6 +4907,7 @@ def admin_discovery_promote_to_lead():
         current_user = getattr(g, "vs_current_user", {}) or {}
         requested_by = str((current_user or {}).get("id") or "admin").strip()
         ensure_discovery_promote_queue_schema(conn)
+        blocked_outreach_categories = load_blocked_outreach_categories(conn)
         promotion_blocked_sql = discovery_lead_blocked_sql("discovery_leads")
         for lead_id in lead_ids:
             try:
@@ -4912,7 +4915,8 @@ def admin_discovery_promote_to_lead():
                     """
                     SELECT id, youtube_channel_id, channel_title, channel_description,
                            subscriber_count, creator_name, creator_email, icp_fit,
-                           autopilot_lead_id
+                           autopilot_lead_id,
+                           COALESCE(NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '') AS category
                     FROM discovery_leads
                     WHERE id = ?
                       AND NOT ({promotion_blocked_sql})
@@ -4933,7 +4937,15 @@ def admin_discovery_promote_to_lead():
                     "creator_email": str(row[6] or "").strip(),
                     "icp_fit": bool(row[7]) if row[7] is not None else None,
                     "autopilot_lead_id": str(row[8] or "").strip(),
+                    "category": str(row[9] or "").strip(),
                 }
+                if category_is_blocked(lead["category"], blocked_outreach_categories) and not override_blocked_category:
+                    skipped.append({
+                        "id": lead_id,
+                        "reason": "blocked_category_requires_override",
+                        "category": lead["category"],
+                    })
+                    continue
                 if not lead["creator_email"]:
                     skipped.append({"id": lead_id, "reason": "missing_email"})
                     continue
