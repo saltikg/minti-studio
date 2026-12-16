@@ -9006,21 +9006,6 @@ def process_new_lead_autodownload(*, limit: int = 1) -> bool:
         if not lead_pipeline_available(conn):
             conn.commit()
             return False
-        discovery_columns = table_columns(conn, "discovery_leads")
-        if {"autopilot_lead_id", "shorts_last_15d"}.issubset(discovery_columns):
-            discovery_shorts_sql = "COALESCE(d.shorts_last_15d, 0)"
-            discovery_join_sql = """
-                LEFT JOIN (
-                    SELECT CAST(autopilot_lead_id AS VARCHAR) AS autopilot_lead_id,
-                           MAX(COALESCE(shorts_last_15d, 0)) AS shorts_last_15d
-                    FROM discovery_leads
-                    WHERE autopilot_lead_id IS NOT NULL
-                    GROUP BY CAST(autopilot_lead_id AS VARCHAR)
-                ) d ON d.autopilot_lead_id = CAST(l.id AS VARCHAR)
-            """
-        else:
-            discovery_shorts_sql = "0"
-            discovery_join_sql = ""
         rows = conn.execute(
             f"""
             SELECT
@@ -10874,8 +10859,23 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
         if not lead_pipeline_available(conn):
             conn.commit()
             return False
-        rows = conn.execute(
+        discovery_columns = table_columns(conn, "discovery_leads")
+        if {"autopilot_lead_id", "shorts_last_15d"}.issubset(discovery_columns):
+            discovery_shorts_sql = "COALESCE(d.shorts_last_15d, 0)"
+            discovery_join_sql = """
+                LEFT JOIN (
+                    SELECT CAST(autopilot_lead_id AS VARCHAR) AS autopilot_lead_id,
+                           MAX(COALESCE(shorts_last_15d, 0)) AS shorts_last_15d
+                    FROM discovery_leads
+                    WHERE autopilot_lead_id IS NOT NULL
+                    GROUP BY CAST(autopilot_lead_id AS VARCHAR)
+                ) d ON d.autopilot_lead_id = CAST(l.id AS VARCHAR)
             """
+        else:
+            discovery_shorts_sql = "0"
+            discovery_join_sql = ""
+        rows = conn.execute(
+            f"""
             SELECT
                 CAST(l.id AS VARCHAR),
                 l.creator_name,

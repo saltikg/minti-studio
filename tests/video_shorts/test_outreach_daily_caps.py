@@ -80,6 +80,43 @@ def test_followups_are_due_after_business_days_in_pacific_time():
     assert s3_due.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2026-12-14 10:17"
 
 
+def test_approved_lead_query_renders_priority_sql(monkeypatch):
+    captured_sql = []
+
+    class Result:
+        def fetchall(self):
+            return []
+
+    class Conn:
+        def execute(self, sql, _params=None):
+            captured_sql.append(sql)
+            return Result()
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+        def close(self):
+            return None
+
+    conn = Conn()
+    monkeypatch.setattr(generation, "get_db", lambda: conn)
+    monkeypatch.setattr(generation, "lead_pipeline_available", lambda _conn: True)
+    monkeypatch.setattr(
+        generation,
+        "table_columns",
+        lambda _conn, table: {"autopilot_lead_id", "shorts_last_15d"} if table == "discovery_leads" else set(),
+    )
+
+    assert generation.process_approved_lead_autoschedule() is False
+    query = captured_sql[0]
+    assert "{discovery_shorts_sql}" not in query
+    assert "COALESCE(d.shorts_last_15d, 0) >= 9" in query
+    assert "BETWEEN 1000 AND 20000" in query
+
+
 def test_first_touch_slots_are_spaced_inside_pacific_window(monkeypatch):
     monkeypatch.setenv("OUTREACH_DAILY_NEW_CAP", "20")
     first = generation.allocate_next_outreach_slot(
