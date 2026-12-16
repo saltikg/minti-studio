@@ -29,7 +29,6 @@ from app.video_shorts.services.outreach_email_templates import (
     normalize_outreach_template_stage,
     render_bucket_followup_outreach_email,
     render_first_outreach_email_variant,
-    render_outreach_clipboard_text,
     render_outreach_email,
 )
 from app.video_shorts.services.trial_copy import DEFAULT_SHARE_TRIAL_DAYS, normalize_trial_days
@@ -319,7 +318,14 @@ def ensure_outreach_scheduled_email_schema(conn) -> None:
             created_at {timestamp_sql} NOT NULL DEFAULT {now_sql},
             updated_at {timestamp_sql} NOT NULL DEFAULT {now_sql},
             created_by VARCHAR,
-            s1_template VARCHAR NOT NULL DEFAULT 'standard'
+            s1_template VARCHAR NOT NULL DEFAULT 'standard',
+            template_key VARCHAR,
+            subject_id VARCHAR,
+            variant_ids VARCHAR,
+            rendered_subject TEXT,
+            rendered_text TEXT,
+            rendered_html TEXT,
+            rendered_at {timestamp_sql}
         )
         """
     )
@@ -347,6 +353,13 @@ def ensure_outreach_scheduled_email_schema(conn) -> None:
         ("held_at", timestamp_sql),
         ("held_by", "VARCHAR"),
         ("s1_template", "VARCHAR NOT NULL DEFAULT 'standard'"),
+        ("template_key", "VARCHAR"),
+        ("subject_id", "VARCHAR"),
+        ("variant_ids", "VARCHAR"),
+        ("rendered_subject", "TEXT"),
+        ("rendered_text", "TEXT"),
+        ("rendered_html", "TEXT"),
+        ("rendered_at", timestamp_sql),
     ):
         if col_name in cols:
             continue
@@ -444,13 +457,14 @@ def _outreach_postal_address() -> str:
 
 def _append_outreach_footer(*, text: str, html: str) -> tuple[str, str]:
     postal_address = _outreach_postal_address()
+    brand_line = "Minti Studio" + (f" · {postal_address}" if postal_address else "")
     footer_text = (
-        f'Minti Studio · {postal_address}\n'
+        f'{brand_line}\n'
         'Not interested? Just reply "no" and I won\'t email you again.'
     )
     footer_html = (
         '<div style="margin-top:24px;color:#666;font-size:12px;line-height:1.5">'
-        f'Minti Studio · {escape(postal_address)}<br>'
+        f'{escape(brand_line)}<br>'
         'Not interested? Just reply &quot;no&quot; and I won\'t email you again.'
         '</div>'
     )
@@ -742,9 +756,19 @@ def send_zoho_email(
     }
 
 
-def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object, language: object) -> dict[str, Any]:
+def render_share_link_outreach_email(
+    conn,
+    share_link_id: int,
+    *,
+    stage: object,
+    language: object,
+    sequence_number: object = None,
+    s1_template_override: object = None,
+    variant_ids_override: object = None,
+) -> dict[str, Any]:
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_language = normalize_outreach_template_language(language)
+    normalized_sequence = _normalize_outreach_sequence_number(sequence_number, stage=normalized_stage)
     row = conn.execute(
         """
         SELECT
@@ -813,6 +837,10 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
     generated_count = _generated_count_for_share_link(conn, share_link_id=share_link_id, lead_id=lead_id)
     free_tool_url = _free_tool_url_for_lead(lead_id)
     discovery_signal = load_share_link_discovery_signal(conn, row[13])
+    effective_s1_template = normalize_s1_template(
+        s1_template_override if s1_template_override is not None else row[19]
+    )
+    effective_variant_ids = variant_ids_override if variant_ids_override is not None else row[18]
     rendered_email = render_outreach_email(
         stage=normalized_stage,
         language=normalized_language,
@@ -821,34 +849,29 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         trial_days=trial_days,
         video_title=source_video_title,
         longform_last_60d=discovery_signal.get("longform_last_60d"),
-        shorts_last_15d=(row[20] if normalize_s1_template(row[19]) == "shorts_poster" else discovery_signal.get("shorts_last_15d")),
+        shorts_last_15d=(
+            row[20]
+            if effective_s1_template == "shorts_poster"
+            else discovery_signal.get("shorts_last_15d")
+        ),
         generated_count=generated_count,
         free_tool_url=free_tool_url,
         channel_name=channel_name,
         short_title=short_title,
         postal_address=_outreach_postal_address(),
-        variant_ids=row[18],
-        s1_template=row[19],
+        variant_ids=effective_variant_ids,
+        s1_template=effective_s1_template,
         s1_subject_id=row[17],
+        sequence_number=normalized_sequence,
         utm_campaign=utm_campaign,
     )
-    if normalized_stage == "first" and normalized_language == "EN":
-        clipboard_text = f"Subject: {rendered_email['subject']}\n\n{rendered_email['text']}"
-    else:
-        clipboard_text = render_outreach_clipboard_text(
-            stage=normalized_stage,
-            language=normalized_language,
-            recipient_name=recipient_name,
-            share_url=share_url,
-            trial_days=trial_days,
-            video_title=source_video_title,
-            longform_last_60d=discovery_signal.get("longform_last_60d"),
-            shorts_last_15d=discovery_signal.get("shorts_last_15d"),
-            generated_count=generated_count,
-            free_tool_url=free_tool_url,
-            channel_name=channel_name,
-            utm_campaign=utm_campaign,
+    if not (normalized_stage == "first" and normalized_language == "EN"):
+        rendered_text, rendered_html = _append_outreach_footer(
+            text=rendered_email["text"],
+            html=rendered_email["html"],
         )
+        rendered_email = {**rendered_email, "text": rendered_text, "html": rendered_html}
+    clipboard_text = f"Subject: {rendered_email['subject']}\n\n{rendered_email['text']}"
     return {
         "row": row,
         "recipient_email": recipient_email,
@@ -871,8 +894,9 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         "outreach_sending_mailbox": str(row[15] or "").strip().lower(),
         "outreach_subject_id": str(row[17] or "").strip().upper(),
         "outreach_variant_ids": str(row[18] or "").strip().upper(),
-        "s1_template": normalize_s1_template(row[19]),
+        "s1_template": effective_s1_template,
         "s1_shorts_15d": int(row[20]) if row[20] is not None else None,
+        "sequence_number": normalized_sequence,
         "utm_campaign": utm_campaign,
     }
 
@@ -885,6 +909,148 @@ def _normalize_outreach_sequence_number(value: object, *, stage: object = "first
     if sequence_number <= 0:
         sequence_number = 1 if normalize_outreach_template_stage(stage) == "first" else 2
     return max(1, min(OUTREACH_SEQUENCE_MAX_SENDS, sequence_number))
+
+
+def _scheduled_outreach_render_row(conn, schedule_id: int) -> Any:
+    return conn.execute(
+        """
+        SELECT id, share_link_id, stage, language,
+               COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END),
+               COALESCE(NULLIF(s1_template, ''), 'standard'),
+               template_key, subject_id, variant_ids,
+               rendered_subject, rendered_text, rendered_html
+        FROM outreach_scheduled_emails
+        WHERE id = ?
+        LIMIT 1
+        """,
+        [schedule_id],
+    ).fetchone()
+
+
+def materialize_scheduled_outreach_render(conn, *, schedule_id: int) -> dict[str, Any]:
+    """Freeze one scheduled email's complete render before it can be sent."""
+    ensure_outreach_scheduled_email_schema(conn)
+    row = _scheduled_outreach_render_row(conn, schedule_id)
+    if not row:
+        raise LookupError("scheduled_email_not_found")
+    sequence_number = _normalize_outreach_sequence_number(row[4], stage=row[2])
+    share_template_row = conn.execute(
+        "SELECT COALESCE(NULLIF(trim(s1_template), ''), 'standard') FROM short_share_links WHERE id = ? LIMIT 1",
+        [int(row[1])],
+    ).fetchone()
+    render_s1_template = normalize_s1_template(share_template_row[0] if share_template_row else row[5])
+    rendered = render_share_link_outreach_email(
+        conn,
+        int(row[1]),
+        stage=row[2],
+        language=row[3],
+        sequence_number=sequence_number,
+        s1_template_override=render_s1_template,
+        variant_ids_override=row[8],
+    )
+    stored_complete = all(str(value or "").strip() for value in (row[9], row[10], row[11]))
+    if stored_complete:
+        rendered["email"] = {
+            **rendered["email"],
+            "key": str(row[6] or rendered["email"].get("key") or ""),
+            "subject_id": str(row[7] or ""),
+            "variant_ids": str(row[8] or ""),
+            "subject": str(row[9]),
+            "text": str(row[10]),
+            "html": str(row[11]),
+        }
+        rendered["clipboard_text"] = f"Subject: {row[9]}\n\n{row[10]}"
+        return rendered
+
+    rendered_email = rendered["email"]
+    resolved_template = render_s1_template
+    if sequence_number == 1 and rendered_email.get("key") != "SHORTS_POSTER_EN":
+        resolved_template = S1_TEMPLATE_STANDARD
+    subject_id = str(rendered_email.get("subject_id") or "")
+    variant_ids = str(rendered_email.get("variant_ids") or "")
+    conn.execute(
+        """
+        UPDATE outreach_scheduled_emails
+           SET s1_template = ?, template_key = ?, subject_id = ?, variant_ids = ?,
+               rendered_subject = ?, rendered_text = ?, rendered_html = ?,
+               rendered_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?
+        """,
+        [
+            resolved_template,
+            str(rendered_email.get("key") or "") or None,
+            subject_id or None,
+            variant_ids or None,
+            str(rendered_email.get("subject") or ""),
+            str(rendered_email.get("text") or ""),
+            str(rendered_email.get("html") or ""),
+            schedule_id,
+        ],
+    )
+    if sequence_number == 1:
+        conn.execute(
+            """
+            UPDATE short_share_links
+               SET s1_template = ?, outreach_subject_id = ?, outreach_variant_ids = ?
+             WHERE id = ?
+            """,
+            [resolved_template, subject_id or None, variant_ids or None, int(row[1])],
+        )
+    rendered["s1_template"] = resolved_template
+    return rendered
+
+
+def load_frozen_scheduled_outreach_render(
+    conn,
+    *,
+    share_link_id: int,
+    sequence_number: object,
+) -> dict[str, Any] | None:
+    """Load the newest complete stored render for an admin preview without writing."""
+    normalized_sequence = _normalize_outreach_sequence_number(sequence_number)
+    row = conn.execute(
+        """
+        SELECT id
+        FROM outreach_scheduled_emails
+        WHERE share_link_id = ?
+          AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = ?
+          AND rendered_subject IS NOT NULL
+          AND rendered_text IS NOT NULL
+          AND rendered_html IS NOT NULL
+        ORDER BY
+          CASE WHEN status IN ('scheduled', 'processing') THEN 0
+               WHEN status = 'sent' THEN 1 ELSE 2 END,
+          id DESC
+        LIMIT 1
+        """,
+        [share_link_id, normalized_sequence],
+    ).fetchone()
+    if not row:
+        return None
+    frozen = _scheduled_outreach_render_row(conn, int(row[0]))
+    if not frozen:
+        return None
+    rendered = render_share_link_outreach_email(
+        conn,
+        share_link_id,
+        stage=frozen[2],
+        language=frozen[3],
+        sequence_number=frozen[4],
+        s1_template_override=frozen[5],
+        variant_ids_override=frozen[8],
+    )
+    rendered["email"] = {
+        **rendered["email"],
+        "key": str(frozen[6] or rendered["email"].get("key") or ""),
+        "subject_id": str(frozen[7] or ""),
+        "variant_ids": str(frozen[8] or ""),
+        "subject": str(frozen[9]),
+        "text": str(frozen[10]),
+        "html": str(frozen[11]),
+    }
+    rendered["clipboard_text"] = f"Subject: {frozen[9]}\n\n{frozen[10]}"
+    rendered["schedule_id"] = int(frozen[0])
+    return rendered
 
 
 def _as_utc(value: Any) -> datetime | None:
@@ -913,27 +1079,21 @@ def send_share_link_outreach_email(
     sequence_number: object = None,
     bucket_at_send: str = "",
     sending_mailbox_override: str = "",
+    schedule_id: int | None = None,
 ) -> dict[str, Any]:
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_sequence = _normalize_outreach_sequence_number(sequence_number, stage=normalized_stage)
-    rendered = render_share_link_outreach_email(conn, share_link_id, stage=normalized_stage, language=language)
-    if normalized_stage == "followup":
-        rendered_email = render_bucket_followup_outreach_email(
-            bucket=bucket_at_send,
-            sequence_number=normalized_sequence,
-            language=language,
-            recipient_name=rendered["recipient_name"],
-            share_url=rendered["share_url"],
-            trial_days=rendered["trial_days"],
-            video_title=rendered.get("video_title", ""),
-            longform_last_60d=rendered.get("discovery_signal", {}).get("longform_last_60d"),
-            shorts_last_15d=rendered.get("discovery_signal", {}).get("shorts_last_15d"),
-            generated_count=rendered.get("generated_count"),
-            free_tool_url=rendered.get("free_tool_url", ""),
-            utm_campaign=rendered.get("utm_campaign", "outreach-followup"),
-        )
+    if schedule_id is not None:
+        rendered = materialize_scheduled_outreach_render(conn, schedule_id=schedule_id)
     else:
-        rendered_email = rendered["email"]
+        rendered = render_share_link_outreach_email(
+            conn,
+            share_link_id,
+            stage=normalized_stage,
+            language=language,
+            sequence_number=normalized_sequence,
+        )
+    rendered_email = rendered["email"]
     template_key = rendered_email["key"]
     override_to_email = str(recipient_email_override or "").strip()
     previous_sent_at = rendered["followup_sent_at"] if normalized_stage == "followup" else rendered["emailed_at"]
@@ -957,13 +1117,7 @@ def send_share_link_outreach_email(
 
     mailer = _outreach_mailer()
     recipient_email = override_to_email or rendered["recipient_email"]
-    if normalized_stage == "first" and rendered_email.get("language") == "EN":
-        rendered_text, rendered_html = rendered_email["text"], rendered_email["html"]
-    else:
-        rendered_text, rendered_html = _append_outreach_footer(
-            text=rendered_email["text"],
-            html=rendered_email["html"],
-        )
+    rendered_text, rendered_html = rendered_email["text"], rendered_email["html"]
     persisted_mailbox = str(rendered.get("outreach_sending_mailbox") or "").strip().lower()
     forced_mailbox = str(sending_mailbox_override or "").strip().lower()
     effective_mailer = mailer
@@ -1127,13 +1281,11 @@ def schedule_outreach_email(
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_language = normalize_outreach_template_language(language)
     normalized_sequence = _normalize_outreach_sequence_number(sequence_number, stage=normalized_stage)
-    s1_template = S1_TEMPLATE_STANDARD
-    if normalized_sequence == 1:
-        share_row = conn.execute(
-            "SELECT COALESCE(NULLIF(trim(s1_template), ''), 'standard') FROM short_share_links WHERE id = ? LIMIT 1",
-            [share_link_id],
-        ).fetchone()
-        s1_template = normalize_s1_template(share_row[0] if share_row else None)
+    share_row = conn.execute(
+        "SELECT COALESCE(NULLIF(trim(s1_template), ''), 'standard') FROM short_share_links WHERE id = ? LIMIT 1",
+        [share_link_id],
+    ).fetchone()
+    s1_template = normalize_s1_template(share_row[0] if share_row else None)
     try:
         normalized_parent_send_id = int(parent_send_id) if parent_send_id is not None else None
     except (TypeError, ValueError):
@@ -1192,6 +1344,7 @@ def schedule_outreach_email(
         """,
         [share_link_id, normalized_stage, normalized_sequence, normalized_sequence],
     ).fetchone()
+    frozen = materialize_scheduled_outreach_render(conn, schedule_id=int(row[0]))
     return {
         "id": int(row[0]),
         "share_link_id": int(row[1]),
@@ -1201,6 +1354,11 @@ def schedule_outreach_email(
         "status": str(row[5] or ""),
         "sequence_number": int(row[6] or normalized_sequence),
         "parent_send_id": int(row[7]) if row[7] is not None else None,
+        "s1_template": frozen["s1_template"],
+        "subject_id": str(frozen["email"].get("subject_id") or ""),
+        "variant_ids": str(frozen["email"].get("variant_ids") or ""),
+        "subject": str(frozen["email"].get("subject") or ""),
+        "text": str(frozen["email"].get("text") or ""),
     }
 
 
@@ -1694,6 +1852,7 @@ def process_due_scheduled_outreach_email() -> bool:
                 recipient_email_override=str(job.get("recipient_email_override") or ""),
                 sequence_number=job.get("sequence_number"),
                 bucket_at_send=current_bucket,
+                schedule_id=int(job["id"]),
             )
             if not result.get("ok"):
                 if result.get("error") == "recently_sent":

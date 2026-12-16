@@ -244,6 +244,7 @@ from app.video_shorts.services.outreach_email_send import (
     ensure_outreach_scheduled_email_schema,
     is_outreach_send_day,
     is_recipient_declined,
+    load_frozen_scheduled_outreach_render,
     outreach_daily_new_cap,
     render_share_link_outreach_email,
     schedule_outreach_email,
@@ -18596,12 +18597,26 @@ def admin_share_link_email_preview(share_link_id: int):
         return jsonify({"ok": False, "error": "forbidden"}), 403
     stage = normalize_outreach_template_stage(request.args.get("stage"))
     language = normalize_outreach_template_language(request.args.get("language"))
+    try:
+        sequence_number = int(request.args.get("sequence") or (1 if stage == "first" else 2))
+    except (TypeError, ValueError):
+        sequence_number = 1 if stage == "first" else 2
 
     conn = get_db_readonly()
     try:
         if not _short_share_links_ready(conn):
             return jsonify({"ok": False, "error": "share_links_unavailable"}), 503
-        rendered = render_share_link_outreach_email(conn, share_link_id, stage=stage, language=language)
+        rendered = load_frozen_scheduled_outreach_render(
+            conn,
+            share_link_id=share_link_id,
+            sequence_number=sequence_number,
+        ) or render_share_link_outreach_email(
+            conn,
+            share_link_id,
+            stage=stage,
+            language=language,
+            sequence_number=sequence_number,
+        )
         return jsonify(
             {
                 "ok": True,
@@ -18614,6 +18629,10 @@ def admin_share_link_email_preview(share_link_id: int):
                 "share_url": rendered["share_url"],
                 "trial_days": rendered["trial_days"],
                 "video_title": rendered.get("video_title") or "",
+                "sequence_number": sequence_number,
+                "schedule_id": rendered.get("schedule_id"),
+                "subject_id": rendered["email"].get("subject_id") or "",
+                "variant_ids": rendered["email"].get("variant_ids") or "",
             }
         )
     except LookupError:
@@ -18639,6 +18658,7 @@ def admin_share_link_send_email(share_link_id: int):
     stage = normalize_outreach_template_stage(payload.get("stage"))
     language = normalize_outreach_template_language(payload.get("language"))
     confirm_resend = bool(payload.get("confirm_resend"))
+    sequence_number = payload.get("sequence_number")
 
     conn = get_db()
     try:
@@ -18667,6 +18687,7 @@ def admin_share_link_send_email(share_link_id: int):
             stage=stage,
             language=language,
             confirm_resend=confirm_resend,
+            sequence_number=sequence_number,
         )
         if not result.get("ok"):
             status_code = 409 if result.get("requires_confirmation") else 400
@@ -18745,6 +18766,7 @@ def admin_share_link_schedule_email(share_link_id: int):
     payload = request.get_json(silent=True) or {}
     stage = normalize_outreach_template_stage(payload.get("stage"))
     language = normalize_outreach_template_language(payload.get("language"))
+    sequence_number = payload.get("sequence_number")
     scheduled_at = _parse_admin_scheduled_at(payload.get("scheduled_at"))
     if not scheduled_at:
         return jsonify({"ok": False, "error": "invalid_scheduled_at", "message": "Choose a valid future date/time."}), 400
@@ -18778,6 +18800,7 @@ def admin_share_link_schedule_email(share_link_id: int):
             language=language,
             scheduled_at=scheduled_at,
             created_by=created_by,
+            sequence_number=sequence_number,
         )
         lead_row = None
         if "autopilot_lead_id" in table_columns(conn, "short_share_links"):
@@ -18823,6 +18846,9 @@ def admin_share_link_schedule_email(share_link_id: int):
                     if hasattr(scheduled["scheduled_at"], "isoformat")
                     else str(scheduled["scheduled_at"]),
                     "scheduled_at_pst": _format_datetime_pst(scheduled["scheduled_at"]),
+                    "sequence_number": scheduled["sequence_number"],
+                    "subject_id": scheduled["subject_id"],
+                    "variant_ids": scheduled["variant_ids"],
                 },
                 "replaced_prior_active": True,
             }
@@ -21779,11 +21805,13 @@ def _load_admin_share_links(
     funnel_filter: str = "all",
     archive_filter: str = "all",
     template_filter: str = "all",
+    subject_filter: str = "all",
+    block_filter: str = "all",
     sort_key: str = "created",
     sort_dir: str = "desc",
     limit: int = 200,
     offset: int = 0,
-) -> Tuple[List[Dict[str, Any]], int, str, str, str, str, str, List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> Tuple[List[Dict[str, Any]], int, str, str, str, str, str, str, str, str, List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     share_link_columns = table_columns(conn, "short_share_links")
     onboarding_magic_link_columns = table_columns(conn, "onboarding_magic_links")
     outreach_scheduled_email_columns = table_columns(conn, "outreach_scheduled_emails")
@@ -21807,6 +21835,8 @@ def _load_admin_share_links(
     normalized_funnel_filter = (funnel_filter or "all").strip().lower()
     normalized_archive_filter = (archive_filter or "all").strip().lower()
     normalized_template_filter = (template_filter or "all").strip().lower()
+    normalized_subject_filter = (subject_filter or "all").strip().upper()
+    normalized_block_filter = (block_filter or "all").strip().upper()
     normalized_sort_key = (sort_key or "created").strip().lower()
     normalized_sort_dir = (sort_dir or "desc").strip().lower()
     if normalized_filter not in {"all", "viewed", "played", "free_tool", "clicked_not_engaged"}:
@@ -21828,6 +21858,15 @@ def _load_admin_share_links(
         normalized_archive_filter = "all"
     if normalized_template_filter not in {"all", "standard", "shorts_poster"}:
         normalized_template_filter = "all"
+    subject_filter_values = {"S1", "S2", "S3", "S4", "S5", "SP1", "SP2", "SP3", "FU2", "FU3", "SPFU2", "SPFU3"}
+    block_filter_values = {
+        "O1", "O2", "O3", "W1", "W2", "W3", "C1", "C2",
+        "PO1", "PO2", "PW1", "PW2", "PC1", "PC2",
+    }
+    if normalized_subject_filter not in subject_filter_values:
+        normalized_subject_filter = "all"
+    if normalized_block_filter not in block_filter_values:
+        normalized_block_filter = "all"
     if normalized_sort_key not in {"first_seen", "last_seen", "requested", "created"}:
         normalized_sort_key = "created"
     if normalized_sort_dir not in {"asc", "desc"}:
@@ -21864,6 +21903,30 @@ def _load_admin_share_links(
         template_expr = "COALESCE(NULLIF(trim(sl.s1_template), ''), 'standard')" if has_s1_template else "'standard'"
         where_clauses.append(f"{template_expr} = ?")
         params.append(normalized_template_filter)
+    has_schedule_subject_ids = {"subject_id", "variant_ids"}.issubset(outreach_scheduled_email_columns)
+    if normalized_subject_filter != "all":
+        subject_clauses = ["upper(COALESCE(sl.outreach_subject_id, '')) = ?"]
+        params.append(normalized_subject_filter)
+        if has_outreach_scheduled_emails and has_schedule_subject_ids:
+            subject_clauses.append(
+                "EXISTS (SELECT 1 FROM outreach_scheduled_emails ose_subject "
+                "WHERE ose_subject.share_link_id = sl.id "
+                "AND upper(COALESCE(ose_subject.subject_id, '')) = ?)"
+            )
+            params.append(normalized_subject_filter)
+        where_clauses.append(f"({' OR '.join(subject_clauses)})")
+    if normalized_block_filter != "all":
+        block_pattern = f"%/{normalized_block_filter}/%"
+        block_clauses = ["('/' || upper(COALESCE(sl.outreach_variant_ids, '')) || '/') LIKE ?"]
+        params.append(block_pattern)
+        if has_outreach_scheduled_emails and has_schedule_subject_ids:
+            block_clauses.append(
+                "EXISTS (SELECT 1 FROM outreach_scheduled_emails ose_block "
+                "WHERE ose_block.share_link_id = sl.id "
+                "AND ('/' || upper(COALESCE(ose_block.variant_ids, '')) || '/') LIKE ?)"
+            )
+            params.append(block_pattern)
+        where_clauses.append(f"({' OR '.join(block_clauses)})")
     where_sql = " AND ".join(where_clauses)
     percent_watched_expr = _user_event_metadata_numeric_sql(conn, "percent_watched")
     cta_expr = _user_event_metadata_text_sql(conn, "cta")
@@ -22726,6 +22789,8 @@ def _load_admin_share_links(
         normalized_filter,
         normalized_archive_filter,
         normalized_template_filter,
+        normalized_subject_filter,
+        normalized_block_filter,
         normalized_funnel_filter,
         normalized_sort_key,
         normalized_sort_dir,
@@ -26013,6 +26078,8 @@ def admin_share_links():
     funnel_filter = (request.args.get("funnel") or "all").strip().lower()
     archive_filter = (request.args.get("archive") or "all").strip().lower()
     template_filter = (request.args.get("template") or "all").strip().lower()
+    subject_filter = (request.args.get("subject") or "all").strip().upper()
+    block_filter = (request.args.get("block") or "all").strip().upper()
     sort_key = (request.args.get("sort") or "last_seen").strip().lower()
     sort_dir = (request.args.get("dir") or "desc").strip().lower()
     try:
@@ -26030,6 +26097,8 @@ def admin_share_links():
             normalized_filter,
             normalized_archive_filter,
             normalized_template_filter,
+            normalized_subject_filter,
+            normalized_block_filter,
             normalized_funnel_filter,
             normalized_sort_key,
             normalized_sort_dir,
@@ -26043,6 +26112,8 @@ def admin_share_links():
             funnel_filter=funnel_filter,
             archive_filter=archive_filter,
             template_filter=template_filter,
+            subject_filter=subject_filter,
+            block_filter=block_filter,
             sort_key=sort_key,
             sort_dir=sort_dir,
             limit=per_page,
@@ -26061,6 +26132,8 @@ def admin_share_links():
         selected_engagement=normalized_filter,
         selected_archive=normalized_archive_filter,
         selected_template=normalized_template_filter,
+        selected_subject=normalized_subject_filter,
+        selected_block=normalized_block_filter,
         selected_funnel=normalized_funnel_filter,
         sort_key=normalized_sort_key,
         sort_dir=normalized_sort_dir,

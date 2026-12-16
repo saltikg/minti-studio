@@ -480,6 +480,24 @@
           <option value="shorts_poster" {% if selected_template == 'shorts_poster' %}selected{% endif %}>shorts_poster</option>
         </select>
       </div>
+      <div>
+        <label for="admin-share-links-subject" class="form-label mb-2">Subject ID</label>
+        <select id="admin-share-links-subject" name="subject" class="form-select">
+          <option value="all" {% if selected_subject == 'all' %}selected{% endif %}>All</option>
+          {% for subject_id in ('S1','S2','S3','S4','S5','SP1','SP2','SP3','FU2','FU3','SPFU2','SPFU3') %}
+            <option value="{{ subject_id }}" {% if selected_subject == subject_id %}selected{% endif %}>{{ subject_id }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="admin-share-links-block" class="form-label mb-2">Block ID</label>
+        <select id="admin-share-links-block" name="block" class="form-select">
+          <option value="all" {% if selected_block == 'all' %}selected{% endif %}>All</option>
+          {% for block_id in ('O1','O2','O3','W1','W2','W3','C1','C2','PO1','PO2','PW1','PW2','PC1','PC2') %}
+            <option value="{{ block_id }}" {% if selected_block == block_id %}selected{% endif %}>{{ block_id }}</option>
+          {% endfor %}
+        </select>
+      </div>
       <input type="hidden" name="funnel" value="{{ selected_funnel }}">
       <input type="hidden" name="sort" value="{{ sort_key }}">
       <input type="hidden" name="dir" value="{{ sort_dir }}">
@@ -495,7 +513,7 @@
       {% for step in funnel_summary %}
         {% set step_funnel = 'all' if selected_funnel == step.key else step.key %}
         <a
-          href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=step_funnel, sort=sort_key, dir=sort_dir, page=1) }}"
+          href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=step_funnel, sort=sort_key, dir=sort_dir, page=1) }}"
           class="admin-share-links-funnel-step {% if selected_funnel == step.key %}is-active{% endif %}">
           <div class="admin-share-links-funnel-label">{{ step.label }}</div>
           <div class="admin-share-links-funnel-count">{{ step.count }}</div>
@@ -516,7 +534,7 @@
     <div class="admin-share-links-side-metrics" aria-label="Non-funnel metrics">
       {% for metric in funnel_side_metrics %}
         <a
-          href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=('all' if selected_funnel == metric.key else metric.key), sort=sort_key, dir=sort_dir, page=1) }}"
+          href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=('all' if selected_funnel == metric.key else metric.key), sort=sort_key, dir=sort_dir, page=1) }}"
           class="admin-share-links-side-metric {% if selected_funnel == metric.key %}is-active{% endif %}"
           {% if metric.leads %}title="{{ metric.leads|join(' | ') }}"{% endif %}>
           <div class="admin-share-links-funnel-label">{{ metric.label }} · side metric</div>
@@ -553,7 +571,7 @@
             <th>Declined</th>
             <th class="admin-share-links-date-col">
               <a
-                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=selected_funnel, sort='created', dir=next_created_dir, page=1) }}"
+                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=selected_funnel, sort='created', dir=next_created_dir, page=1) }}"
                 class="admin-share-links-sort-link">
                 <span>Created</span>
                 {% if sort_key == 'created' %}
@@ -563,7 +581,7 @@
             </th>
             <th class="admin-share-links-date-col">
               <a
-                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=selected_funnel, sort='first_seen', dir=next_first_seen_dir, page=1) }}"
+                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=selected_funnel, sort='first_seen', dir=next_first_seen_dir, page=1) }}"
                 class="admin-share-links-sort-link">
                 <span>First seen</span>
                 {% if sort_key == 'first_seen' %}
@@ -573,7 +591,7 @@
             </th>
             <th class="admin-share-links-date-col">
               <a
-                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=selected_funnel, sort='last_seen', dir=next_last_seen_dir, page=1) }}"
+                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=selected_funnel, sort='last_seen', dir=next_last_seen_dir, page=1) }}"
                 class="admin-share-links-sort-link">
                 <span>Last seen</span>
                 {% if sort_key == 'last_seen' %}
@@ -592,7 +610,7 @@
             <th>Played?</th>
             <th>
               <a
-                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=selected_funnel, sort='requested', dir=next_requested_dir, page=1) }}"
+                href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=selected_funnel, sort='requested', dir=next_requested_dir, page=1) }}"
                 class="admin-share-links-sort-link">
                 <span>Requested</span>
                 {% if sort_key == 'requested' %}
@@ -709,10 +727,12 @@
                       class="admin-share-links-email-select"
                       data-preview-endpoint="{{ url_for('video_shorts_bp.admin_share_link_email_preview', share_link_id=link.id) }}"
                       aria-label="Choose outreach email template">
-                      <option value="first:EN">1st Email — EN</option>
-                      <option value="first:TR">1st Email — TR</option>
-                      <option value="followup:EN">Follow-up — EN</option>
-                      <option value="followup:TR">Follow-up — TR</option>
+                      <option value="first:EN:1">S1 — EN</option>
+                      <option value="first:TR:1">S1 — TR</option>
+                      <option value="followup:EN:2">S2 — EN</option>
+                      <option value="followup:EN:3">S3 — EN</option>
+                      <option value="followup:TR:2">S2 — TR</option>
+                      <option value="followup:TR:3">S3 — TR</option>
                     </select>
                     <button
                       type="button"
@@ -874,10 +894,10 @@
       <div class="admin-share-links-meta">Page {{ page }} of {{ total_pages }}</div>
       <div class="admin-share-links-pagination-links">
         {% if page > 1 %}
-          <a href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=selected_funnel, sort=sort_key, dir=sort_dir, page=page - 1) }}" class="btn btn-sm btn-outline-light">Previous</a>
+          <a href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=selected_funnel, sort=sort_key, dir=sort_dir, page=page - 1) }}" class="btn btn-sm btn-outline-light">Previous</a>
         {% endif %}
         {% if page < total_pages %}
-          <a href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, funnel=selected_funnel, sort=sort_key, dir=sort_dir, page=page + 1) }}" class="btn btn-sm btn-outline-light">Next</a>
+          <a href="{{ url_for('video_shorts_bp.admin_share_links', email=email_query, engagement=selected_engagement, archive=selected_archive, template=selected_template, subject=selected_subject, block=selected_block, funnel=selected_funnel, sort=sort_key, dir=sort_dir, page=page + 1) }}" class="btn btn-sm btn-outline-light">Next</a>
         {% endif %}
       </div>
     </div>
@@ -939,26 +959,28 @@
 
     function parseEmailSelection(row) {
       const select = row?.querySelector(".admin-share-links-email-select");
-      const rawValue = String(select?.value || "first:EN");
-      const [stageRaw, languageRaw] = rawValue.split(":");
+      const rawValue = String(select?.value || "first:EN:1");
+      const [stageRaw, languageRaw, sequenceRaw] = rawValue.split(":");
       const stage = stageRaw === "followup" ? "followup" : "first";
       const language = String(languageRaw || "EN").trim().toUpperCase() === "TR" ? "TR" : "EN";
-      return { select, stage, language };
+      const sequenceNumber = Math.max(1, Math.min(3, Number.parseInt(sequenceRaw || (stage === "first" ? "1" : "2"), 10) || 1));
+      return { select, stage, language, sequenceNumber };
     }
 
     async function fetchEmailPreview(row) {
-      const { select, stage, language } = parseEmailSelection(row);
+      const { select, stage, language, sequenceNumber } = parseEmailSelection(row);
       const endpoint = String(select?.dataset.previewEndpoint || "").trim();
       if (!endpoint) {
         throw new Error("Preview endpoint missing.");
       }
-      const cacheKey = `${endpoint}|${stage}|${language}`;
+      const cacheKey = `${endpoint}|${stage}|${language}|${sequenceNumber}`;
       if (emailPreviewCache.has(cacheKey)) {
         return emailPreviewCache.get(cacheKey);
       }
       const url = new URL(endpoint, window.location.origin);
       url.searchParams.set("stage", stage);
       url.searchParams.set("language", language);
+      url.searchParams.set("sequence", String(sequenceNumber));
       const response = await fetch(url.toString(), {
         method: "GET",
         credentials: "same-origin",
@@ -1167,7 +1189,7 @@
         if (!endpoint || !row || emailSendButton.disabled) {
           return;
         }
-        const { stage, language } = parseEmailSelection(row);
+        const { stage, language, sequenceNumber } = parseEmailSelection(row);
         const originalLabel = emailSendButton.textContent;
         const sendRequest = async (confirmResend = false) => {
           return fetch(endpoint, {
@@ -1177,7 +1199,7 @@
               "Content-Type": "application/json",
               "X-Requested-With": "XMLHttpRequest",
             },
-            body: JSON.stringify({ stage, language, confirm_resend: confirmResend }),
+            body: JSON.stringify({ stage, language, sequence_number: sequenceNumber, confirm_resend: confirmResend }),
           });
         };
         emailSendButton.disabled = true;
@@ -1234,7 +1256,7 @@
         if (!endpoint || !row || !scheduleInput || scheduleButton.disabled) {
           return;
         }
-        const { stage, language } = parseEmailSelection(row);
+        const { stage, language, sequenceNumber } = parseEmailSelection(row);
         const scheduledAt = String(scheduleInput.value || "").trim();
         if (!scheduledAt) {
           setFollowupFeedback(row, "Choose a schedule time.", "is-error");
@@ -1252,7 +1274,7 @@
               "Content-Type": "application/json",
               "X-Requested-With": "XMLHttpRequest",
             },
-            body: JSON.stringify({ stage, language, scheduled_at: scheduledAt }),
+            body: JSON.stringify({ stage, language, sequence_number: sequenceNumber, scheduled_at: scheduledAt }),
           });
           const payload = await response.json().catch(() => ({}));
           if (!response.ok || !payload.ok) {

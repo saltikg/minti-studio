@@ -25,6 +25,29 @@ S1_TEMPLATE_SHORTS_POSTER = "shorts_poster"
 SHORTS_POSTER_SUBJECTS = {
     "SP1": "Keep your Shorts going, without the hours",
     "SP2": "{first_name}, more Shorts from the videos you already make",
+    "SP3": "Your next Shorts, already edited",
+}
+SHORTS_POSTER_OPEN_BLOCKS = {
+    "PO1": (
+        "I saw you've been posting Shorts consistently — {shorts_15d} in the "
+        "last two weeks. That's a lot of editing time."
+    ),
+    "PO2": (
+        "You're already posting Shorts, so instead of pitching you on them, "
+        "we made a few from one of your recent videos."
+    ),
+}
+SHORTS_POSTER_PITCH_BLOCKS = {
+    "PW1": (
+        "Minti is a tool plus real editors. AI finds the best moments in your long "
+        "videos; our editors finish each Short by hand — hook, captions, clean "
+        "cuts, final review. You keep your pace, without spending your week editing."
+    ),
+    "PW2": (
+        "Most creators who post Shorts regularly either spend hours editing or "
+        "pay an editor. We do it for you every month, from the long videos you "
+        "already make, and a real editor reviews every Short before it goes out."
+    ),
 }
 
 
@@ -69,6 +92,11 @@ FIRST_OUTREACH_NICHE_LINE = (
 FIRST_OUTREACH_CLOSE_BLOCKS = {
     "C1": 'Want the rest? Just reply "yes". The first month is free.',
     "C2": 'Reply "yes" and we\'ll send the others over. The first month is on us.',
+}
+
+SHORTS_POSTER_CLOSE_BLOCKS = {
+    "PC1": 'Want us to take this off your plate? Just reply "yes". The first month is free.',
+    "PC2": FIRST_OUTREACH_CLOSE_BLOCKS["C2"],
 }
 
 
@@ -134,8 +162,7 @@ I'm Gokhan from Minti Studio. We make Shorts for long-form creators every week, 
 
 Want us to do the same for your next video? Just reply "yes". First month is free.
 
-Gokhan
-Minti Studio""",
+Gokhan""",
     ),
     "FOLLOWUP_TR": OutreachEmailTemplate(
         key="FOLLOWUP_TR",
@@ -569,43 +596,45 @@ def render_shorts_poster_first_email(
     recipient_name: object,
     share_url: str,
     shorts_last_15d: object,
+    short_title: object = "",
     postal_address: object = "",
     subject_id: object = None,
+    variant_ids: object = None,
     utm_campaign: object = "outreach",
 ) -> dict[str, str]:
     shorts_count = _coerce_optional_int(shorts_last_15d)
     if shorts_count is None or shorts_count <= 0:
         raise ValueError("shorts_poster_requires_positive_shorts_count")
     first_name = outreach_greeting_name(recipient_name, language="EN")
-    requested_subject_id = str(subject_id or "").strip().upper()
-    if requested_subject_id not in SHORTS_POSTER_SUBJECTS:
-        requested_subject_id = secrets.choice(tuple(SHORTS_POSTER_SUBJECTS))
-    subject = SHORTS_POSTER_SUBJECTS[requested_subject_id].format(
-        first_name=first_name or "there",
-    )
+    requested = {
+        part.strip().upper()
+        for part in str(variant_ids or subject_id or "").split("/")
+        if part.strip()
+    }
+
+    def choose(options: dict[str, str], *, exclude: set[str] | None = None) -> str:
+        excluded = exclude or set()
+        requested_id = next((key for key in options if key in requested and key not in excluded), "")
+        if requested_id:
+            return requested_id
+        return secrets.choice([key for key in options if key not in excluded])
+
+    excluded_subjects = {"SP2"} if not first_name else set()
+    selected_subject_id = choose(SHORTS_POSTER_SUBJECTS, exclude=excluded_subjects)
+    open_id = choose(SHORTS_POSTER_OPEN_BLOCKS)
+    link_id = "L1"
+    pitch_id = choose(SHORTS_POSTER_PITCH_BLOCKS)
+    close_id = choose(SHORTS_POSTER_CLOSE_BLOCKS)
+    subject = SHORTS_POSTER_SUBJECTS[selected_subject_id].format(first_name=first_name)
+    clean_short_title = re.sub(r"\s+", " ", str(short_title or "")).strip() or "Your Short"
+    clean_link = str(share_url or "").strip()
     blocks = [
         f"Hi {first_name}," if first_name else "Hi there,",
-        (
-            f"I saw you've been posting Shorts consistently — {shorts_count} in the last "
-            "two weeks. That's a lot of editing time."
-        ),
-        (
-            "We took one of your recent videos and made a few Shorts from it, so you "
-            f"can see how we work:\n{str(share_url or '').strip()}"
-        ),
-        (
-            "Minti is a tool plus real editors. AI finds the best moments in your long "
-            "videos; our editors finish each Short by hand — hook, captions, clean "
-            "cuts, final review. You keep your pace, without spending your week editing."
-        ),
-        (
-            "We also track the channels in your niche and show you each week which "
-            "Shorts are working for them."
-        ),
-        (
-            'Want us to take this off your plate? Just reply "yes". The first month '
-            "is free."
-        ),
+        SHORTS_POSTER_OPEN_BLOCKS[open_id].format(shorts_15d=shorts_count),
+        FIRST_OUTREACH_LINK_BLOCKS[link_id].format(short_title=clean_short_title, link=clean_link),
+        SHORTS_POSTER_PITCH_BLOCKS[pitch_id],
+        FIRST_OUTREACH_NICHE_LINE,
+        SHORTS_POSTER_CLOSE_BLOCKS[close_id],
         "Gokhan Saltik\nMinti Studio",
     ]
     clean_postal_address = re.sub(r"\s+", " ", str(postal_address or "")).strip()
@@ -613,6 +642,7 @@ def render_shorts_poster_first_email(
         blocks.append(clean_postal_address)
     blocks.append('Not interested? Just reply "no" and we won\'t email you again.')
     text = "\n\n".join(blocks)
+    selected_ids = "/".join((selected_subject_id, open_id, link_id, pitch_id, close_id))
     return _finalize_outreach_email(
         {
             "key": "SHORTS_POSTER_EN",
@@ -621,8 +651,8 @@ def render_shorts_poster_first_email(
             "subject": subject,
             "text": text,
             "html": _simple_html_email(subject=subject, body_text=text),
-            "subject_id": requested_subject_id,
-            "variant_ids": requested_subject_id,
+            "subject_id": selected_subject_id,
+            "variant_ids": selected_ids,
             "s1_template": S1_TEMPLATE_SHORTS_POSTER,
         },
         utm_campaign=utm_campaign,
@@ -666,6 +696,7 @@ def _render_followup_en_email(
     free_tool_url: object = "",
     sequence_number: object = None,
     channel_name: object = "",
+    s1_template: object = S1_TEMPLATE_STANDARD,
     utm_campaign: object = "outreach",
 ) -> dict[str, str]:
     safe_name = outreach_greeting_name(recipient_name, language="EN")
@@ -677,8 +708,43 @@ def _render_followup_en_email(
         normalized_sequence = int(sequence_number or 2)
     except (TypeError, ValueError):
         normalized_sequence = 2
-    if normalized_sequence >= 3:
+    normalized_s1_template = normalize_s1_template(s1_template)
+    subject_id = "FU2"
+    variant_ids = "FU2_BODY"
+    template_key = template.key
+    if normalized_s1_template == S1_TEMPLATE_SHORTS_POSTER:
+        template_key = "SHORTS_POSTER_FOLLOWUP_EN"
+        subject_id = "SPFU2"
+        variant_ids = "SPFU2_BODY"
+        text_template = """Hi [Name],
+
+Quick follow-up. The Shorts we made from "[video_title]" are here:
+[link]
+
+You're already doing the hard part, showing up on Shorts. We can handle the editing: every new long video turned into ready-to-post Shorts, reviewed by an editor, on your schedule.
+
+Same pace, a few hours back each week.
+
+Want us to take over the editing? Just reply "yes". First month is free.
+
+Gokhan"""
+    if normalized_sequence >= 3 and normalized_s1_template == S1_TEMPLATE_SHORTS_POSTER:
+        subject = "Which Shorts are winning in your niche?"
+        subject_id = "SPFU3"
+        variant_ids = "SPFU3_BODY"
+        text_template = """Hi [Name],
+
+Last note from me. Your Shorts from "[video_title]" are still here: [link]
+
+Since you're already posting Shorts, this part might be the most useful: we track the channels in your niche and send you a weekly report, showing which Shorts are getting views right now, where you rank, and ideas for your next one. Then we make those Shorts for you from your own videos.
+
+Want to try it? Reply with 2–3 channels you keep an eye on, and we'll set up your niche. First month free.
+
+Gokhan"""
+    elif normalized_sequence >= 3:
         subject = "Who's winning Shorts in your niche?"
+        subject_id = "FU3"
+        variant_ids = "FU3_BODY"
         text_template = """Hi [Name],
 
 Last note from me. Your Shorts from "[video_title]" are still here: [link]
@@ -687,8 +753,7 @@ Here's the other half of what we do: we build your niche together. You tell us t
 
 Want to try it? Reply with 2–3 channels you keep an eye on, and we'll set up your niche — first month free.
 
-Gokhan
-Minti Studio"""
+Gokhan"""
     text = _normalize_template_spacing(
         text_template.replace("Hi [Name],", greeting_line)
         .replace("[N] Shorts", _format_followup_generated_shorts_phrase(generated_count))
@@ -699,12 +764,15 @@ Minti Studio"""
         .replace("[video_title]", safe_video_title)
     )
     return _finalize_outreach_email({
-        "key": template.key,
+        "key": template_key,
         "stage": "followup",
         "language": "EN",
         "subject": subject,
         "text": text,
         "html": _simple_html_email(subject=subject, body_text=text),
+        "subject_id": subject_id,
+        "variant_ids": variant_ids,
+        "s1_template": normalized_s1_template,
     }, utm_campaign=utm_campaign)
 
 
@@ -727,6 +795,7 @@ def render_outreach_email(
     utm_campaign: object = "outreach",
     s1_template: object = S1_TEMPLATE_STANDARD,
     s1_subject_id: object = None,
+    sequence_number: object = None,
 ) -> dict[str, str]:
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_language = normalize_outreach_template_language(language)
@@ -740,8 +809,10 @@ def render_outreach_email(
                     recipient_name=recipient_name,
                     share_url=share_url,
                     shorts_last_15d=shorts_count,
+                    short_title=short_title,
                     postal_address=postal_address,
                     subject_id=s1_subject_id,
+                    variant_ids=variant_ids,
                     utm_campaign=utm_campaign,
                 )
         return render_first_outreach_email_variant(
@@ -762,6 +833,8 @@ def render_outreach_email(
             generated_count=generated_count,
             free_tool_url=free_tool_url,
             channel_name=channel_name,
+            sequence_number=sequence_number,
+            s1_template=s1_template,
             utm_campaign=utm_campaign,
         )
     safe_name = outreach_greeting_name(recipient_name, language=normalized_language)
@@ -804,6 +877,7 @@ def render_bucket_followup_outreach_email(
     generated_count: object = None,
     free_tool_url: object = "",
     channel_name: object = "",
+    s1_template: object = S1_TEMPLATE_STANDARD,
     utm_campaign: object = "outreach",
 ) -> dict[str, str]:
     normalized_language = normalize_outreach_template_language(language)
@@ -818,6 +892,7 @@ def render_bucket_followup_outreach_email(
             free_tool_url=free_tool_url,
             sequence_number=sequence_number,
             channel_name=channel_name,
+            s1_template=s1_template,
             utm_campaign=utm_campaign,
         )
         rendered["bucket"] = normalized_bucket

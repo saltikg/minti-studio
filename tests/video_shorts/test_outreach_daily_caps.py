@@ -21,6 +21,15 @@ def test_outreach_caps_use_safe_defaults_and_env_overrides(monkeypatch):
     assert outreach_email_send.outreach_daily_total_cap() == 35
 
 
+def test_followup_footer_omits_empty_address_separator(monkeypatch):
+    monkeypatch.delenv("OUTREACH_POSTAL_ADDRESS", raising=False)
+    text, html = outreach_email_send._append_outreach_footer(text="Gokhan", html="<p>Gokhan</p>")
+
+    assert "Minti Studio\n" in text
+    assert "Minti Studio ·" not in text
+    assert "Minti Studio<br>" in html
+
+
 def test_due_followups_use_total_capacity_before_first_touch():
     assert outreach_email_send.outreach_send_capacity(
         first_sent=0,
@@ -98,17 +107,36 @@ def test_due_claim_skips_sixth_shorts_poster_but_allows_standard(monkeypatch):
     assert claimed["share_link_id"] == 7
 
 
-def test_schedule_snapshots_share_link_s1_template():
+def test_schedule_snapshots_share_link_s1_template_and_frozen_render(monkeypatch):
     conn = sqlite3.connect(":memory:")
     outreach_email_send.ensure_outreach_scheduled_email_schema(conn)
     conn.execute(
-        "CREATE TABLE short_share_links (id INTEGER PRIMARY KEY, recipient_email VARCHAR, declined BOOLEAN, s1_template VARCHAR)"
+        """CREATE TABLE short_share_links (
+            id INTEGER PRIMARY KEY, recipient_email VARCHAR, declined BOOLEAN,
+            s1_template VARCHAR, outreach_subject_id VARCHAR, outreach_variant_ids VARCHAR
+        )"""
     )
     conn.execute(
         "INSERT INTO short_share_links (id, recipient_email, declined, s1_template) VALUES (1, 'lead@example.com', 0, 'shorts_poster')"
     )
 
-    outreach_email_send.schedule_outreach_email(
+    monkeypatch.setattr(
+        outreach_email_send,
+        "render_share_link_outreach_email",
+        lambda *_args, **_kwargs: {
+            "s1_template": "shorts_poster",
+            "email": {
+                "key": "SHORTS_POSTER_EN",
+                "subject_id": "SP3",
+                "variant_ids": "SP3/PO2/L1/PW2/PC2",
+                "subject": "Your next Shorts, already edited",
+                "text": "Frozen text",
+                "html": "<p>Frozen text</p>",
+            },
+        },
+    )
+
+    scheduled = outreach_email_send.schedule_outreach_email(
         conn,
         share_link_id=1,
         stage="first",
@@ -116,7 +144,40 @@ def test_schedule_snapshots_share_link_s1_template():
         scheduled_at=datetime.now(timezone.utc),
     )
 
-    assert conn.execute("SELECT s1_template FROM outreach_scheduled_emails").fetchone()[0] == "shorts_poster"
+    row = conn.execute(
+        "SELECT s1_template, subject_id, variant_ids, rendered_subject, rendered_text "
+        "FROM outreach_scheduled_emails"
+    ).fetchone()
+    assert row == (
+        "shorts_poster",
+        "SP3",
+        "SP3/PO2/L1/PW2/PC2",
+        "Your next Shorts, already edited",
+        "Frozen text",
+    )
+    assert scheduled["variant_ids"] == "SP3/PO2/L1/PW2/PC2"
+    assert conn.execute(
+        "SELECT outreach_variant_ids FROM short_share_links WHERE id=1"
+    ).fetchone()[0] == "SP3/PO2/L1/PW2/PC2"
+    monkeypatch.setattr(
+        outreach_email_send,
+        "render_share_link_outreach_email",
+        lambda *_args, **_kwargs: {
+            "s1_template": "shorts_poster",
+            "email": {
+                "key": "SHORTS_POSTER_EN",
+                "subject": "A different live preview",
+                "text": "Different live text",
+                "html": "<p>Different live text</p>",
+            },
+        },
+    )
+    preview = outreach_email_send.load_frozen_scheduled_outreach_render(
+        conn, share_link_id=1, sequence_number=1
+    )
+    assert preview is not None
+    assert preview["email"]["subject"] == "Your next Shorts, already edited"
+    assert preview["email"]["text"] == "Frozen text"
 
 
 def test_followups_are_due_after_business_days_in_pacific_time():

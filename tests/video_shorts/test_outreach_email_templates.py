@@ -141,6 +141,7 @@ def test_shorts_poster_first_email_uses_captured_count_and_requested_subject():
         postal_address="123 Test Street",
         s1_template="shorts_poster",
         s1_subject_id="SP2",
+        variant_ids="SP2/PO1/L1/PW1/PC1",
     )
 
     assert rendered["key"] == "SHORTS_POSTER_EN"
@@ -150,6 +151,56 @@ def test_shorts_poster_first_email_uses_captured_count_and_requested_subject():
     assert "AI finds the best moments" in rendered["text"]
     assert 'Just reply "yes". The first month is free.' in rendered["text"]
     assert "123 Test Street\n\nNot interested?" in rendered["text"]
+    assert rendered["variant_ids"] == "SP2/PO1/L1/PW1/PC1"
+
+
+def test_shorts_poster_first_email_supports_each_requested_block_combo():
+    first = render_outreach_email(
+        stage="first",
+        language="EN",
+        recipient_name="Alex Creator",
+        share_url="https://mintistudio.com/w/test",
+        trial_days=30,
+        shorts_last_15d=12,
+        short_title="A useful Short",
+        s1_template="shorts_poster",
+        variant_ids="SP1/PO1/L1/PW1/PC1",
+    )
+    second = render_outreach_email(
+        stage="first",
+        language="EN",
+        recipient_name="Alex Creator",
+        share_url="https://mintistudio.com/w/test",
+        trial_days=30,
+        shorts_last_15d=12,
+        short_title="A useful Short",
+        s1_template="shorts_poster",
+        variant_ids="SP3/PO2/L1/PW2/PC2",
+    )
+
+    assert first["variant_ids"] == "SP1/PO1/L1/PW1/PC1"
+    assert "12 in the last two weeks" in first["text"]
+    assert "Minti is a tool plus real editors" in first["text"]
+    assert second["variant_ids"] == "SP3/PO2/L1/PW2/PC2"
+    assert "instead of pitching you on them" in second["text"]
+    assert "Most creators who post Shorts regularly" in second["text"]
+    assert second["text"].count("https://mintistudio.com/w/test?") == 1
+
+
+def test_shorts_poster_missing_safe_name_never_uses_sp2():
+    for _ in range(20):
+        rendered = render_outreach_email(
+            stage="first",
+            language="EN",
+            recipient_name="THE CHANNEL TEAM",
+            share_url="https://mintistudio.com/w/test",
+            trial_days=30,
+            shorts_last_15d=12,
+            s1_template="shorts_poster",
+            variant_ids="SP2/PO1/L1/PW1/PC1",
+        )
+        assert rendered["subject_id"] != "SP2"
+        assert rendered["text"].startswith("Hi there,")
 
 
 def test_shorts_poster_falls_back_to_standard_when_count_is_zero_or_missing():
@@ -212,6 +263,38 @@ def test_bucket_followup_en_sequence_three_uses_niche_copy():
     assert "we build your niche together" in rendered["text"]
     assert "Reply with 2–3 channels" in rendered["text"]
     assert "youtube-to-shorts" not in rendered["text"]
+
+
+def test_shorts_poster_followups_use_own_fixed_copy_and_ids():
+    s2 = render_bucket_followup_outreach_email(
+        bucket="scheduled",
+        sequence_number=2,
+        language="EN",
+        recipient_name="Alex",
+        share_url="https://mintistudio.com/w/test",
+        video_title="A useful webinar",
+        s1_template="shorts_poster",
+    )
+    s3 = render_bucket_followup_outreach_email(
+        bucket="scheduled",
+        sequence_number=3,
+        language="EN",
+        recipient_name="Alex",
+        share_url="https://mintistudio.com/w/test",
+        video_title="A useful webinar",
+        s1_template="shorts_poster",
+    )
+
+    assert s2["subject_id"] == "SPFU2"
+    assert s2["variant_ids"] == "SPFU2_BODY"
+    assert s2["subject"] == 'Your Shorts from "A useful webinar"'
+    assert "Same pace, a few hours back each week." in s2["text"]
+    assert s2["text"].endswith("Gokhan")
+    assert s3["subject_id"] == "SPFU3"
+    assert s3["variant_ids"] == "SPFU3_BODY"
+    assert s3["subject"] == "Which Shorts are winning in your niche?"
+    assert "Since you're already posting Shorts" in s3["text"]
+    assert s3["text"].endswith("Gokhan")
 
 
 def test_bucket_followup_en_day_three_uses_singular_and_truncates_long_subject():
