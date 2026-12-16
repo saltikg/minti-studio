@@ -251,6 +251,16 @@ def test_judge_prompt_serializes_datetime_evidence_as_iso(monkeypatch):
     assert "2026-12-15T23:19:00+00:00" in captured["messages"][1]["content"]
 
 
+def test_judge_persistence_json_serializes_datetime_evidence_as_iso():
+    encoded = niche_judges._json_dumps({
+        "title_topic_results": [{
+            "published_at": datetime(2026, 12, 15, 23, 19, tzinfo=timezone.utc),
+        }],
+    })
+
+    assert "2026-12-15T23:19:00+00:00" in encoded
+
+
 def test_low_topic_share_forces_out_even_when_judges_agree_in(monkeypatch):
     outputs = iter([
         ({"score": 95, "verdict": "IN", "reason": "Fit."}, .01),

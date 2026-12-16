@@ -162,6 +162,10 @@ def _json_default(value: Any) -> str:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, default=_json_default)
+
+
 def _judge(model: str, system: str, user: dict[str, Any], max_tokens: int = 500) -> tuple[dict[str, Any], float]:
     if _openai_client is None:
         raise NicheJudgeError("OpenAI is not configured.")
@@ -562,7 +566,7 @@ def enqueue_judge_test(
             f"""INSERT INTO niche_judge_runs
                 (id,niche_id,identity_version,status,total_count,message,created_by_user_id,decision_settings_json)
                VALUES (?,?,?,'queued',?,'Waiting for the judge worker.',?,{json_sql})""",
-            [run_id, niche_id, int(identity[0]), total, user_id or None, json.dumps(decision_settings)],
+            [run_id, niche_id, int(identity[0]), total, user_id or None, _json_dumps(decision_settings)],
         )
         owner = conn.execute(
             """SELECT CAST(b.owner_user_id AS VARCHAR) FROM niches n
@@ -619,12 +623,12 @@ def _save_judgment(
              result.get("judge_c_score"), result.get("judge_c_verdict"), result.get("judge_c_reason"),
              result["final_verdict"], size_ok, active_ok, result.get("model_a") or MODEL_A,
              result.get("model_b") or MODEL_B, result.get("model_c"), float(result.get("cost_usd") or 0),
-             json.dumps(result.get("title_topic_results") or []), result.get("on_topic_share"),
+             _json_dumps(result.get("title_topic_results") or []), result.get("on_topic_share"),
              result.get("topic_model"), float(result.get("topic_cost_usd") or 0),
              result.get("decision_reason"), result.get("niche_member"),
              bool(result.get("outreach_eligible")), result.get("evidence_format"),
              bool(result.get("has_long_form_last_60")), result.get("latency_seconds"),
-             json.dumps(result.get("visual_evidence") or {}), result.get("visual_model"),
+             _json_dumps(result.get("visual_evidence") or {}), result.get("visual_model"),
              float(result.get("visual_cost_usd") or 0), bool(result.get("brand_channel")),
              result.get("brand_channel_reason") or None],
         ).fetchone()
@@ -760,7 +764,7 @@ def execute_judge_test(niche_id: Any, run_id: str) -> dict[str, Any]:
             f"""UPDATE niche_judge_runs SET status='completed',summary_json={json_sql},
                       total_cost_usd=?,duration_seconds=?,completed_at=CURRENT_TIMESTAMP,
                       message='Judge test complete.' WHERE id=?""",
-            [json.dumps(summary), total_cost, duration, run_id],
+            [_json_dumps(summary), total_cost, duration, run_id],
         )
         conn.commit()
         return {**summary, "run_id": run_id, "cost_usd": total_cost, "duration_seconds": duration}
