@@ -468,7 +468,8 @@ def _load_exact_cohort_manifest(
             manifest = _load_manifest(niche, snapshot_date, cache_root)
         except NicheOutlierError:
             continue
-        if str(manifest.get("weekly_cohort_start") or "") == start.isoformat():
+        stored_cohort = str(manifest.get("weekly_cohort_start") or "")
+        if not stored_cohort or stored_cohort == start.isoformat():
             return manifest, snapshot_date
     return None
 

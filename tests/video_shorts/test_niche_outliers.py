@@ -190,9 +190,10 @@ def test_latest_completed_weekly_cohort_ignores_calendar_until_settle_completes(
     cache_dir.mkdir(parents=True)
     (cache_dir / "2026-12-14.json").write_text(json.dumps({
         "version": "niche-outliers-v1",
-        "weekly_cohort_start": "2026-11-30",
-        "weekly_channel_short_views": {"UC-1": 900},
-        "uploads": {}, "videos": {},
+        "uploads": {"UC-1": [{
+            "video_id": "short-1", "published_at": "2026-12-02T08:00:00Z",
+        }]},
+        "videos": {"short-1": {"duration_s": 30, "views": 900}},
     }), encoding="utf-8")
 
     class Result:
