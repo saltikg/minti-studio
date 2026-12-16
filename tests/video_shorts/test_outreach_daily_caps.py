@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import sqlite3
 
 from app.video_shorts.routes import generation
 from app.video_shorts.services import outreach_email_send
@@ -20,14 +21,14 @@ def test_outreach_caps_use_safe_defaults_and_env_overrides(monkeypatch):
     assert outreach_email_send.outreach_daily_total_cap() == 35
 
 
-def test_total_cap_reserves_first_touch_capacity_before_followups():
+def test_due_followups_use_total_capacity_before_first_touch():
     assert outreach_email_send.outreach_send_capacity(
         first_sent=0,
         total_sent=20,
         reserved_first=20,
         new_cap=20,
         total_cap=40,
-    ) == (True, False)
+    ) == (True, True)
     assert outreach_email_send.outreach_send_capacity(
         first_sent=20,
         total_sent=20,
@@ -42,6 +43,41 @@ def test_total_cap_reserves_first_touch_capacity_before_followups():
         new_cap=20,
         total_cap=40,
     ) == (False, False)
+
+
+def test_due_claim_prefers_oldest_followup_over_first_touch(monkeypatch):
+    monkeypatch.setenv("OUTREACH_DAILY_NEW_CAP", "20")
+    monkeypatch.setenv("OUTREACH_DAILY_TOTAL_CAP", "40")
+    conn = sqlite3.connect(":memory:")
+    outreach_email_send.ensure_outreach_scheduled_email_schema(conn)
+    conn.execute(
+        """
+        INSERT INTO outreach_scheduled_emails
+          (share_link_id, stage, language, scheduled_at, status, sequence_number)
+        VALUES (1, 'first', 'EN', '2000-01-01 00:00:00', 'scheduled', 1),
+               (2, 'followup', 'EN', '2000-01-02 00:00:00', 'scheduled', 2)
+        """
+    )
+    conn.commit()
+
+    claimed = outreach_email_send.claim_due_scheduled_outreach_email(conn)
+
+    assert claimed is not None
+    assert claimed["share_link_id"] == 2
+    assert claimed["sequence_number"] == 2
+
+
+def test_followups_are_due_after_business_days_in_pacific_time():
+    s1_sent = _utc_from_pt(2026, 12, 3, 10, 17)  # Thursday
+    s2_due = outreach_email_send._sequence_slot_scheduled_at(
+        object(), share_link_id=1, sequence_number=2, current_sent_at=s1_sent
+    )
+    assert s2_due.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2026-12-08 10:17"
+
+    s3_due = outreach_email_send._sequence_slot_scheduled_at(
+        object(), share_link_id=1, sequence_number=3, current_sent_at=s2_due
+    )
+    assert s3_due.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2026-12-14 10:17"
 
 
 def test_first_touch_slots_are_spaced_inside_pacific_window(monkeypatch):

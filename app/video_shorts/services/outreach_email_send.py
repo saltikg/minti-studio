@@ -42,9 +42,7 @@ OUTREACH_ZOHO_FROM_NAME = "Gokhan Saltik"
 OUTREACH_GMAIL_HOST = "smtp.gmail.com"
 OUTREACH_GMAIL_PORT = 465
 OUTREACH_SEQUENCE_MAX_SENDS = 3
-OUTREACH_SEQUENCE_DAY_OFFSETS = {2: 3, 3: 7}
-OUTREACH_SLOT_MINUTES = (0, 7, 15, 22, 30, 37, 45, 52)
-OUTREACH_FOLLOWUP_SLOT_HOUR_PT = 10
+OUTREACH_SEQUENCE_BUSINESS_DAY_OFFSETS = {2: 3, 3: 4}
 OUTREACH_PACIFIC_ZONE = ZoneInfo("America/Los_Angeles")
 OUTREACH_DAILY_NEW_CAP_DEFAULT = 8
 OUTREACH_DAILY_TOTAL_CAP_DEFAULT = 40
@@ -99,22 +97,6 @@ def load_outreach_daily_send_counts(conn, *, now: datetime | None = None) -> dic
     }
 
 
-def _reserved_first_touch_count(conn, *, now: datetime | None = None) -> int:
-    """Reserve today's total-cap capacity for first-touch jobs before follow-ups."""
-    _, day_end_utc = _pacific_day_bounds_utc(now)
-    row = conn.execute(
-        """
-        SELECT COUNT(*)
-        FROM outreach_scheduled_emails
-        WHERE status IN ('scheduled', 'processing')
-          AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
-          AND scheduled_at < ?
-        """,
-        [day_end_utc],
-    ).fetchone()
-    return int((row[0] if row else 0) or 0)
-
-
 def outreach_send_capacity(
     *,
     first_sent: int,
@@ -124,10 +106,12 @@ def outreach_send_capacity(
     total_cap: int,
 ) -> tuple[bool, bool]:
     """Return whether a first-touch and follow-up may be claimed, respectively."""
+    del reserved_first
     effective_new_cap = min(max(0, new_cap), max(0, total_cap))
     first_available = total_sent < total_cap and first_sent < effective_new_cap
-    first_reservation = min(max(0, effective_new_cap - first_sent), max(0, reserved_first))
-    followup_available = total_sent < total_cap and total_sent + first_reservation < total_cap
+    # Due follow-ups use the shared total capacity first. New S1 messages may
+    # still use any remaining capacity, up to their own daily cap.
+    followup_available = total_sent < total_cap
     return first_available, followup_available
 
 
@@ -1212,7 +1196,7 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
     first_capacity_available, followup_capacity_available = outreach_send_capacity(
         first_sent=counts["first"],
         total_sent=counts["total"],
-        reserved_first=_reserved_first_touch_count(conn, now=now_utc),
+        reserved_first=0,
         new_cap=new_cap,
         total_cap=total_cap,
     )
@@ -1239,7 +1223,7 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
                    AND scheduled_at <= now()
                    {stage_filter_sql}
                  ORDER BY
-                   CASE WHEN COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
+                   CASE WHEN COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) >= 2
                         THEN 0 ELSE 1 END,
                    scheduled_at ASC,
                    id ASC
@@ -1263,7 +1247,7 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
               AND scheduled_at <= CURRENT_TIMESTAMP
               {stage_filter_sql}
             ORDER BY
-              CASE WHEN COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
+              CASE WHEN COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) >= 2
                    THEN 0 ELSE 1 END,
               scheduled_at ASC,
               id ASC
@@ -1362,36 +1346,6 @@ def _load_scheduled_outreach_sent_at(conn, schedule_id: int) -> datetime | None:
     return _as_utc(row[0]) if row else None
 
 
-def _load_sequence_anchor_sent_at(conn, *, share_link_id: int, fallback_sent_at: datetime) -> datetime:
-    row = conn.execute(
-        """
-        SELECT sent_at
-        FROM outreach_scheduled_emails
-        WHERE share_link_id = ?
-          AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
-          AND status = 'sent'
-          AND sent_at IS NOT NULL
-        ORDER BY sent_at ASC, id ASC
-        LIMIT 1
-        """,
-        [share_link_id],
-    ).fetchone()
-    anchored = _as_utc(row[0]) if row else None
-    if anchored:
-        return anchored
-    share_row = conn.execute(
-        """
-        SELECT emailed_at
-        FROM short_share_links
-        WHERE id = ?
-        LIMIT 1
-        """,
-        [share_link_id],
-    ).fetchone()
-    anchored = _as_utc(share_row[0]) if share_row else None
-    return anchored or fallback_sent_at
-
-
 def _sequence_slot_scheduled_at(
     conn,
     *,
@@ -1399,49 +1353,20 @@ def _sequence_slot_scheduled_at(
     sequence_number: int,
     current_sent_at: datetime,
 ) -> datetime:
-    if sequence_number == 2:
-        base_at = current_sent_at + timedelta(days=OUTREACH_SEQUENCE_DAY_OFFSETS[2])
-    else:
-        anchor_at = _load_sequence_anchor_sent_at(conn, share_link_id=share_link_id, fallback_sent_at=current_sent_at)
-        base_at = anchor_at + timedelta(days=OUTREACH_SEQUENCE_DAY_OFFSETS[3])
-    now_pacific = datetime.now(timezone.utc).astimezone(OUTREACH_PACIFIC_ZONE)
-    day_cursor = _as_utc(base_at).astimezone(OUTREACH_PACIFIC_ZONE) if _as_utc(base_at) else now_pacific
-    for _ in range(370):
-        day_start_pacific = day_cursor.replace(hour=0, minute=0, second=0, microsecond=0)
-        day_end_pacific = day_start_pacific + timedelta(days=1)
-        rows = conn.execute(
-            """
-            SELECT scheduled_at
-            FROM outreach_scheduled_emails
-            WHERE status IN ('scheduled', 'processing')
-              AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) >= 2
-              AND scheduled_at >= ?
-              AND scheduled_at < ?
-            """,
-            [
-                day_start_pacific.astimezone(timezone.utc),
-                day_end_pacific.astimezone(timezone.utc),
-            ],
-        ).fetchall()
-        occupied = set()
-        for row in rows:
-            scheduled_at = _as_utc(row[0])
-            if not scheduled_at:
-                continue
-            scheduled_pacific = scheduled_at.astimezone(OUTREACH_PACIFIC_ZONE)
-            occupied.add((scheduled_pacific.hour, scheduled_pacific.minute))
-        for minute in OUTREACH_SLOT_MINUTES:
-            slot_pacific = day_start_pacific.replace(
-                hour=OUTREACH_FOLLOWUP_SLOT_HOUR_PT,
-                minute=minute,
-            )
-            if slot_pacific <= now_pacific:
-                continue
-            if (slot_pacific.hour, slot_pacific.minute) in occupied:
-                continue
-            return slot_pacific.astimezone(timezone.utc)
-        day_cursor = day_start_pacific + timedelta(days=1)
-    raise RuntimeError("No outreach follow-up slot found in the next year.")
+    del conn, share_link_id
+    business_days = OUTREACH_SEQUENCE_BUSINESS_DAY_OFFSETS.get(sequence_number)
+    if business_days is None:
+        raise ValueError(f"Unsupported outreach sequence number: {sequence_number}")
+    sent_utc = _as_utc(current_sent_at)
+    if sent_utc is None:
+        raise ValueError("Follow-up scheduling requires a sent timestamp")
+    scheduled_pacific = sent_utc.astimezone(OUTREACH_PACIFIC_ZONE)
+    remaining = business_days
+    while remaining:
+        scheduled_pacific += timedelta(days=1)
+        if scheduled_pacific.weekday() < 5:
+            remaining -= 1
+    return scheduled_pacific.astimezone(timezone.utc)
 
 
 def _active_or_completed_sequence_exists(conn, *, share_link_id: int, sequence_number: int) -> bool:

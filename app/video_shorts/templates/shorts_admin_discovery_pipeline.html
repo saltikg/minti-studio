@@ -1141,6 +1141,8 @@
             <span class="discovery-lead-stat"><strong>{{ lead.longform_last_60d or 0 }}</strong> longform 60d</span>
             <span class="discovery-lead-separator">·</span>
             <span class="discovery-lead-stat"><strong>{{ lead.shorts_last_15d or 0 }}</strong> shorts 15d</span>
+            <span class="discovery-lead-separator">·</span>
+            <span class="discovery-lead-stat"><strong>{{ lead.s1_priority }}</strong> S1 priority · {{ lead.s1_priority_label }}</span>
             <span class="discovery-status {{ lead.status }}">{{ lead.status }}</span>
             {% if lead.already_posting_shorts %}<span class="discovery-status face_unsure">already posting Shorts</span>{% endif %}
           </div>

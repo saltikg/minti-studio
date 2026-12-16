@@ -216,6 +216,8 @@
           <tr>
             {% if lead_type == 'discovery' %}<th class="admin-leads-select-cell"></th>{% endif %}
             <th>Channel</th>
+            <th>Shorts 15d</th>
+            <th>S1 priority</th>
             <th>First source video</th>
             <th>Lead type</th>
             <th>Download</th>
@@ -303,6 +305,12 @@
                 {% else %}
                   <div class="admin-leads-muted">Email: <span data-creator-email-label="{{ lead.id }}">{{ lead.creator_email }}</span></div>
                 {% endif %}
+              </td>
+              <td>{{ lead.shorts_last_15d }}</td>
+              <td>
+                <span class="admin-leads-status {{ 'discovery' if lead.s1_priority == 2 else '' }}">
+                  {{ lead.s1_priority }} · {{ lead.s1_priority_label }}
+                </span>
               </td>
               <td>
                 <div class="admin-leads-video">
@@ -437,7 +445,7 @@
               </td>
             </tr>
           {% else %}
-            <tr><td colspan="{{ 11 if lead_type == 'discovery' else 10 }}" class="text-center text-muted py-4">No outreach leads yet.</td></tr>
+            <tr><td colspan="{{ 13 if lead_type == 'discovery' else 12 }}" class="text-center text-muted py-4">No outreach leads yet.</td></tr>
           {% endfor %}
         </tbody>
       </table>

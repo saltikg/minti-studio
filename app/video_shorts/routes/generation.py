@@ -9006,8 +9006,23 @@ def process_new_lead_autodownload(*, limit: int = 1) -> bool:
         if not lead_pipeline_available(conn):
             conn.commit()
             return False
-        rows = conn.execute(
+        discovery_columns = table_columns(conn, "discovery_leads")
+        if {"autopilot_lead_id", "shorts_last_15d"}.issubset(discovery_columns):
+            discovery_shorts_sql = "COALESCE(d.shorts_last_15d, 0)"
+            discovery_join_sql = """
+                LEFT JOIN (
+                    SELECT CAST(autopilot_lead_id AS VARCHAR) AS autopilot_lead_id,
+                           MAX(COALESCE(shorts_last_15d, 0)) AS shorts_last_15d
+                    FROM discovery_leads
+                    WHERE autopilot_lead_id IS NOT NULL
+                    GROUP BY CAST(autopilot_lead_id AS VARCHAR)
+                ) d ON d.autopilot_lead_id = CAST(l.id AS VARCHAR)
             """
+        else:
+            discovery_shorts_sql = "0"
+            discovery_join_sql = ""
+        rows = conn.execute(
+            f"""
             SELECT
                 CAST(l.id AS VARCHAR),
                 l.creator_email,
@@ -10869,14 +10884,21 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
                 CAST(l.user_id AS VARCHAR),
                 CAST(l.brand_id AS VARCHAR),
                 l.first_video_id,
-                COALESCE(l.pipeline_state, 'new')
+                COALESCE(l.pipeline_state, 'new'),
+                {discovery_shorts_sql} AS shorts_last_15d,
+                CASE WHEN {discovery_shorts_sql} >= 9 THEN 2 ELSE 1 END AS s1_priority
             FROM autopilot_leads l
+            {discovery_join_sql}
             WHERE l.converted_at IS NULL
               AND l.user_id IS NOT NULL
               AND l.brand_id IS NOT NULL
               AND l.first_video_id IS NOT NULL
               AND COALESCE(l.pipeline_state, 'new') = 'approved'
-            ORDER BY l.created_at ASC NULLS LAST, l.id ASC
+            ORDER BY
+                CASE WHEN {discovery_shorts_sql} >= 9 THEN 1 ELSE 0 END ASC,
+                CASE WHEN COALESCE(l.subscriber_count, 0) BETWEEN 1000 AND 20000 THEN 0 ELSE 1 END ASC,
+                l.created_at ASC NULLS LAST,
+                l.id ASC
             LIMIT 20
             """
         ).fetchall()
@@ -10903,6 +10925,8 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
             "brand_id": str(row[5] or "").strip(),
             "first_video_id": int(row[6]),
             "pipeline_state": str(row[7] or "new").strip().lower(),
+            "shorts_last_15d": int(row[8] or 0),
+            "s1_priority": int(row[9] or 1),
         }
         conn_lead = get_db()
         try:
@@ -23921,6 +23945,21 @@ def _load_admin_lead_records(
     share_link_columns = table_columns(conn, "short_share_links")
     outreach_scheduled_email_columns = table_columns(conn, "outreach_scheduled_emails")
     lead_columns = table_columns(conn, "autopilot_leads")
+    discovery_columns = table_columns(conn, "discovery_leads")
+    if {"autopilot_lead_id", "shorts_last_15d"}.issubset(discovery_columns):
+        discovery_shorts_sql = "COALESCE(d.shorts_last_15d, 0)"
+        discovery_join_sql = """
+        LEFT JOIN (
+            SELECT CAST(autopilot_lead_id AS VARCHAR) AS autopilot_lead_id,
+                   MAX(COALESCE(shorts_last_15d, 0)) AS shorts_last_15d
+            FROM discovery_leads
+            WHERE autopilot_lead_id IS NOT NULL
+            GROUP BY CAST(autopilot_lead_id AS VARCHAR)
+        ) d ON d.autopilot_lead_id = CAST(l.id AS VARCHAR)
+        """
+    else:
+        discovery_shorts_sql = "0"
+        discovery_join_sql = ""
     pipeline_state_sql = "COALESCE(l.pipeline_state, 'new')" if "pipeline_state" in lead_columns else "'new'"
     has_emailed_at = "emailed_at" in share_link_columns
     has_share_links = bool(share_link_columns) and "autopilot_lead_id" in share_link_columns
@@ -24139,11 +24178,12 @@ def _load_admin_lead_records(
         params.extend([search_value, search_value, search_value, search_value])
     where_sql = " AND ".join(where_parts) if where_parts else "TRUE"
 
-    from_sql = """
+    from_sql = f"""
         FROM autopilot_leads l
         LEFT JOIN youtube_channels c ON c.channel_id = l.channel_id
         LEFT JOIN youtube_videos v ON v.id = l.first_video_id
         LEFT JOIN shorts_users u ON CAST(u.id AS VARCHAR) = CAST(l.user_id AS VARCHAR)
+        {discovery_join_sql}
     """
     total_count = int(
         conn.execute(f"SELECT COUNT(*) {from_sql} WHERE {where_sql}", params).fetchone()[0] or 0
@@ -24184,7 +24224,9 @@ def _load_admin_lead_records(
             {generated_count_sql} AS generated_short_count,
             {emailed_share_link_exists_sql if has_emailed_at else 'FALSE'} AS email_sent,
             COALESCE(u.service_mode, '') AS service_mode,
-            {watch_link_fields_sql}
+            {watch_link_fields_sql},
+            {discovery_shorts_sql} AS shorts_last_15d,
+            CASE WHEN {discovery_shorts_sql} >= 9 THEN 2 ELSE 1 END AS s1_priority
         {from_sql}
         WHERE {where_sql}
         ORDER BY {order_column} {order_direction} NULLS LAST, l.created_at DESC, l.id DESC
@@ -24247,6 +24289,9 @@ def _load_admin_lead_records(
                 "watch_scheduled_at": row[33],
                 "watch_scheduled_at_pst": _format_datetime_pst(row[33]),
                 "watch_schedule_status": str(row[34] or "").strip(),
+                "shorts_last_15d": int(row[35] or 0),
+                "s1_priority": int(row[36] or 1),
+                "s1_priority_label": "Fallback" if int(row[36] or 1) == 2 else "Standard",
             }
         )
     return items, total_count
@@ -27899,6 +27944,8 @@ def admin_discovery_lead_pipeline():
                     "subscriber_count": row[4],
                     "longform_last_60d": row[5],
                     "shorts_last_15d": row[6],
+                    "s1_priority": 2 if int(row[6] or 0) >= 9 else 1,
+                    "s1_priority_label": "Fallback" if int(row[6] or 0) >= 9 else "Standard",
                     "shorts_last_90d": row[43],
                     "icp_fit": bool(row[7]) if row[7] is not None else None,
                     "creator_email": str(row[8] or ""),
