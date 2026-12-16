@@ -229,6 +229,28 @@ def test_openai_429_is_retried(monkeypatch):
     assert calls["count"] == 2
 
 
+def test_judge_prompt_serializes_datetime_evidence_as_iso(monkeypatch):
+    captured = {}
+
+    def create(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"score": 90}'))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(niche_judges, "_openai_client", client)
+
+    result, _cost = niche_judges._judge(
+        "gpt-4.1-mini", "system",
+        {"published_at": datetime(2026, 12, 15, 23, 19, tzinfo=timezone.utc)},
+    )
+
+    assert result["score"] == 90
+    assert "2026-12-15T23:19:00+00:00" in captured["messages"][1]["content"]
+
+
 def test_low_topic_share_forces_out_even_when_judges_agree_in(monkeypatch):
     outputs = iter([
         ({"score": 95, "verdict": "IN", "reason": "Fit."}, .01),

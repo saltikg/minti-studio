@@ -4,7 +4,7 @@ import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -156,6 +156,12 @@ def _usage_cost(response: Any, model: str) -> float:
     return (input_tokens * input_price + output_tokens * output_price) / 1_000_000
 
 
+def _json_default(value: Any) -> str:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _judge(model: str, system: str, user: dict[str, Any], max_tokens: int = 500) -> tuple[dict[str, Any], float]:
     if _openai_client is None:
         raise NicheJudgeError("OpenAI is not configured.")
@@ -167,7 +173,10 @@ def _judge(model: str, system: str, user: dict[str, Any], max_tokens: int = 500)
                 response_format={"type": "json_object"},
                 messages=[
                     {"role": "system", "content": system},
-                    {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
+                    {
+                        "role": "user",
+                        "content": json.dumps(user, ensure_ascii=False, default=_json_default),
+                    },
                 ],
             )
             break
