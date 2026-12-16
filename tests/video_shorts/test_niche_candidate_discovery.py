@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -76,6 +76,45 @@ def test_build_budget_never_allows_an_over_budget_call():
     assert budget.can_judge(1) is False
     with pytest.raises(discovery.BuildBudgetExhausted):
         budget.add_llm(.06)
+
+
+def test_growth_run_report_serializes_datetimes_as_iso_strings(monkeypatch):
+    class Result:
+        pass
+
+    class Connection:
+        backend_name = "postgres"
+
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, sql, params):
+            self.calls.append((sql, params))
+            return Result()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    connection = Connection()
+    monkeypatch.setattr(discovery, "get_db", lambda: connection)
+    budget = discovery.BuildBudget(youtube_limit=100, llm_limit=1)
+    report = {
+        "accepted": [], "unsure": [],
+        "observed_at": datetime(2026, 12, 15, 23, 19, tzinfo=timezone.utc),
+        "snapshot_date": date(2026, 12, 15),
+    }
+
+    discovery._finish_runs("growth-1", "judge-1", report, budget, 1.0, "done")
+
+    persisted = connection.calls[0][1][0]
+    assert '"observed_at": "2026-12-15T23:19:00+00:00"' in persisted
+    assert '"snapshot_date": "2026-12-15"' in persisted
 
 
 def test_unavailable_featured_sections_do_not_fail_discovery():

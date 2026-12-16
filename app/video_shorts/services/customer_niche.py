@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from app.video_shorts.services.brand_niches import brand_publishing_channel_id
 from app.video_shorts.services.db import table_columns
 from app.video_shorts.services.niche_outliers import (
+    cohort_settle_date,
     customer_visible_outlier_rows,
     list_niche_cohorts,
     load_channel_short_counts,
@@ -17,6 +18,8 @@ from app.video_shorts.services.niche_outliers import (
     load_weekly_channel_short_views,
     load_weekly_channel_short_views_snapshot,
     niche_signal_windows,
+    next_settle_date,
+    settled_cohort_start,
     _whole_percentile,
 )
 from app.video_shorts.services.niche_short_ideas import load_niche_short_ideas
@@ -57,7 +60,7 @@ def _pacific_today() -> date:
 
 
 def _weekly_cohort_start(value: date) -> date:
-    return value - timedelta(days=value.weekday() + 14)
+    return settled_cohort_start(value)
 
 
 def _cohort_options(cohorts: list[str], today: date) -> list[str]:
@@ -456,6 +459,20 @@ def load_customer_niche_page(
         weekly_views,
         growth_snapshots,
     )
+    growth_ready_count = sum(
+        metric.get("status") == "measured" for metric in growth_metrics.values()
+    )
+    exact_previous_weeks = sum(
+        bool(snapshot and snapshot.get("exact") is True)
+        for snapshot in growth_snapshots
+    )
+    additional_snapshot_weeks = max(0, 2 - exact_previous_weeks)
+    if growth_ready_count < 5:
+        additional_snapshot_weeks = max(1, additional_snapshot_weeks)
+    growth_available_date = (
+        cohort_settle_date(selected_start) + timedelta(days=7 * additional_snapshot_weeks)
+        if selected_start else None
+    )
     previous_start = (
         selected_start - timedelta(days=7) if selected_start else None
     )
@@ -655,6 +672,13 @@ def load_customer_niche_page(
             }
             for snapshot in growth_snapshots
         ],
+        "growth_ready_count": growth_ready_count,
+        "growth_available_date": (
+            growth_available_date.isoformat() if growth_available_date else ""
+        ),
+        "growth_available_date_display": (
+            growth_available_date.strftime("%b %-d") if growth_available_date else ""
+        ),
         "initial_rank": (
             current_rank_maps["subscribers"].get(publishing_channel_id)
             if publishing_channel_id else None
@@ -671,7 +695,7 @@ def load_customer_niche_page(
         "cohort_end_display": (date.fromisoformat(selected_cohort) + timedelta(days=6)).strftime("%b %-d") if selected_cohort else "",
         "early_start_display": signal_windows["early_start"].strftime("%b %-d"),
         "next_update_display": (
-            _pacific_today() + timedelta(days=7 - _pacific_today().weekday())
+            next_settle_date(_pacific_today())
         ).strftime("%b %-d") if selected_cohort else "",
         "pattern": pattern,
         "ideas_as_of": ideas_as_of,

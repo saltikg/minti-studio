@@ -40,6 +40,8 @@ SCHEDULER_STATE_NAME = "niche_outliers:weekly"
 DAILY_STATE_NAME = "niche_outliers:daily_early_signal"
 EXCLUDED_TITLE_TERMS = ("#duet", "duet with", "#stitch", "stitch with", "repost")
 MIN_SHORT_DURATION_SECONDS = 15
+SETTLE_WEEKDAY = 2  # Wednesday
+SETTLE_DELAY_DAYS = 3
 TOPIC_STATUSES = {"on_topic", "adjacent", "off_topic"}
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CACHE_ROOT = REPO_ROOT / "data" / "research" / "cache"
@@ -85,13 +87,37 @@ def _as_of_date(value: date | datetime | str | None) -> date:
     return date.fromisoformat(str(value).strip())
 
 
+def settled_cohort_start(value: date | datetime | str | None = None) -> date:
+    """Latest Monday whose Mon-Sun week reached its Wednesday settle date."""
+    as_of = _as_of_date(value)
+    this_monday = as_of - timedelta(days=as_of.weekday())
+    return this_monday - timedelta(days=7 if as_of.weekday() >= SETTLE_WEEKDAY else 14)
+
+
+def cohort_settle_date(cohort_start: date | str) -> date:
+    start = (
+        cohort_start
+        if isinstance(cohort_start, date)
+        else date.fromisoformat(str(cohort_start))
+    )
+    return start + timedelta(days=6 + SETTLE_DELAY_DAYS)
+
+
+def next_settle_date(value: date | datetime | str | None = None) -> date:
+    as_of = _as_of_date(value)
+    this_monday = as_of - timedelta(days=as_of.weekday())
+    candidate = this_monday + timedelta(days=SETTLE_WEEKDAY)
+    return candidate if as_of < candidate else candidate + timedelta(days=7)
+
+
 def niche_signal_windows(
     as_of: date | datetime | str | None = None,
 ) -> dict[str, datetime]:
     """Return the settled cohort and its continuous early-signal window in Pacific time."""
     run_start = datetime.combine(_as_of_date(as_of), time.min, tzinfo=PACIFIC)
-    this_monday = run_start - timedelta(days=run_start.weekday())
-    cohort_start = this_monday - timedelta(days=14)
+    cohort_start = datetime.combine(
+        settled_cohort_start(run_start), time.min, tzinfo=PACIFIC,
+    )
     cohort_end = cohort_start + timedelta(days=7)
     return {
         "run_start": run_start,
@@ -386,10 +412,10 @@ def refresh_niche_outlier_cache(
         "videos": videos,
         "quota": {"units_used": quota.units_used, "calls": dict(quota.calls), "cap": quota.max_units},
     }
-    settled_cohort_start = as_of_date - timedelta(days=14)
-    manifest["weekly_cohort_start"] = settled_cohort_start.isoformat()
+    weekly_cohort_start = settled_cohort_start(as_of_date)
+    manifest["weekly_cohort_start"] = weekly_cohort_start.isoformat()
     manifest["weekly_channel_short_views"] = _weekly_channel_views_from_manifest(
-        manifest, settled_cohort_start,
+        manifest, weekly_cohort_start,
     )
     manifest_path = root / "niche_outliers" / str(niche) / f"{as_of_date.isoformat()}.json"
     _atomic_json(manifest_path, manifest)
@@ -419,19 +445,45 @@ def load_weekly_channel_short_views(
 ) -> dict[str, int] | None:
     """Return per-channel views for Shorts posted in one settled Monday–Sunday cohort."""
     start = cohort_start if isinstance(cohort_start, date) else date.fromisoformat(str(cohort_start))
-    as_of = start + timedelta(days=14)
-    try:
-        manifest = _load_manifest(str(niche), as_of, cache_root)
-    except NicheOutlierError:
+    loaded = _load_cohort_manifest(str(niche), start, cache_root)
+    if not loaded:
         return None
-    if str(manifest.get("weekly_cohort_start") or "") == start.isoformat():
-        stored = manifest.get("weekly_channel_short_views")
-        if isinstance(stored, dict):
-            return {
-                str(channel_id): max(0, int(value or 0))
-                for channel_id, value in stored.items()
-            }
+    manifest, _snapshot_date = loaded
+    stored = manifest.get("weekly_channel_short_views")
+    if isinstance(stored, dict):
+        return {
+            str(channel_id): max(0, int(value or 0))
+            for channel_id, value in stored.items()
+        }
     return _weekly_channel_views_from_manifest(manifest, start)
+
+
+def _load_exact_cohort_manifest(
+    niche: str, start: date, cache_root: Path | None = None,
+) -> tuple[dict[str, Any], date] | None:
+    """Prefer the Wednesday snapshot, while retaining exact legacy Monday snapshots."""
+    for snapshot_date in (cohort_settle_date(start), start + timedelta(days=14)):
+        try:
+            manifest = _load_manifest(niche, snapshot_date, cache_root)
+        except NicheOutlierError:
+            continue
+        if str(manifest.get("weekly_cohort_start") or "") == start.isoformat():
+            return manifest, snapshot_date
+    return None
+
+
+def _load_cohort_manifest(
+    niche: str, start: date, cache_root: Path | None = None,
+) -> tuple[dict[str, Any], date] | None:
+    exact = _load_exact_cohort_manifest(niche, start, cache_root)
+    if exact:
+        return exact
+    for snapshot_date in (cohort_settle_date(start), start + timedelta(days=14)):
+        try:
+            return _load_manifest(niche, snapshot_date, cache_root), snapshot_date
+        except NicheOutlierError:
+            continue
+    return None
 
 
 def load_channel_short_counts(
@@ -448,12 +500,10 @@ def load_channel_short_counts(
         else date.fromisoformat(str(cohort_start))
     )
     week_count = max(1, int(weeks))
-    try:
-        manifest = _load_manifest(
-            str(niche), start + timedelta(days=14), cache_root,
-        )
-    except NicheOutlierError:
+    loaded = _load_cohort_manifest(str(niche), start, cache_root)
+    if not loaded:
         return None
+    manifest, _snapshot_date = loaded
     window_start = start - timedelta(days=7 * (week_count - 1))
     return _channel_short_counts_from_manifest(
         manifest, window_start, start + timedelta(days=7),
@@ -469,11 +519,10 @@ def load_weekly_channel_short_views_snapshot(
         if isinstance(cohort_start, date)
         else date.fromisoformat(str(cohort_start))
     )
-    target_as_of = start + timedelta(days=14)
-    try:
-        manifest = _load_manifest(str(niche), target_as_of, cache_root)
-    except NicheOutlierError:
+    loaded = _load_exact_cohort_manifest(str(niche), start, cache_root)
+    if not loaded:
         return None
+    manifest, target_as_of = loaded
     values = (
         {
             str(channel_id): max(0, int(value or 0))
@@ -1504,8 +1553,11 @@ def weekly_refresh_due(now: datetime | None = None, last_completed_at: Any = Non
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
     now_pt = instant.astimezone(PACIFIC)
-    cycle_monday = now_pt.date() - timedelta(days=now_pt.weekday())
-    due_at = datetime.combine(cycle_monday, time(hour=4), tzinfo=PACIFIC)
+    due_at = datetime.combine(
+        cohort_settle_date(settled_cohort_start(now_pt)),
+        time(hour=4),
+        tzinfo=PACIFIC,
+    )
     if now_pt < due_at:
         return False
     if last_completed_at is None:
@@ -1625,7 +1677,7 @@ def run_weekly_refresh_if_due(now: datetime | None = None) -> dict[str, Any] | N
     if not weekly_refresh_due(instant, None):
         return _run_daily_early_refresh(instant)
     as_of = instant.astimezone(PACIFIC).date()
-    cycle_date = as_of - timedelta(days=as_of.weekday())
+    cycle_date = cohort_settle_date(settled_cohort_start(as_of))
     conn = get_db_readonly()
     try:
         niche_rows = conn.execute(

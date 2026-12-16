@@ -5,7 +5,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -48,6 +48,19 @@ BRAND_NAME_RE = re.compile(
     r"network|telehealth|healthcare|pharmacy|laborator(?:y|ies))\b|\bhealth$",
     re.IGNORECASE,
 )
+
+
+def _json_default(value: Any) -> str:
+    """Encode temporal values in persisted run reports without losing timezone data."""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, default=_json_default)
+
+
 _DURATION_RE = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
 )
@@ -982,7 +995,7 @@ def _finish_runs(
             f"""UPDATE niche_growth_runs SET status='completed',report_json={json_sql},youtube_units=?,
                       llm_cost_usd=?,duration_seconds=?,stop_reason=?,completed_at=CURRENT_TIMESTAMP
                  WHERE id=?""",
-            [json.dumps(report), budget.youtube_units, budget.llm_cost, duration, stop_reason, growth_run_id],
+            [_json_dumps(report), budget.youtube_units, budget.llm_cost, duration, stop_reason, growth_run_id],
         )
         conn.execute(
             f"""UPDATE niche_judge_runs SET status='completed',current_count=total_count,
@@ -1014,7 +1027,7 @@ def _fail_runs(
                       llm_cost_usd=?,duration_seconds=?,completed_at=CURRENT_TIMESTAMP
                       ,report_json={json_sql} WHERE id=?""",
             [message, int(budget.youtube_units if budget else 0),
-             float(budget.llm_cost if budget else 0), duration, json.dumps(report or {}), growth_run_id],
+             float(budget.llm_cost if budget else 0), duration, _json_dumps(report or {}), growth_run_id],
         )
         conn.execute(
             """UPDATE niche_judge_runs SET status='failed',last_error=?,message='Candidate judging failed.',
@@ -1160,7 +1173,7 @@ def update_growth_run_flow(niche_id: Any, revision: int, updates: dict[str, dict
             flow.setdefault(key, {}).update(values)
         value_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
         conn.execute(f"UPDATE niche_growth_runs SET report_json={value_sql} WHERE id=?",
-                     [json.dumps(report), row[0]])
+                     [_json_dumps(report), row[0]])
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1421,6 +1434,7 @@ def _run_candidate_discovery_stage4(
     report["llm_cost_usd"] = budget.llm_cost
     report["duration_seconds"] = duration
     report["stop_reason"] = stop_reason
+    report["run_status"] = "completed"
     _finish_runs(growth_run_id, judge_run_id, report, budget, duration, stop_reason)
     return report
 
@@ -2091,5 +2105,6 @@ def run_candidate_discovery(
         "ending_members": member_count,
     })
     _persist_performance(growth_run_id, niche_id, performance)
+    report["run_status"] = "completed"
     _finish_runs(growth_run_id, judge_run_id, report, budget, duration, stop_reason)
     return report

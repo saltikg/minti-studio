@@ -136,7 +136,7 @@
         <p class="customer-niche-muted">No Shorts this week.</p>
       {% endif %}
       {% if niche_page.pattern %}<p class="customer-niche-pattern mt-4 mb-3">{{ niche_page.pattern }}</p>{% endif %}
-      {% if niche_page.selected_cohort %}<p class="customer-niche-muted small mb-0">Shorts posted {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}, measured after 7+ days · next update {{ niche_page.next_update_display }}</p>{% endif %}
+      {% if niche_page.selected_cohort %}<p class="customer-niche-muted small mb-0">Shorts posted {{ niche_page.cohort_start_display }}–{{ niche_page.cohort_end_display }}, measured 3 days after the week ends · next update {{ niche_page.next_update_display }}</p>{% endif %}
       </div>
       <div class="customer-niche-panel" data-niche-panel="early" hidden>
         <p class="customer-niche-muted mb-3">Early — may still change.</p>
@@ -256,6 +256,7 @@ var rankingData=document.getElementById('customerNicheRankingData');
 var rankingBody=document.querySelector('[data-niche-ranking-body]');
 if(rankingData&&rankingBody){
 var rankingRows=JSON.parse(rankingData.textContent||'[]');
+var growthAvailableDate={{ niche_page.growth_available_date_display | tojson }};
 var sortState={key:'subscribers',direction:'desc'};
 var metricLabels={weekly_views:'Shorts views',growth:'change',subscribers:'subscribers',shorts_per_week:'Shorts / week'};
 var metricValue=function(row,metric){if(metric==='subscribers')return Number(row.subscribers||0);if(metric==='shorts_per_week')return Number(row.shorts_per_week||0);if(metric==='growth')return row.growth_value===null||row.growth_value===undefined?null:Number(row.growth_value);var views=Number(row.weekly_shorts_views||0);return views>0?views:null};
@@ -269,7 +270,7 @@ var available=rankingRows.filter(function(row){return hasMetricValue(row,metric)
 var own=rankingRows.find(function(row){return row.is_you})||null;var ownId=own?own.youtube_channel_id:'';var items=visibleRows(ranked,ownId);if(unavailable)items.push({kind:'unavailable',count:unavailable});
 rankingBody.replaceChildren();
 items.forEach(function(item){var tr=document.createElement('tr');if(item.kind==='gap'){tr.className='customer-niche-divider';var gap=appendCell(tr,'⋮','customer-niche-divider-mark');gap.colSpan=6;rankingBody.appendChild(tr);return}if(item.kind==='unavailable'){tr.className='customer-niche-no-shorts';var label=appendCell(tr,item.count+' channels had no Shorts / not enough history');label.colSpan=6;rankingBody.appendChild(tr);return}var row=item.row;if(row.is_you)tr.classList.add('is-you');appendCell(tr,'#'+row._rank,'num');var creator=appendCell(tr,'');var link=document.createElement('a');link.className='customer-niche-creator-link';link.href='https://youtube.com/channel/'+encodeURIComponent(row.youtube_channel_id);link.target='_blank';link.rel='noopener noreferrer';link.textContent=row.channel_name||'Untitled channel';creator.appendChild(link);if(row.is_you){var you=document.createElement('span');you.className='customer-niche-you-pill';you.textContent='You';creator.appendChild(you)}appendCell(tr,row.subscribers_display||'—','num');appendCell(tr,row.shorts_per_week_display||'0','num');appendCell(tr,row.weekly_shorts_views_display||'0','num');var change=row.growth_status==='new'?'New':(row.growth_display||'—');var changeCell=appendCell(tr,change,'num customer-niche-growth');if(Number(row.growth_value||0)>0)changeCell.classList.add('is-up');if(Number(row.growth_value||0)<0)changeCell.classList.add('is-down');rankingBody.appendChild(tr)});
-var rankValue=document.querySelector('[data-niche-rank]');var rankTotal=document.querySelector('[data-niche-rank-total]');var rankNote=document.querySelector('[data-niche-rank-note]');var unranked=!own||own._rank===null;if(unranked){rankValue.textContent='—';rankTotal.textContent=''}else{rankValue.textContent='#'+own._rank;rankTotal.textContent='/ '+rankingRows.length}rankNote.textContent='by '+metricLabels[metric];rankValue.title=unranked?(metric==='weekly_views'?'No Shorts this week':'Not enough history'):'';
+var rankValue=document.querySelector('[data-niche-rank]');var rankTotal=document.querySelector('[data-niche-rank-total]');var rankNote=document.querySelector('[data-niche-rank-note]');var unranked=!own||own._rank===null;if(unranked){rankValue.textContent='—';rankTotal.textContent=''}else{rankValue.textContent='#'+own._rank;rankTotal.textContent='/ '+rankingRows.length}rankNote.textContent='by '+metricLabels[metric];rankValue.title=unranked?(metric==='weekly_views'?'No Shorts this week':('Not enough history'+(growthAvailableDate?' — expected around '+growthAvailableDate:''))):'';
 };
 document.querySelectorAll('[data-rank-sort]').forEach(function(button){button.addEventListener('click',function(){var key=button.dataset.rankSort;if(sortState.key===key){sortState.direction=sortState.direction==='desc'?'asc':'desc'}else{sortState={key:key,direction:'desc'}}renderRanking(sortState.key,sortState.direction)})});renderRanking(sortState.key,sortState.direction);
 }

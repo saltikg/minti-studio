@@ -24,6 +24,11 @@ def _growth_member_count(conn: Any, niche_id: Any) -> int:
 def finalize_growth_schedule(
     niche_id: Any, growth_report: dict[str, Any] | None, audit_report: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    if growth_report and growth_report.get("run_status") not in (None, "completed"):
+        return {
+            "status": "ignored_failed_run",
+            "run_status": str(growth_report.get("run_status") or "unknown"),
+        }
     conn = get_db()
     try:
         niche = conn.execute(

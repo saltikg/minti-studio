@@ -49,13 +49,13 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
             "b2": {"duration_s": 30, "views": 5000, "likes": 0, "comments": 0},
         },
     }
-    path = tmp_path / "niche_outliers" / "menopause_hormones" / "2026-11-25.json"
+    path = tmp_path / "niche_outliers" / "menopause_hormones" / "2026-11-24.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(manifest), encoding="utf-8")
 
     result = niche_outliers.compute_niche_outlier_shorts(
         "menopause_hormones",
-        "2026-11-25",
+        "2026-11-24",
         cache_root=tmp_path,
     )
 
@@ -75,7 +75,7 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
     assert result["cohort_start"] == "2026-11-09"
     assert result["cohort_end"] == "2026-11-15"
     assert result["early_start"] == "2026-11-16"
-    assert result["early_end"] == "2026-11-23"
+    assert result["early_end"] == "2026-11-22"
 
 
 def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
@@ -207,20 +207,26 @@ def test_run_quota_stops_before_call_over_cap(monkeypatch):
         quota.reserve("playlistItems.list")
 
 
-def test_weekly_refresh_due_monday_after_four_pacific():
-    before = datetime(2026, 11, 30, 11, 59, tzinfo=timezone.utc)
-    due = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+def test_weekly_refresh_due_wednesday_after_four_pacific():
+    before = datetime(2026, 12, 2, 11, 59, tzinfo=timezone.utc)
+    due = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
 
     assert not niche_outliers.weekly_refresh_due(before)
     assert niche_outliers.weekly_refresh_due(due)
-    assert not niche_outliers.weekly_refresh_due(due, "2026-11-30T12:01:00Z")
+    assert not niche_outliers.weekly_refresh_due(due, "2026-12-02T12:01:00Z")
 
 
-def test_weekly_refresh_remains_due_after_monday_until_current_cycle_completes():
-    tuesday = datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc)
+def test_weekly_refresh_remains_due_after_wednesday_until_current_cycle_completes():
+    thursday = datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc)
 
-    assert niche_outliers.weekly_refresh_due(tuesday, "2026-11-30T12:01:00Z")
-    assert not niche_outliers.weekly_refresh_due(tuesday, "2026-12-07T12:01:00Z")
+    assert niche_outliers.weekly_refresh_due(thursday, "2026-12-02T12:01:00Z")
+    assert not niche_outliers.weekly_refresh_due(thursday, "2026-12-09T12:01:00Z")
+
+
+def test_week_settles_three_days_after_sunday():
+    assert niche_outliers.cohort_settle_date(date(2026, 12, 7)) == date(2026, 12, 16)
+    assert niche_outliers.settled_cohort_start(date(2026, 12, 15)) == date(2026, 11, 30)
+    assert niche_outliers.settled_cohort_start(date(2026, 12, 16)) == date(2026, 12, 7)
 
 
 def test_daily_early_refresh_runs_once_after_four_pacific():

@@ -93,6 +93,9 @@ def test_cohort_options_never_falls_back_when_latest_settled_week_is_empty():
     assert customer_niche._cohort_options(["2026-11-16"], date(2026, 12, 7)) == [
         "2026-11-23", "2026-11-16",
     ]
+    assert customer_niche._cohort_options(["2026-11-30"], date(2026, 12, 16)) == [
+        "2026-12-07", "2026-11-30",
+    ]
 
 
 def test_rank_row_uses_dash_for_zero_views_and_ratio():
@@ -509,10 +512,10 @@ def test_niche_uses_expected_empty_cohort_and_counts_only_peers(monkeypatch):
 
     assert page["insights_ready"] is True
     assert page["peer_count"] == 5
-    assert page["selected_cohort"] == "2026-11-09"
-    assert page["cohort_start_display"] == "Nov 9"
-    assert page["cohort_end_display"] == "Nov 15"
-    assert page["early_start_display"] == "Nov 16"
+    assert page["selected_cohort"] == "2026-11-16"
+    assert page["cohort_start_display"] == "Nov 16"
+    assert page["cohort_end_display"] == "Nov 22"
+    assert page["early_start_display"] == "Nov 23"
     assert page["as_of_display"] == "Nov 28, 2026"
     assert page["show_weekly_change"] is False
     own = next(channel for channel in page["managed_channels"] if channel["is_own"])
