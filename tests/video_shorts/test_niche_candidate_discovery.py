@@ -351,12 +351,23 @@ def test_outreach_db_query_excludes_existing_customers_tests_and_dnc():
     discovery._load_outreach_db_candidates(conn, 8, _identity())
     normalized = " ".join(conn.sql.split())
     assert "NOT EXISTS (SELECT 1 FROM niche_channels" in normalized
-    assert "NOT EXISTS (SELECT 1 FROM niche_growth_candidates" in normalized
+    assert "NOT EXISTS ( SELECT 1 FROM niche_growth_candidates" in normalized
     assert "NOT EXISTS (SELECT 1 FROM niche_channel_judgments" in normalized
     assert "NOT EXISTS ( SELECT 1 FROM autopilot_leads" in normalized
     assert "short_share_links" in normalized and "declined" in normalized
     assert "email_subscriptions" in normalized and "unsubscribed" in normalized
     assert "mintistudio.com" in normalized
+
+
+def test_outreach_db_keeps_failed_unjudged_candidates_eligible():
+    conn = _OutreachConnection([])
+
+    discovery._load_outreach_db_candidates(conn, 8, _identity())
+
+    normalized = " ".join(conn.sql.split())
+    assert "LEFT JOIN niche_growth_runs ngr ON ngr.id=ngc.growth_run_id" in normalized
+    assert "ngc.judgment_id IS NULL" in normalized
+    assert "lower(COALESCE(ngr.status,''))='failed'" in normalized
 
 
 def test_outreach_db_candidates_are_deduplicated_and_capped():

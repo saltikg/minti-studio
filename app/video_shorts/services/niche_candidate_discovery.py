@@ -278,8 +278,15 @@ def _load_outreach_db_candidates(
            AND ({account_filter})
            AND NOT EXISTS (SELECT 1 FROM niche_channels nc
                             WHERE nc.niche_id=? AND nc.youtube_channel_id=d.youtube_channel_id)
-           AND NOT EXISTS (SELECT 1 FROM niche_growth_candidates ngc
-                            WHERE ngc.niche_id=? AND ngc.youtube_channel_id=d.youtube_channel_id)
+           AND NOT EXISTS (
+               SELECT 1 FROM niche_growth_candidates ngc
+               LEFT JOIN niche_growth_runs ngr ON ngr.id=ngc.growth_run_id
+               WHERE ngc.niche_id=? AND ngc.youtube_channel_id=d.youtube_channel_id
+                 AND NOT (
+                     ngc.judgment_id IS NULL
+                     AND lower(COALESCE(ngr.status,''))='failed'
+                 )
+           )
            AND NOT EXISTS (SELECT 1 FROM niche_channel_judgments ncj
                             WHERE ncj.niche_id=? AND ncj.youtube_channel_id=d.youtube_channel_id)
            AND NOT EXISTS (SELECT 1 FROM niche_labels nl
