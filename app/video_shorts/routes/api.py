@@ -50,6 +50,7 @@ from app.video_shorts.services.discovery_blocklist import (
 )
 from app.video_shorts.services.discovery_keyword_metrics import ensure_discovery_keyword_unique_results
 from app.video_shorts.services.outreach_category_policy import category_is_blocked, load_blocked_outreach_categories
+from app.video_shorts.services.outreach_email_templates import normalize_s1_template
 from app.video_shorts.services.transcript_service import _normalize_segments_for_use
 from app.video_shorts.services.user_events import prepare_transcript_completed_transition, track_event
 from app.video_shorts.services.usage_metering import add_transcription_minutes, get_usage_snapshot
@@ -4100,7 +4101,6 @@ def admin_keyword_queue_delete():
         return jsonify(payload), status
 
     payload = request.get_json(silent=True) or {}
-    override_blocked_category = payload.get("override_blocked_category") is True
     raw_ids = payload.get("ids") or payload.get("keyword_ids") or []
     raw_texts = payload.get("texts") or payload.get("keywords") or []
     delete_searched = bool(payload.get("delete_searched") or payload.get("all_searched"))
@@ -4841,6 +4841,8 @@ def admin_discovery_promote_to_lead():
         return jsonify(payload), status
 
     payload = request.get_json(silent=True) or {}
+    override_blocked_category = payload.get("override_blocked_category") is True
+    requested_s1_template = normalize_s1_template(payload.get("s1_template"))
     raw_ids = payload.get("lead_ids") or payload.get("leadIds") or payload.get("ids") or []
     if isinstance(raw_ids, (str, int)):
         raw_ids = [raw_ids]
@@ -4916,7 +4918,8 @@ def admin_discovery_promote_to_lead():
                     SELECT id, youtube_channel_id, channel_title, channel_description,
                            subscriber_count, creator_name, creator_email, icp_fit,
                            autopilot_lead_id,
-                           COALESCE(NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '') AS category
+                           COALESCE(NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '') AS category,
+                           shorts_last_15d
                     FROM discovery_leads
                     WHERE id = ?
                       AND NOT ({promotion_blocked_sql})
@@ -4938,6 +4941,7 @@ def admin_discovery_promote_to_lead():
                     "icp_fit": bool(row[7]) if row[7] is not None else None,
                     "autopilot_lead_id": str(row[8] or "").strip(),
                     "category": str(row[9] or "").strip(),
+                    "shorts_last_15d": int(row[10]) if row[10] is not None else None,
                 }
                 if category_is_blocked(lead["category"], blocked_outreach_categories) and not override_blocked_category:
                     skipped.append({
@@ -4994,6 +4998,8 @@ def admin_discovery_promote_to_lead():
                     discovery_lead_id=lead_id,
                     selected_source_video_id=selected_source_video_id,
                     requested_by=requested_by,
+                    s1_template=requested_s1_template,
+                    shorts_15d_at_promote=lead["shorts_last_15d"],
                 )
                 conn.commit()
                 queued.append(
@@ -5002,6 +5008,11 @@ def admin_discovery_promote_to_lead():
                         "request_id": request_row.get("id"),
                         "status": request_row.get("status"),
                         "kind": request_row.get("kind"),
+                        "s1_template": request_row.get("s1_template") or (
+                            requested_s1_template
+                            if requested_s1_template != "shorts_poster" or (lead["shorts_last_15d"] or 0) > 0
+                            else "standard"
+                        ),
                     }
                 )
             except Exception as exc:

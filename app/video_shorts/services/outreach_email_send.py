@@ -23,6 +23,8 @@ from app.video_shorts.services.email_verification import send_resend_email
 from app.video_shorts.services.lead_pipeline import record_lead_pipeline_event
 from app.video_shorts.services.outreach_followup_buckets import load_current_outreach_bucket
 from app.video_shorts.services.outreach_email_templates import (
+    S1_TEMPLATE_STANDARD,
+    normalize_s1_template,
     normalize_outreach_template_language,
     normalize_outreach_template_stage,
     render_bucket_followup_outreach_email,
@@ -89,7 +91,11 @@ def load_outreach_daily_send_counts(conn, *, now: datetime | None = None) -> dic
           COUNT(*) FILTER (
             WHERE COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
           ),
-          COUNT(*)
+          COUNT(*),
+          COUNT(*) FILTER (
+            WHERE COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
+              AND COALESCE(NULLIF(s1_template, ''), 'standard') = 'shorts_poster'
+          )
         FROM outreach_scheduled_emails
         WHERE status = 'sent'
           AND sent_at >= ?
@@ -100,6 +106,7 @@ def load_outreach_daily_send_counts(conn, *, now: datetime | None = None) -> dic
     return {
         "first": int((row[0] if row else 0) or 0),
         "total": int((row[1] if row else 0) or 0),
+        "shorts_poster_first": int((row[2] if row else 0) or 0),
     }
 
 
@@ -311,7 +318,8 @@ def ensure_outreach_scheduled_email_schema(conn) -> None:
             sent_at {timestamp_sql},
             created_at {timestamp_sql} NOT NULL DEFAULT {now_sql},
             updated_at {timestamp_sql} NOT NULL DEFAULT {now_sql},
-            created_by VARCHAR
+            created_by VARCHAR,
+            s1_template VARCHAR NOT NULL DEFAULT 'standard'
         )
         """
     )
@@ -338,6 +346,7 @@ def ensure_outreach_scheduled_email_schema(conn) -> None:
         ("held_reason", "VARCHAR"),
         ("held_at", timestamp_sql),
         ("held_by", "VARCHAR"),
+        ("s1_template", "VARCHAR NOT NULL DEFAULT 'standard'"),
     ):
         if col_name in cols:
             continue
@@ -761,7 +770,9 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
           NULLIF(trim(sl.outreach_sending_mailbox), '') AS outreach_sending_mailbox,
           COALESCE(NULLIF(gv.generated_title, ''), NULLIF(gv.clip_filename, ''), 'Your Short') AS short_title,
           NULLIF(trim(sl.outreach_subject_id), '') AS outreach_subject_id,
-          NULLIF(trim(sl.outreach_variant_ids), '') AS outreach_variant_ids
+          NULLIF(trim(sl.outreach_variant_ids), '') AS outreach_variant_ids,
+          COALESCE(NULLIF(trim(sl.s1_template), ''), 'standard') AS s1_template,
+          sl.s1_shorts_15d
         FROM short_share_links sl
         LEFT JOIN autopilot_leads l
           ON NULLIF(CAST(sl.autopilot_lead_id AS VARCHAR), '') IS NOT NULL
@@ -810,13 +821,15 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         trial_days=trial_days,
         video_title=source_video_title,
         longform_last_60d=discovery_signal.get("longform_last_60d"),
-        shorts_last_15d=discovery_signal.get("shorts_last_15d"),
+        shorts_last_15d=(row[20] if normalize_s1_template(row[19]) == "shorts_poster" else discovery_signal.get("shorts_last_15d")),
         generated_count=generated_count,
         free_tool_url=free_tool_url,
         channel_name=channel_name,
         short_title=short_title,
         postal_address=_outreach_postal_address(),
         variant_ids=row[18],
+        s1_template=row[19],
+        s1_subject_id=row[17],
         utm_campaign=utm_campaign,
     )
     if normalized_stage == "first" and normalized_language == "EN":
@@ -858,6 +871,8 @@ def render_share_link_outreach_email(conn, share_link_id: int, *, stage: object,
         "outreach_sending_mailbox": str(row[15] or "").strip().lower(),
         "outreach_subject_id": str(row[17] or "").strip().upper(),
         "outreach_variant_ids": str(row[18] or "").strip().upper(),
+        "s1_template": normalize_s1_template(row[19]),
+        "s1_shorts_15d": int(row[20]) if row[20] is not None else None,
         "utm_campaign": utm_campaign,
     }
 
@@ -1112,6 +1127,13 @@ def schedule_outreach_email(
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_language = normalize_outreach_template_language(language)
     normalized_sequence = _normalize_outreach_sequence_number(sequence_number, stage=normalized_stage)
+    s1_template = S1_TEMPLATE_STANDARD
+    if normalized_sequence == 1:
+        share_row = conn.execute(
+            "SELECT COALESCE(NULLIF(trim(s1_template), ''), 'standard') FROM short_share_links WHERE id = ? LIMIT 1",
+            [share_link_id],
+        ).fetchone()
+        s1_template = normalize_s1_template(share_row[0] if share_row else None)
     try:
         normalized_parent_send_id = int(parent_send_id) if parent_send_id is not None else None
     except (TypeError, ValueError):
@@ -1142,10 +1164,11 @@ def schedule_outreach_email(
             max_attempts,
             parent_send_id,
             created_by,
+            s1_template,
             created_at,
             updated_at
         )
-        VALUES (?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        VALUES (?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         """,
         [
             share_link_id,
@@ -1156,6 +1179,7 @@ def schedule_outreach_email(
             SCHEDULED_OUTREACH_MAX_ATTEMPTS,
             normalized_parent_send_id,
             created_by or None,
+            s1_template,
         ],
     )
     row = conn.execute(
@@ -1215,12 +1239,14 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
         return None
     stage_filter_sql = """
       AND (
-        (COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1 AND ?)
+        (COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
+         AND ?
+         AND (COALESCE(NULLIF(s1_template, ''), 'standard') <> 'shorts_poster' OR ?))
         OR
         (COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) >= 2 AND ?)
       )
     """
-    stage_filter_params = [first_capacity_available, followup_capacity_available]
+    stage_filter_params = [first_capacity_available, counts["shorts_poster_first"] < 5, followup_capacity_available]
     if getattr(conn, "backend_name", "") == "postgres":
         row = conn.execute(
             f"""

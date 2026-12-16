@@ -130,6 +130,45 @@ def test_first_en_without_postal_address_places_footer_after_signature():
     assert "Gokhan Saltik\nMinti Studio\n\nNot interested?" in rendered["text"]
 
 
+def test_shorts_poster_first_email_uses_captured_count_and_requested_subject():
+    rendered = render_outreach_email(
+        stage="first",
+        language="EN",
+        recipient_name="Alex Creator",
+        share_url="https://mintistudio.com/w/test",
+        trial_days=30,
+        shorts_last_15d=12,
+        postal_address="123 Test Street",
+        s1_template="shorts_poster",
+        s1_subject_id="SP2",
+    )
+
+    assert rendered["key"] == "SHORTS_POSTER_EN"
+    assert rendered["subject"] == "Alex, more Shorts from the videos you already make"
+    assert "12 in the last two weeks" in rendered["text"]
+    assert "Minti is a tool plus real editors" in rendered["text"]
+    assert "AI finds the best moments" in rendered["text"]
+    assert 'Just reply "yes". The first month is free.' in rendered["text"]
+    assert "123 Test Street\n\nNot interested?" in rendered["text"]
+
+
+def test_shorts_poster_falls_back_to_standard_when_count_is_zero_or_missing():
+    for count in (0, None):
+        rendered = render_outreach_email(
+            stage="first",
+            language="EN",
+            recipient_name="Alex",
+            share_url="https://mintistudio.com/w/test",
+            trial_days=30,
+            shorts_last_15d=count,
+            s1_template="shorts_poster",
+            variant_ids="S1/O1/L1/W1/C1",
+        )
+
+        assert rendered["key"] == "FIRST_EN_VARIANT"
+        assert rendered["subject"] == "I turned your video into Shorts"
+
+
 def test_bucket_followup_en_day_three_uses_service_copy():
     rendered = render_bucket_followup_outreach_email(
         bucket="watched_no_convert",

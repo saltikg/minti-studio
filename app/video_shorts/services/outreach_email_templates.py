@@ -20,6 +20,13 @@ OutreachFollowupBucket = Literal[
     "scheduled",
 ]
 
+S1_TEMPLATE_STANDARD = "standard"
+S1_TEMPLATE_SHORTS_POSTER = "shorts_poster"
+SHORTS_POSTER_SUBJECTS = {
+    "SP1": "Keep your Shorts going, without the hours",
+    "SP2": "{first_name}, more Shorts from the videos you already make",
+}
+
 
 @dataclass(frozen=True)
 class OutreachEmailTemplate:
@@ -378,6 +385,14 @@ def normalize_outreach_template_stage(value: object) -> OutreachStage:
     return "followup" if str(value or "").strip().lower() == "followup" else "first"
 
 
+def normalize_s1_template(value: object) -> str:
+    return (
+        S1_TEMPLATE_SHORTS_POSTER
+        if str(value or "").strip().lower() == S1_TEMPLATE_SHORTS_POSTER
+        else S1_TEMPLATE_STANDARD
+    )
+
+
 def normalize_outreach_followup_bucket(value: object) -> OutreachFollowupBucket:
     normalized = str(value or "").strip().lower()
     if normalized in {"hot_repeat", "watched_no_convert", "visited_once", "sent_no_visit"}:
@@ -549,6 +564,71 @@ def render_first_outreach_email_variant(
     }, utm_campaign=utm_campaign)
 
 
+def render_shorts_poster_first_email(
+    *,
+    recipient_name: object,
+    share_url: str,
+    shorts_last_15d: object,
+    postal_address: object = "",
+    subject_id: object = None,
+    utm_campaign: object = "outreach",
+) -> dict[str, str]:
+    shorts_count = _coerce_optional_int(shorts_last_15d)
+    if shorts_count is None or shorts_count <= 0:
+        raise ValueError("shorts_poster_requires_positive_shorts_count")
+    first_name = outreach_greeting_name(recipient_name, language="EN")
+    requested_subject_id = str(subject_id or "").strip().upper()
+    if requested_subject_id not in SHORTS_POSTER_SUBJECTS:
+        requested_subject_id = secrets.choice(tuple(SHORTS_POSTER_SUBJECTS))
+    subject = SHORTS_POSTER_SUBJECTS[requested_subject_id].format(
+        first_name=first_name or "there",
+    )
+    blocks = [
+        f"Hi {first_name}," if first_name else "Hi there,",
+        (
+            f"I saw you've been posting Shorts consistently — {shorts_count} in the last "
+            "two weeks. That's a lot of editing time."
+        ),
+        (
+            "We took one of your recent videos and made a few Shorts from it, so you "
+            f"can see how we work:\n{str(share_url or '').strip()}"
+        ),
+        (
+            "Minti is a tool plus real editors. AI finds the best moments in your long "
+            "videos; our editors finish each Short by hand — hook, captions, clean "
+            "cuts, final review. You keep your pace, without spending your week editing."
+        ),
+        (
+            "We also track the channels in your niche and show you each week which "
+            "Shorts are working for them."
+        ),
+        (
+            'Want us to take this off your plate? Just reply "yes". The first month '
+            "is free."
+        ),
+        "Gokhan Saltik\nMinti Studio",
+    ]
+    clean_postal_address = re.sub(r"\s+", " ", str(postal_address or "")).strip()
+    if clean_postal_address:
+        blocks.append(clean_postal_address)
+    blocks.append('Not interested? Just reply "no" and we won\'t email you again.')
+    text = "\n\n".join(blocks)
+    return _finalize_outreach_email(
+        {
+            "key": "SHORTS_POSTER_EN",
+            "stage": "first",
+            "language": "EN",
+            "subject": subject,
+            "text": text,
+            "html": _simple_html_email(subject=subject, body_text=text),
+            "subject_id": requested_subject_id,
+            "variant_ids": requested_subject_id,
+            "s1_template": S1_TEMPLATE_SHORTS_POSTER,
+        },
+        utm_campaign=utm_campaign,
+    )
+
+
 def _format_followup_generated_shorts_phrase(value: object) -> str:
     try:
         count = int(value or 0)
@@ -645,12 +725,25 @@ def render_outreach_email(
     postal_address: object = "",
     variant_ids: object = None,
     utm_campaign: object = "outreach",
+    s1_template: object = S1_TEMPLATE_STANDARD,
+    s1_subject_id: object = None,
 ) -> dict[str, str]:
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_language = normalize_outreach_template_language(language)
     key = outreach_template_key(stage=normalized_stage, language=normalized_language)
     template = OUTREACH_EMAIL_TEMPLATES.get(key) or OUTREACH_EMAIL_TEMPLATES["FIRST_EN"]
     if normalized_stage == "first" and normalized_language == "EN":
+        if normalize_s1_template(s1_template) == S1_TEMPLATE_SHORTS_POSTER:
+            shorts_count = _coerce_optional_int(shorts_last_15d)
+            if shorts_count is not None and shorts_count > 0:
+                return render_shorts_poster_first_email(
+                    recipient_name=recipient_name,
+                    share_url=share_url,
+                    shorts_last_15d=shorts_count,
+                    postal_address=postal_address,
+                    subject_id=s1_subject_id,
+                    utm_campaign=utm_campaign,
+                )
         return render_first_outreach_email_variant(
             recipient_name=recipient_name,
             share_url=share_url,

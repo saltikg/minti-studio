@@ -218,6 +218,7 @@
             <th>Channel</th>
             <th>Shorts 15d</th>
             <th>S1 priority</th>
+            <th>S1 template</th>
             <th>First source video</th>
             <th>Lead type</th>
             <th>Download</th>
@@ -312,6 +313,7 @@
                   {{ lead.s1_priority }} · {{ lead.s1_priority_label }}
                 </span>
               </td>
+              <td><span class="admin-leads-status">{{ lead.s1_template }}</span></td>
               <td>
                 <div class="admin-leads-video">
                   {% if source_video_is_youtube %}

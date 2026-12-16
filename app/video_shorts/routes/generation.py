@@ -237,7 +237,7 @@ from app.video_shorts.services.trial_copy import (
     normalize_trial_days,
     trial_duration_text,
 )
-from app.video_shorts.services.outreach_email_templates import normalize_outreach_template_language, normalize_outreach_template_stage, outreach_greeting_name
+from app.video_shorts.services.outreach_email_templates import normalize_outreach_template_language, normalize_outreach_template_stage, normalize_s1_template, outreach_greeting_name
 from app.video_shorts.services.outreach_email_send import (
     OUTREACH_ZOHO_FROM_EMAIL,
     cancel_scheduled_outreach_email,
@@ -9681,6 +9681,8 @@ def allocate_next_outreach_slot(
     *,
     now: datetime,
     scheduled_datetimes: List[datetime],
+    s1_template: str = "standard",
+    shorts_poster_scheduled_datetimes: Optional[List[datetime]] = None,
     gap_minutes: Optional[int] = None,
 ) -> datetime:
     """Return a spaced first-touch slot in the Pacific 07:00–16:00 window."""
@@ -9693,6 +9695,13 @@ def allocate_next_outreach_slot(
             continue
         scheduled_pacific = scheduled_utc.astimezone(PST_ZONE)
         scheduled_by_date.setdefault(scheduled_pacific.date().isoformat(), []).append(scheduled_pacific)
+    shorts_poster_by_date: Dict[str, List[datetime]] = {}
+    for scheduled in shorts_poster_scheduled_datetimes or []:
+        scheduled_utc = _normalize_utc_datetime(scheduled)
+        if not scheduled_utc:
+            continue
+        scheduled_pacific = scheduled_utc.astimezone(PST_ZONE)
+        shorts_poster_by_date.setdefault(scheduled_pacific.date().isoformat(), []).append(scheduled_pacific)
 
     if gap_minutes is None:
         gap = AUTOPILOT_OUTREACH_GAP_MINUTES_MIN + secrets.randbelow(
@@ -9712,6 +9721,9 @@ def allocate_next_outreach_slot(
         day_key = day_cursor.date().isoformat()
         existing = sorted(scheduled_by_date.get(day_key, []))
         if len(existing) >= outreach_daily_new_cap():
+            day_cursor = _next_business_day_pacific(day_cursor + timedelta(days=1))
+            continue
+        if normalize_s1_template(s1_template) == "shorts_poster" and len(shorts_poster_by_date.get(day_key, [])) >= 5:
             day_cursor = _next_business_day_pacific(day_cursor + timedelta(days=1))
             continue
         window_start = day_cursor.replace(
@@ -10805,9 +10817,37 @@ def _load_active_outreach_schedule_datetimes(conn) -> List[datetime]:
     return values
 
 
+def _load_active_shorts_poster_schedule_datetimes(conn) -> List[datetime]:
+    ensure_outreach_scheduled_email_schema(conn)
+    rows = conn.execute(
+        """
+        SELECT scheduled_at
+        FROM outreach_scheduled_emails
+        WHERE status IN ('scheduled', 'processing', 'sent')
+          AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
+          AND COALESCE(NULLIF(s1_template, ''), 'standard') = 'shorts_poster'
+          AND scheduled_at >= ?
+        """,
+        [datetime.now(timezone.utc) - timedelta(days=2)],
+    ).fetchall()
+    return [parsed for row in rows if (parsed := _normalize_utc_datetime(row[0]))]
+
+
 def _create_or_get_lead_watch_page(conn, *, lead: Dict[str, Any], acting_admin_id: str) -> Dict[str, Any]:
     existing = _load_existing_lead_watch_page(conn, str(lead["id"]))
     if existing and existing.get("share_token"):
+        conn.execute(
+            """
+            UPDATE short_share_links
+            SET s1_template = ?, s1_shorts_15d = ?
+            WHERE id = ?
+            """,
+            [
+                normalize_s1_template(lead.get("s1_template")),
+                lead.get("shorts_15d_at_promote"),
+                existing["share_link_id"],
+            ],
+        )
         return {
             "success": True,
             "existing": True,
@@ -10866,19 +10906,35 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
             conn.commit()
             return False
         discovery_columns = table_columns(conn, "discovery_leads")
+        promote_request_columns = table_columns(conn, "discovery_promote_requests")
+        has_promote_template = {"discovery_lead_id", "s1_template", "shorts_15d_at_promote"}.issubset(promote_request_columns)
         if {"autopilot_lead_id", "shorts_last_15d"}.issubset(discovery_columns):
+            promote_join_sql = "LEFT JOIN discovery_promote_requests r ON r.discovery_lead_id = d0.id" if has_promote_template else ""
+            promote_template_sql = (
+                "CASE WHEN MAX(CASE WHEN r.s1_template = 'shorts_poster' THEN 1 ELSE 0 END) = 1 "
+                "THEN 'shorts_poster' ELSE 'standard' END"
+                if has_promote_template else "'standard'"
+            )
+            promote_shorts_sql = "MAX(r.shorts_15d_at_promote)" if has_promote_template else "MAX(d0.shorts_last_15d)"
             discovery_shorts_sql = "COALESCE(d.shorts_last_15d, 0)"
+            discovery_s1_template_sql = "COALESCE(d.s1_template, 'standard')"
+            discovery_promote_shorts_sql = "d.shorts_15d_at_promote"
             discovery_join_sql = """
                 LEFT JOIN (
-                    SELECT CAST(autopilot_lead_id AS VARCHAR) AS autopilot_lead_id,
-                           MAX(COALESCE(shorts_last_15d, 0)) AS shorts_last_15d
-                    FROM discovery_leads
-                    WHERE autopilot_lead_id IS NOT NULL
-                    GROUP BY CAST(autopilot_lead_id AS VARCHAR)
+                    SELECT CAST(d0.autopilot_lead_id AS VARCHAR) AS autopilot_lead_id,
+                           MAX(COALESCE(d0.shorts_last_15d, 0)) AS shorts_last_15d,
+                           {promote_template_sql} AS s1_template,
+                           {promote_shorts_sql} AS shorts_15d_at_promote
+                    FROM discovery_leads d0
+                    {promote_join_sql}
+                    WHERE d0.autopilot_lead_id IS NOT NULL
+                    GROUP BY CAST(d0.autopilot_lead_id AS VARCHAR)
                 ) d ON d.autopilot_lead_id = CAST(l.id AS VARCHAR)
-            """
+            """.format(promote_join_sql=promote_join_sql, promote_template_sql=promote_template_sql, promote_shorts_sql=promote_shorts_sql)
         else:
             discovery_shorts_sql = "0"
+            discovery_s1_template_sql = "'standard'"
+            discovery_promote_shorts_sql = "NULL"
             discovery_join_sql = ""
         rows = conn.execute(
             f"""
@@ -10892,7 +10948,9 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
                 l.first_video_id,
                 COALESCE(l.pipeline_state, 'new'),
                 {discovery_shorts_sql} AS shorts_last_15d,
-                CASE WHEN {discovery_shorts_sql} >= 9 THEN 2 ELSE 1 END AS s1_priority
+                CASE WHEN {discovery_s1_template_sql} = 'shorts_poster' THEN 1 WHEN {discovery_shorts_sql} >= 9 THEN 2 ELSE 1 END AS s1_priority,
+                {discovery_s1_template_sql} AS s1_template,
+                {discovery_promote_shorts_sql} AS shorts_15d_at_promote
             FROM autopilot_leads l
             {discovery_join_sql}
             WHERE l.converted_at IS NULL
@@ -10901,7 +10959,7 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
               AND l.first_video_id IS NOT NULL
               AND COALESCE(l.pipeline_state, 'new') = 'approved'
             ORDER BY
-                CASE WHEN {discovery_shorts_sql} >= 9 THEN 1 ELSE 0 END ASC,
+                CASE WHEN {discovery_s1_template_sql} = 'shorts_poster' THEN 0 WHEN {discovery_shorts_sql} >= 9 THEN 1 ELSE 0 END ASC,
                 CASE WHEN COALESCE(l.subscriber_count, 0) BETWEEN 1000 AND 20000 THEN 0 ELSE 1 END ASC,
                 l.created_at ASC NULLS LAST,
                 l.id ASC
@@ -10933,6 +10991,8 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
             "pipeline_state": str(row[7] or "new").strip().lower(),
             "shorts_last_15d": int(row[8] or 0),
             "s1_priority": int(row[9] or 1),
+            "s1_template": normalize_s1_template(row[10]),
+            "shorts_15d_at_promote": int(row[11]) if row[11] is not None else None,
         }
         conn_lead = get_db()
         try:
@@ -10995,7 +11055,13 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
                 raise RuntimeError(str(watch_page.get("message") or "watch_page_failed"))
 
             active_scheduled = _load_active_outreach_schedule_datetimes(conn_lead)
-            scheduled_at = allocate_next_outreach_slot(now=now_utc, scheduled_datetimes=active_scheduled)
+            active_shorts_poster = _load_active_shorts_poster_schedule_datetimes(conn_lead)
+            scheduled_at = allocate_next_outreach_slot(
+                now=now_utc,
+                scheduled_datetimes=active_scheduled,
+                s1_template=lead["s1_template"],
+                shorts_poster_scheduled_datetimes=active_shorts_poster,
+            )
             scheduled = schedule_outreach_email(
                 conn_lead,
                 share_link_id=int(watch_page["share_link_id"]),
@@ -17602,10 +17668,20 @@ def _create_or_update_lead_share_link_for_generated(
             SET recipient_name = ?,
                 recipient_email = ?,
                 autopilot_lead_id = ?,
-                trial_days = ?
+                trial_days = ?,
+                s1_template = ?,
+                s1_shorts_15d = ?
             WHERE id = ?
             """,
-            [lead_recipient_name, lead["creator_email"], lead["id"], trial_days, existing_row[0]],
+            [
+                lead_recipient_name,
+                lead["creator_email"],
+                lead["id"],
+                trial_days,
+                normalize_s1_template(lead.get("s1_template")),
+                lead.get("shorts_15d_at_promote"),
+                existing_row[0],
+            ],
         )
         share_link_id = int(existing_row[0])
         share_token = str(existing_row[1] or "").strip()
@@ -17620,11 +17696,20 @@ def _create_or_update_lead_share_link_for_generated(
                 """
                 INSERT INTO short_share_links (
                     generated_video_id, token, recipient_name, recipient_email,
-                    autopilot_lead_id, trial_days, created_at
+                    autopilot_lead_id, trial_days, s1_template, s1_shorts_15d, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, now())
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, now())
                 """,
-                [str(generated_row[0]), candidate, lead_recipient_name, lead["creator_email"], lead["id"], trial_days],
+                [
+                    str(generated_row[0]),
+                    candidate,
+                    lead_recipient_name,
+                    lead["creator_email"],
+                    lead["id"],
+                    trial_days,
+                    normalize_s1_template(lead.get("s1_template")),
+                    lead.get("shorts_15d_at_promote"),
+                ],
             )
             share_token = candidate
             break
@@ -18788,7 +18873,7 @@ def admin_release_held_outreach_email(schedule_id: int):
         ensure_outreach_scheduled_email_schema(conn)
         held = conn.execute(
             """
-            SELECT id FROM outreach_scheduled_emails
+            SELECT id, COALESCE(NULLIF(s1_template, ''), 'standard') FROM outreach_scheduled_emails
             WHERE id = ? AND status = 'held'
               AND COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) = 1
             LIMIT 1
@@ -18806,7 +18891,13 @@ def admin_release_held_outreach_email(schedule_id: int):
                 """
             ).fetchall() if row[0]
         ]
-        scheduled_at = allocate_next_outreach_slot(now=datetime.now(timezone.utc), scheduled_datetimes=active)
+        active_shorts_poster = _load_active_shorts_poster_schedule_datetimes(conn)
+        scheduled_at = allocate_next_outreach_slot(
+            now=datetime.now(timezone.utc),
+            scheduled_datetimes=active,
+            s1_template=str(held[1] or "standard"),
+            shorts_poster_scheduled_datetimes=active_shorts_poster,
+        )
         conn.execute(
             """
             UPDATE outreach_scheduled_emails
@@ -21687,6 +21778,7 @@ def _load_admin_share_links(
     engagement_filter: str = "all",
     funnel_filter: str = "all",
     archive_filter: str = "all",
+    template_filter: str = "all",
     sort_key: str = "created",
     sort_dir: str = "desc",
     limit: int = 200,
@@ -21706,6 +21798,7 @@ def _load_admin_share_links(
     has_outreach_sending_mailbox = "outreach_sending_mailbox" in share_link_columns
     has_outreach_subject_id = "outreach_subject_id" in share_link_columns
     has_outreach_variant_ids = "outreach_variant_ids" in share_link_columns
+    has_s1_template = "s1_template" in share_link_columns
     has_magic_link_user_id = "user_id" in onboarding_magic_link_columns
     has_click_engagement_tracking = {"clicked_at", "engaged_at"}.issubset(onboarding_magic_link_columns)
     has_outreach_scheduled_emails = bool(outreach_scheduled_email_columns)
@@ -21713,6 +21806,7 @@ def _load_admin_share_links(
     normalized_filter = (engagement_filter or "all").strip().lower()
     normalized_funnel_filter = (funnel_filter or "all").strip().lower()
     normalized_archive_filter = (archive_filter or "all").strip().lower()
+    normalized_template_filter = (template_filter or "all").strip().lower()
     normalized_sort_key = (sort_key or "created").strip().lower()
     normalized_sort_dir = (sort_dir or "desc").strip().lower()
     if normalized_filter not in {"all", "viewed", "played", "free_tool", "clicked_not_engaged"}:
@@ -21732,6 +21826,8 @@ def _load_admin_share_links(
         normalized_funnel_filter = "all"
     if normalized_archive_filter not in {"all", "not_archived", "archived"}:
         normalized_archive_filter = "all"
+    if normalized_template_filter not in {"all", "standard", "shorts_poster"}:
+        normalized_template_filter = "all"
     if normalized_sort_key not in {"first_seen", "last_seen", "requested", "created"}:
         normalized_sort_key = "created"
     if normalized_sort_dir not in {"asc", "desc"}:
@@ -21764,6 +21860,10 @@ def _load_admin_share_links(
             where_clauses.append("coalesce(sl.archived, false) = false")
         elif normalized_archive_filter == "archived":
             where_clauses.append("coalesce(sl.archived, false) = true")
+    if normalized_template_filter != "all":
+        template_expr = "COALESCE(NULLIF(trim(sl.s1_template), ''), 'standard')" if has_s1_template else "'standard'"
+        where_clauses.append(f"{template_expr} = ?")
+        params.append(normalized_template_filter)
     where_sql = " AND ".join(where_clauses)
     percent_watched_expr = _user_event_metadata_numeric_sql(conn, "percent_watched")
     cta_expr = _user_event_metadata_text_sql(conn, "cta")
@@ -22055,6 +22155,7 @@ def _load_admin_share_links(
               {("COALESCE(NULLIF(sl.outreach_sending_mailbox, ''), '—')" if has_outreach_sending_mailbox else "'—'")} AS outreach_sending_mailbox,
               {("COALESCE(NULLIF(sl.outreach_subject_id, ''), '—')" if has_outreach_subject_id else "'—'")} AS outreach_subject_id,
               {("COALESCE(NULLIF(sl.outreach_variant_ids, ''), '—')" if has_outreach_variant_ids else "'—'")} AS outreach_variant_ids,
+              {("COALESCE(NULLIF(sl.s1_template, ''), 'standard')" if has_s1_template else "'standard'")} AS s1_template,
               {("sl.emailed_at" if has_emailed_at else "NULL")} AS emailed_at,
               {("coalesce(sl.archived, false)" if has_archived else "FALSE")} AS archived,
               {("coalesce(sl.declined, false)" if has_declined else "FALSE")} AS declined,
@@ -22098,6 +22199,7 @@ def _load_admin_share_links(
               {("sl.outreach_sending_mailbox," if has_outreach_sending_mailbox else "")}
               {("sl.outreach_subject_id," if has_outreach_subject_id else "")}
               {("sl.outreach_variant_ids," if has_outreach_variant_ids else "")}
+              {("sl.s1_template," if has_s1_template else "")}
               {("sl.emailed_at," if has_emailed_at else "")}
               {("sl.archived," if has_archived else "")}
               {("sl.declined," if has_declined else "")}
@@ -22351,7 +22453,8 @@ def _load_admin_share_links(
           CASE WHEN {clicked_condition_sql} THEN 1 ELSE 0 END AS funnel_clicked,
           sr.outreach_sending_mailbox,
           sr.outreach_subject_id,
-          sr.outreach_variant_ids
+          sr.outreach_variant_ids,
+          sr.s1_template
         FROM share_rows sr
         LEFT JOIN latest_share_cta lsc
           ON lsc.share_link_id = sr.id
@@ -22421,6 +22524,7 @@ def _load_admin_share_links(
                 or source_by_email.get(str(row[6] or "").strip().lower())
                 or ""
             ),
+            "s1_template": normalize_s1_template(row[64]),
         }
         for row in all_rows
     ]
@@ -22536,6 +22640,7 @@ def _load_admin_share_links(
                 "outreach_sending_mailbox": str(row[61] or "").strip(),
                 "outreach_subject_id": str(row[62] or "").strip(),
                 "outreach_variant_ids": str(row[63] or "").strip(),
+                "s1_template": normalize_s1_template(row[64]),
                 "emailed_at": emailed_at,
                 "emailed_at_pst": _format_datetime_pst(emailed_at),
                 "emailed": bool(emailed_at),
@@ -22620,6 +22725,7 @@ def _load_admin_share_links(
         total_count,
         normalized_filter,
         normalized_archive_filter,
+        normalized_template_filter,
         normalized_funnel_filter,
         normalized_sort_key,
         normalized_sort_dir,
@@ -23998,6 +24104,8 @@ def _load_admin_lead_records(
     outreach_scheduled_email_columns = table_columns(conn, "outreach_scheduled_emails")
     lead_columns = table_columns(conn, "autopilot_leads")
     discovery_columns = table_columns(conn, "discovery_leads")
+    promote_request_columns = table_columns(conn, "discovery_promote_requests")
+    has_promote_template = {"discovery_lead_id", "s1_template"}.issubset(promote_request_columns)
     if {"autopilot_lead_id", "shorts_last_15d"}.issubset(discovery_columns):
         discovery_shorts_sql = "COALESCE(d.shorts_last_15d, 0)"
         discovery_join_sql = """
@@ -24012,6 +24120,13 @@ def _load_admin_lead_records(
     else:
         discovery_shorts_sql = "0"
         discovery_join_sql = ""
+    lead_s1_template_sql = (
+        "COALESCE((SELECT r.s1_template FROM discovery_leads dl "
+        "JOIN discovery_promote_requests r ON r.discovery_lead_id = dl.id "
+        "WHERE CAST(dl.autopilot_lead_id AS VARCHAR) = CAST(l.id AS VARCHAR) "
+        "ORDER BY r.requested_at DESC NULLS LAST, r.id DESC LIMIT 1), 'standard')"
+        if has_promote_template else "'standard'"
+    )
     pipeline_state_sql = "COALESCE(l.pipeline_state, 'new')" if "pipeline_state" in lead_columns else "'new'"
     has_emailed_at = "emailed_at" in share_link_columns
     has_share_links = bool(share_link_columns) and "autopilot_lead_id" in share_link_columns
@@ -24278,7 +24393,8 @@ def _load_admin_lead_records(
             COALESCE(u.service_mode, '') AS service_mode,
             {watch_link_fields_sql},
             {discovery_shorts_sql} AS shorts_last_15d,
-            CASE WHEN {discovery_shorts_sql} >= 9 THEN 2 ELSE 1 END AS s1_priority
+            CASE WHEN {lead_s1_template_sql} = 'shorts_poster' THEN 1 WHEN {discovery_shorts_sql} >= 9 THEN 2 ELSE 1 END AS s1_priority,
+            {lead_s1_template_sql} AS s1_template
         {from_sql}
         WHERE {where_sql}
         ORDER BY {order_column} {order_direction} NULLS LAST, l.created_at DESC, l.id DESC
@@ -24344,6 +24460,7 @@ def _load_admin_lead_records(
                 "shorts_last_15d": int(row[35] or 0),
                 "s1_priority": int(row[36] or 1),
                 "s1_priority_label": "Fallback" if int(row[36] or 1) == 2 else "Standard",
+                "s1_template": normalize_s1_template(row[37]),
             }
         )
     return items, total_count
@@ -25895,6 +26012,7 @@ def admin_share_links():
     engagement_filter = (request.args.get("engagement") or "all").strip().lower()
     funnel_filter = (request.args.get("funnel") or "all").strip().lower()
     archive_filter = (request.args.get("archive") or "all").strip().lower()
+    template_filter = (request.args.get("template") or "all").strip().lower()
     sort_key = (request.args.get("sort") or "last_seen").strip().lower()
     sort_dir = (request.args.get("dir") or "desc").strip().lower()
     try:
@@ -25911,6 +26029,7 @@ def admin_share_links():
             total_links,
             normalized_filter,
             normalized_archive_filter,
+            normalized_template_filter,
             normalized_funnel_filter,
             normalized_sort_key,
             normalized_sort_dir,
@@ -25923,6 +26042,7 @@ def admin_share_links():
             engagement_filter=engagement_filter,
             funnel_filter=funnel_filter,
             archive_filter=archive_filter,
+            template_filter=template_filter,
             sort_key=sort_key,
             sort_dir=sort_dir,
             limit=per_page,
@@ -25940,6 +26060,7 @@ def admin_share_links():
         email_query=email_query,
         selected_engagement=normalized_filter,
         selected_archive=normalized_archive_filter,
+        selected_template=normalized_template_filter,
         selected_funnel=normalized_funnel_filter,
         sort_key=normalized_sort_key,
         sort_dir=normalized_sort_dir,

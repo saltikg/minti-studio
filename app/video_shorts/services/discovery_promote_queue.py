@@ -10,6 +10,7 @@ from flask import current_app
 from app.video_shorts.config import OPENAI_MODEL, _openai_client
 from app.video_shorts.services.db import get_db, table_columns
 from app.video_shorts.services.discovery_blocklist import discovery_lead_blocked_sql
+from app.video_shorts.services.outreach_email_templates import normalize_s1_template
 from app.video_shorts.youtube_api import fetch_playlist_items_batch, get_channel_metadata
 
 
@@ -52,6 +53,8 @@ def ensure_discovery_promote_queue_schema(conn) -> None:
             finished_at TIMESTAMP,
             error TEXT,
             result_json {json_type}
+            ,s1_template VARCHAR NOT NULL DEFAULT 'standard'
+            ,shorts_15d_at_promote INTEGER
         )
         """
     )
@@ -64,6 +67,8 @@ def ensure_discovery_promote_queue_schema(conn) -> None:
         ("finished_at", "TIMESTAMP"),
         ("error", "TEXT"),
         ("result_json", json_type),
+        ("s1_template", "VARCHAR NOT NULL DEFAULT 'standard'"),
+        ("shorts_15d_at_promote", "INTEGER"),
     ]
     for column, definition in additions:
         if column not in columns:
@@ -362,11 +367,20 @@ def enqueue_discovery_promote_request(
     discovery_lead_id: int,
     selected_source_video_id: str = "",
     requested_by: str = "",
+    s1_template: str = "standard",
+    shorts_15d_at_promote: int | None = None,
 ) -> Dict[str, Any]:
     ensure_discovery_promote_queue_schema(conn)
     lead_id = int(discovery_lead_id)
     selected_video_id = str(selected_source_video_id or "").strip()
     requester = str(requested_by or "").strip()
+    normalized_s1_template = normalize_s1_template(s1_template)
+    try:
+        captured_shorts = int(shorts_15d_at_promote) if shorts_15d_at_promote is not None else None
+    except (TypeError, ValueError):
+        captured_shorts = None
+    if normalized_s1_template == "shorts_poster" and (captured_shorts is None or captured_shorts <= 0):
+        normalized_s1_template = "standard"
 
     row = conn.execute(
         f"""
@@ -379,11 +393,13 @@ def enqueue_discovery_promote_request(
             finished_at = NULL,
             error = NULL,
             result_json = NULL
+            ,s1_template = ?
+            ,shorts_15d_at_promote = ?
         WHERE discovery_lead_id = ?
           AND status = 'failed'
         RETURNING id, status
         """,
-        [selected_video_id or None, requester, lead_id],
+        [selected_video_id or None, requester, normalized_s1_template, captured_shorts, lead_id],
     ).fetchone()
     if row:
         return {
@@ -391,6 +407,7 @@ def enqueue_discovery_promote_request(
             "discovery_lead_id": lead_id,
             "status": str((row[1] if row else "queued") or "queued"),
             "kind": "requeued",
+            "s1_template": normalized_s1_template,
         }
 
     if selected_video_id:
@@ -400,12 +417,14 @@ def enqueue_discovery_promote_request(
             SET selected_source_video_id = ?,
                 requested_by = ?,
                 requested_at = CURRENT_TIMESTAMP
+                ,s1_template = ?
+                ,shorts_15d_at_promote = ?
             WHERE discovery_lead_id = ?
               AND status = 'queued'
               AND started_at IS NULL
             RETURNING id, status
             """,
-            [selected_video_id, requester, lead_id],
+            [selected_video_id, requester, normalized_s1_template, captured_shorts, lead_id],
         ).fetchone()
         if row:
             return {
@@ -413,6 +432,7 @@ def enqueue_discovery_promote_request(
                 "discovery_lead_id": lead_id,
                 "status": str((row[1] if row else "queued") or "queued"),
                 "kind": "updated",
+                "s1_template": normalized_s1_template,
             }
 
     existing = conn.execute(
@@ -432,6 +452,7 @@ def enqueue_discovery_promote_request(
             "status": status,
             "error": str(existing[2] or ""),
             "kind": "existing",
+            "s1_template": normalized_s1_template,
         }
 
     row = conn.execute(
@@ -442,17 +463,20 @@ def enqueue_discovery_promote_request(
             selected_source_video_id,
             requested_by,
             requested_at
+            ,s1_template
+            ,shorts_15d_at_promote
         )
-        VALUES (?, 'queued', ?, ?, CURRENT_TIMESTAMP)
+        VALUES (?, 'queued', ?, ?, CURRENT_TIMESTAMP, ?, ?)
         RETURNING id, status
         """,
-        [lead_id, selected_video_id or None, requester],
+        [lead_id, selected_video_id or None, requester, normalized_s1_template, captured_shorts],
     ).fetchone()
     return {
         "id": row[0] if row else None,
         "discovery_lead_id": lead_id,
         "status": str((row[1] if row else "queued") or "queued"),
         "kind": "queued",
+        "s1_template": normalized_s1_template,
     }
 
 
@@ -496,7 +520,9 @@ def load_promote_statuses(conn, lead_ids: List[int]) -> Dict[int, Dict[str, Any]
             r.requested_at,
             r.started_at,
             r.finished_at,
-            q.queue_position
+            q.queue_position,
+            r.s1_template,
+            r.shorts_15d_at_promote
         FROM {QUEUE_TABLE} r
         LEFT JOIN queued q ON q.id = r.id
         WHERE r.discovery_lead_id IN ({placeholders})
@@ -516,6 +542,8 @@ def load_promote_statuses(conn, lead_ids: List[int]) -> Dict[int, Dict[str, Any]
             "finished_at": row[5],
             "queue_position": int(row[6]) if row[6] is not None else None,
             "label": _status_label(str(row[1] or ""), row[6], str(row[2] or "")),
+            "s1_template": normalize_s1_template(row[7]),
+            "shorts_15d_at_promote": int(row[8]) if row[8] is not None else None,
         }
     return statuses
 
@@ -577,13 +605,13 @@ def claim_next_promote_request(conn) -> Optional[Dict[str, Any]]:
                  FOR UPDATE SKIP LOCKED
                  LIMIT 1
              )
-             RETURNING id, discovery_lead_id, selected_source_video_id
+             RETURNING id, discovery_lead_id, selected_source_video_id, s1_template, shorts_15d_at_promote
             """
         ).fetchone()
     else:
         row = conn.execute(
             f"""
-            SELECT id, discovery_lead_id, selected_source_video_id
+            SELECT id, discovery_lead_id, selected_source_video_id, s1_template, shorts_15d_at_promote
             FROM {QUEUE_TABLE}
             WHERE status = 'queued'
             ORDER BY requested_at ASC, id ASC
@@ -603,7 +631,13 @@ def claim_next_promote_request(conn) -> Optional[Dict[str, Any]]:
             )
     if not row:
         return None
-    return {"id": row[0], "discovery_lead_id": int(row[1]), "selected_source_video_id": str(row[2] or "").strip()}
+    return {
+        "id": row[0],
+        "discovery_lead_id": int(row[1]),
+        "selected_source_video_id": str(row[2] or "").strip(),
+        "s1_template": normalize_s1_template(row[3]),
+        "shorts_15d_at_promote": int(row[4]) if row[4] is not None else None,
+    }
 
 
 def process_next_discovery_promote_request() -> bool:
@@ -629,6 +663,8 @@ def process_next_discovery_promote_request() -> bool:
         result = _execute_promote_request(
             int(request["discovery_lead_id"]),
             selected_source_video_id=str(request.get("selected_source_video_id") or ""),
+            s1_template=str(request.get("s1_template") or "standard"),
+            shorts_15d_at_promote=request.get("shorts_15d_at_promote"),
         )
     except Exception as exc:
         message = _short_error(exc)
@@ -684,7 +720,13 @@ def _short_error(exc: Exception) -> str:
     return " ".join(str(exc or "Promotion failed.").strip().split())[:500] or "Promotion failed."
 
 
-def _execute_promote_request(lead_id: int, *, selected_source_video_id: str = "") -> Dict[str, Any]:
+def _execute_promote_request(
+    lead_id: int,
+    *,
+    selected_source_video_id: str = "",
+    s1_template: str = "standard",
+    shorts_15d_at_promote: int | None = None,
+) -> Dict[str, Any]:
     from app.video_shorts.routes.api import (
         DISCOVERY_PROMOTION_BRAND_ID,
         DISCOVERY_PROMOTION_OWNER_USER_ID,
@@ -724,6 +766,8 @@ def _execute_promote_request(lead_id: int, *, selected_source_video_id: str = ""
             "icp_fit": bool(row[7]) if row[7] is not None else None,
             "autopilot_lead_id": str(row[8] or "").strip(),
             "outreach_first_name": row[9],
+            "s1_template": normalize_s1_template(s1_template),
+            "shorts_15d_at_promote": shorts_15d_at_promote,
         }
         if not lead["creator_email"]:
             raise RuntimeError("missing_email")
@@ -761,7 +805,13 @@ def _execute_promote_request(lead_id: int, *, selected_source_video_id: str = ""
                 current_app.logger.info("Auto-seeded linked discovery lead id=%s result=%s", lead_id, seed_result)
             except Exception:
                 current_app.logger.exception("Auto seed failed for linked discovery lead id=%s", lead_id)
-            return {"id": lead_id, "autopilot_lead_id": str(existing[0]), "reason": "already_a_lead_linked"}
+            return {
+                "id": lead_id,
+                "autopilot_lead_id": str(existing[0]),
+                "reason": "already_a_lead_linked",
+                "s1_template": lead["s1_template"],
+                "shorts_15d_at_promote": lead["shorts_15d_at_promote"],
+            }
 
         conn.commit()
         conn.close()
@@ -855,6 +905,8 @@ def _execute_promote_request(lead_id: int, *, selected_source_video_id: str = ""
             "source_video_pk": autopilot["video_pk"],
             "source_video_minutes": source.get("minutes"),
             "sweetspot_score": source.get("score"),
+            "s1_template": lead["s1_template"],
+            "shorts_15d_at_promote": lead["shorts_15d_at_promote"],
         }
     except Exception:
         if conn is not None:

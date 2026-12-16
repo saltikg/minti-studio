@@ -1195,6 +1195,7 @@
               <span class="discovery-status email_enriched">promoted</span>
             {% elif is_promotable %}
               <button type="button" class="btn btn-sm btn-outline-info promote-real-lead-button" data-lead-id="{{ lead.id }}" {% if promote_status in ['queued', 'processing', 'done'] %}disabled{% endif %}>Promote</button>
+              <button type="button" class="btn btn-sm btn-outline-warning promote-real-lead-button promote-shorts-email-button" data-lead-id="{{ lead.id }}" data-s1-template="shorts_poster" {% if promote_status in ['queued', 'processing', 'done'] %}disabled{% endif %}>Promote (Shorts email)</button>
               <button type="button" class="btn btn-sm btn-outline-secondary skip-frame-review-button" data-lead-id="{{ lead.id }}">Skip</button>
             {% else %}
               <button type="button" class="btn btn-sm btn-outline-secondary" disabled>Promote</button>
@@ -1208,7 +1209,7 @@
             {% if is_promotable %}
               <label class="discovery-muted"><input class="promote-lead-checkbox" type="checkbox" value="{{ lead.id }}" {% if promote_status in ['queued', 'processing', 'done'] %}disabled{% endif %}> Select</label>
             {% endif %}
-            <div class="promote-status-chip-wrap" data-lead-id="{{ lead.id }}">{% if promote_status %}<span class="discovery-status {{ promote_status }}">{{ promote_request.label or promote_status }}</span>{% endif %}</div>
+            <div class="promote-status-chip-wrap" data-lead-id="{{ lead.id }}">{% if promote_status %}<span class="discovery-status {{ promote_status }}">{{ promote_request.label or promote_status }}</span>{% if promote_request.s1_template %}<span class="discovery-muted">S1: {{ promote_request.s1_template }}</span>{% endif %}{% endif %}</div>
             <span class="discovery-muted promote-real-lead-status" data-lead-id="{{ lead.id }}"></span>
             <span class="discovery-muted discovery-dismiss-status" data-lead-id="{{ lead.id }}"></span>
 
@@ -1849,8 +1850,8 @@
         }
       }
 
-	      async function enqueuePromote(leadIds, sourceVideoIdByLead = {}) {
-	        const payload = { lead_ids: leadIds };
+      async function enqueuePromote(leadIds, sourceVideoIdByLead = {}, s1Template = 'standard') {
+	        const payload = { lead_ids: leadIds, s1_template: s1Template };
 	        const blocked = leadIds.filter((leadId) => {
 	          const card = document.querySelector(`[data-discovery-lead-id="${leadId}"]`);
 	          return card && card.dataset.blockedCategory === '1';
@@ -2034,16 +2035,16 @@
 	        ].filter(Boolean).join(' · ');
 	      }
 
-	      async function promoteSingleLead(leadId, sourceVideoId = '') {
+	      async function promoteSingleLead(leadId, sourceVideoId = '', s1Template = 'standard') {
 	        const rowStatus = document.querySelector(`.promote-real-lead-status[data-lead-id="${leadId}"]`);
-	        const button = document.querySelector(`.promote-real-lead-button[data-lead-id="${leadId}"]`);
-	        if (button && button.disabled) return false;
-	        if (button) button.disabled = true;
+	        const buttons = Array.from(document.querySelectorAll(`.promote-real-lead-button[data-lead-id="${leadId}"]`));
+	        if (buttons.some((button) => button.disabled)) return false;
+	        buttons.forEach((button) => { button.disabled = true; });
 	        if (rowStatus) rowStatus.textContent = 'Kuyruğa alınıyor...';
 	        try {
 	          const sourceMap = {};
 	          if (sourceVideoId) sourceMap[leadId] = sourceVideoId;
-	          const data = await enqueuePromote([leadId], sourceMap);
+	          const data = await enqueuePromote([leadId], sourceMap, s1Template);
 	          const queued = data.queued || [];
 	          const skipped = data.skipped || [];
 	          if (queued.length) {
@@ -2052,14 +2053,14 @@
 	            return true;
 	          } else if (skipped.length) {
 	            if (rowStatus) rowStatus.textContent = `Skipped: ${skipped[0].reason}`;
-	            if (button) button.disabled = false;
+	            buttons.forEach((button) => { button.disabled = false; });
 	          } else {
 	            if (rowStatus) rowStatus.textContent = 'No lead was queued.';
-	            if (button) button.disabled = false;
+	            buttons.forEach((button) => { button.disabled = false; });
 	          }
 	        } catch (error) {
 	          if (rowStatus) rowStatus.textContent = error.message || 'Promotion failed.';
-	          if (button) button.disabled = false;
+	          buttons.forEach((button) => { button.disabled = false; });
 	        }
 	        return false;
 	      }
@@ -2150,9 +2151,11 @@
         button.addEventListener('click', async function () {
           const leadId = button.getAttribute('data-lead-id');
           const rowStatus = document.querySelector(`.promote-real-lead-status[data-lead-id="${leadId}"]`);
-	          const confirmed = window.confirm('Creates a real lead and starts demo generation. This costs compute.\n\nNo manual source selected; auto-pick will be used.\n\nContinue?');
+	          const s1Template = button.getAttribute('data-s1-template') || 'standard';
+	          const templateLabel = s1Template === 'shorts_poster' ? 'Shorts-poster S1' : 'standard S1';
+	          const confirmed = window.confirm(`Creates a real lead and starts demo generation with ${templateLabel}. This costs compute.\n\nNo manual source selected; auto-pick will be used.\n\nContinue?`);
 	          if (!confirmed) return;
-	          await promoteSingleLead(leadId);
+	          await promoteSingleLead(leadId, '', s1Template);
 	        });
 	      });
 

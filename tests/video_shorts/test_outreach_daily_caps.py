@@ -67,6 +67,58 @@ def test_due_claim_prefers_oldest_followup_over_first_touch(monkeypatch):
     assert claimed["sequence_number"] == 2
 
 
+def test_due_claim_skips_sixth_shorts_poster_but_allows_standard(monkeypatch):
+    monkeypatch.setattr(outreach_email_send, "is_outreach_send_day", lambda _value: True)
+    monkeypatch.setenv("OUTREACH_DAILY_NEW_CAP", "20")
+    monkeypatch.setenv("OUTREACH_DAILY_TOTAL_CAP", "40")
+    conn = sqlite3.connect(":memory:")
+    outreach_email_send.ensure_outreach_scheduled_email_schema(conn)
+    for index in range(5):
+        conn.execute(
+            """
+            INSERT INTO outreach_scheduled_emails
+              (share_link_id, stage, language, scheduled_at, status, sequence_number, sent_at, s1_template)
+            VALUES (?, 'first', 'EN', CURRENT_TIMESTAMP, 'sent', 1, CURRENT_TIMESTAMP, 'shorts_poster')
+            """,
+            [index + 1],
+        )
+    conn.execute(
+        """
+        INSERT INTO outreach_scheduled_emails
+          (share_link_id, stage, language, scheduled_at, status, sequence_number, s1_template)
+        VALUES (6, 'first', 'EN', '2000-01-01 00:00:00', 'scheduled', 1, 'shorts_poster'),
+               (7, 'first', 'EN', '2000-01-02 00:00:00', 'scheduled', 1, 'standard')
+        """
+    )
+    conn.commit()
+
+    claimed = outreach_email_send.claim_due_scheduled_outreach_email(conn)
+
+    assert claimed is not None
+    assert claimed["share_link_id"] == 7
+
+
+def test_schedule_snapshots_share_link_s1_template():
+    conn = sqlite3.connect(":memory:")
+    outreach_email_send.ensure_outreach_scheduled_email_schema(conn)
+    conn.execute(
+        "CREATE TABLE short_share_links (id INTEGER PRIMARY KEY, recipient_email VARCHAR, declined BOOLEAN, s1_template VARCHAR)"
+    )
+    conn.execute(
+        "INSERT INTO short_share_links (id, recipient_email, declined, s1_template) VALUES (1, 'lead@example.com', 0, 'shorts_poster')"
+    )
+
+    outreach_email_send.schedule_outreach_email(
+        conn,
+        share_link_id=1,
+        stage="first",
+        language="EN",
+        scheduled_at=datetime.now(timezone.utc),
+    )
+
+    assert conn.execute("SELECT s1_template FROM outreach_scheduled_emails").fetchone()[0] == "shorts_poster"
+
+
 def test_followups_are_due_after_business_days_in_pacific_time():
     s1_sent = _utc_from_pt(2026, 12, 3, 10, 17)  # Thursday
     s2_due = outreach_email_send._sequence_slot_scheduled_at(
@@ -185,3 +237,26 @@ def test_first_touch_slots_roll_over_at_daily_cap_or_window_end(monkeypatch):
         gap_minutes=25,
     )
     assert after_window.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2026-11-24 07:25"
+
+
+def test_shorts_poster_first_touch_is_capped_at_five_inside_daily_cap(monkeypatch):
+    monkeypatch.setenv("OUTREACH_DAILY_NEW_CAP", "20")
+    poster_slots = [_utc_from_pt(2026, 11, 23, 7, 10 + index * 10) for index in range(5)]
+
+    sixth_poster = generation.allocate_next_outreach_slot(
+        now=_utc_from_pt(2026, 11, 23, 6, 50),
+        scheduled_datetimes=poster_slots,
+        shorts_poster_scheduled_datetimes=poster_slots,
+        s1_template="shorts_poster",
+        gap_minutes=10,
+    )
+    standard = generation.allocate_next_outreach_slot(
+        now=_utc_from_pt(2026, 11, 23, 6, 50),
+        scheduled_datetimes=poster_slots,
+        shorts_poster_scheduled_datetimes=poster_slots,
+        s1_template="standard",
+        gap_minutes=10,
+    )
+
+    assert sixth_poster.astimezone(generation.PST_ZONE).date().isoformat() == "2026-11-24"
+    assert standard.astimezone(generation.PST_ZONE).date().isoformat() == "2026-11-23"
