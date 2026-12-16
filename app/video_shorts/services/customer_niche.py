@@ -14,6 +14,7 @@ from app.video_shorts.services.niche_outliers import (
     customer_visible_outlier_rows,
     list_niche_cohorts,
     load_channel_short_counts,
+    latest_completed_weekly_cohort,
     load_latest_niche_outliers,
     load_weekly_channel_short_views,
     load_weekly_channel_short_views_snapshot,
@@ -63,10 +64,12 @@ def _weekly_cohort_start(value: date) -> date:
     return settled_cohort_start(value)
 
 
-def _cohort_options(cohorts: list[str], today: date) -> list[str]:
-    """Include the settled week even when it has no qualifying winner rows."""
-    expected = _weekly_cohort_start(today).isoformat()
-    return sorted({*cohorts, expected}, reverse=True)
+def _cohort_options(cohorts: list[str], completed_cohort: str) -> list[str]:
+    """Expose only weeks at or before the latest completed settle snapshot."""
+    completed = str(completed_cohort or "").strip()
+    if not completed:
+        return []
+    return sorted({completed, *(item for item in cohorts if item <= completed)}, reverse=True)
 
 
 def _date_display(value: Any) -> str:
@@ -434,10 +437,11 @@ def load_customer_niche_page(
         str(row.get("youtube_channel_id") or ""): row for row in subscriber_pool
     }
     cohorts = list_niche_cohorts(conn, niche["id"])
-    # Always anchor the customer view to the latest settled week, even when
-    # that week produced zero qualifying winner rows.
-    cohorts = _cohort_options(cohorts, _pacific_today())
-    selected_cohort = cohort_start if cohort_start in cohorts else (cohorts[0] if cohorts else "")
+    completed_cohort = latest_completed_weekly_cohort(conn, niche["slug"])
+    cohorts = _cohort_options(cohorts, completed_cohort)
+    selected_cohort = (
+        cohort_start if cohort_start in cohorts else completed_cohort
+    )
     ranking = _ranking_key(ranking)
     weekly_views = (
         load_weekly_channel_short_views(niche["slug"], selected_cohort) or {}
@@ -628,7 +632,10 @@ def load_customer_niche_page(
         load_brand_weekly_ideas(conn, niche["id"], brand_id)
         if archive_ideas_enabled else ("", [])
     )
-    signal_windows = niche_signal_windows(_pacific_today())
+    signal_windows = (
+        niche_signal_windows(cohort_settle_date(selected_start))
+        if selected_start else niche_signal_windows(_pacific_today())
+    )
     return {
         "brand_id": str(brand[0]),
         "brand_name": str(brand[1] or "Customer"),

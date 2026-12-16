@@ -19,7 +19,7 @@ class _CustomerConnection:
         raise AssertionError("unexpected query")
 
 
-def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
+def test_page_keeps_completed_week_values_when_calendar_advanced_before_settle(monkeypatch):
     rows = [
         {"youtube_channel_id": "UC-B", "title": "Source B", "subscriber_count": 3_000},
         {"youtube_channel_id": "UC-A", "title": "Publishing A", "subscriber_count": 2_000},
@@ -37,7 +37,11 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     monkeypatch.setattr(customer_niche, "load_brand_weekly_ideas", lambda *_args, **_kwargs: ("", []))
     monkeypatch.setattr(customer_niche, "archive_match_customer_enabled", lambda: False)
     monkeypatch.setattr(customer_niche, "list_niche_cohorts", lambda *_args: [])
-    monkeypatch.setattr(customer_niche, "_pacific_today", lambda: date(2026, 12, 14))
+    monkeypatch.setattr(customer_niche, "_pacific_today", lambda: date(2026, 12, 16))
+    monkeypatch.setattr(
+        customer_niche, "latest_completed_weekly_cohort",
+        lambda *_args, **_kwargs: "2026-11-30",
+    )
     monkeypatch.setattr(
         customer_niche, "load_weekly_channel_short_views",
         lambda _slug, cohort: (
@@ -79,6 +83,9 @@ def test_connected_channel_is_you_when_source_channels_share_niche(monkeypatch):
     assert page["show_weekly_change"] is True
     assert page["initial_rank"] == 2
     assert page["ranking"] == "subscribers"
+    assert page["selected_cohort"] == "2026-11-30"
+    assert page["cohort_start_display"] == "Nov 30"
+    assert own_row["weekly_shorts_views"] == 1_000
 
 
 def test_compact_number():
@@ -89,13 +96,11 @@ def test_compact_number():
     assert customer_niche.compact_number(999) == "999"
 
 
-def test_cohort_options_never_falls_back_when_latest_settled_week_is_empty():
-    assert customer_niche._cohort_options(["2026-11-16"], date(2026, 12, 7)) == [
-        "2026-11-23", "2026-11-16",
-    ]
-    assert customer_niche._cohort_options(["2026-11-30"], date(2026, 12, 16)) == [
-        "2026-12-07", "2026-11-30",
-    ]
+def test_cohort_options_never_advances_past_latest_completed_settle():
+    assert customer_niche._cohort_options(
+        ["2026-12-07", "2026-11-30", "2026-11-23"], "2026-11-30",
+    ) == ["2026-11-30", "2026-11-23"]
+    assert customer_niche._cohort_options([], "2026-11-30") == ["2026-11-30"]
 
 
 def test_rank_row_uses_dash_for_zero_views_and_ratio():
@@ -495,6 +500,10 @@ def test_niche_uses_expected_empty_cohort_and_counts_only_peers(monkeypatch):
     monkeypatch.setattr(customer_niche, "_ranked_pool", lambda *_args: rows)
     monkeypatch.setattr(customer_niche, "brand_publishing_channel_id", lambda *_args: "UC-OWN")
     monkeypatch.setattr(customer_niche, "list_niche_cohorts", lambda *_args: [])
+    monkeypatch.setattr(
+        customer_niche, "latest_completed_weekly_cohort",
+        lambda *_args, **_kwargs: "2026-11-16",
+    )
     monkeypatch.setattr(customer_niche, "load_latest_niche_outliers", lambda *_args, **_kwargs: ("", []))
     monkeypatch.setattr(customer_niche, "load_niche_short_ideas", lambda *_args, **_kwargs: ("", []))
     monkeypatch.setattr(customer_niche, "load_brand_recent_shorts", lambda *_args, **_kwargs: {"platforms": []})

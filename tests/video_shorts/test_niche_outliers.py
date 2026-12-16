@@ -185,6 +185,33 @@ def test_weekly_snapshot_uses_exact_settle_and_never_falls_back(tmp_path):
     assert missing_exact is None
 
 
+def test_latest_completed_weekly_cohort_ignores_calendar_until_settle_completes(tmp_path):
+    cache_dir = tmp_path / "niche_outliers" / "test-niche"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "2026-12-14.json").write_text(json.dumps({
+        "version": "niche-outliers-v1",
+        "weekly_cohort_start": "2026-11-30",
+        "weekly_channel_short_views": {"UC-1": 900},
+        "uploads": {}, "videos": {},
+    }), encoding="utf-8")
+
+    class Result:
+        def fetchall(self):
+            return [(
+                "niche_outliers:weekly:test-niche",
+                datetime(2026, 12, 14, 12, 5, tzinfo=timezone.utc),
+                "niche_outlier_weekly_complete",
+            )]
+
+    class Connection:
+        def execute(self, _sql, _params):
+            return Result()
+
+    assert niche_outliers.latest_completed_weekly_cohort(
+        Connection(), "test-niche", cache_root=tmp_path,
+    ) == "2026-11-30"
+
+
 @pytest.mark.parametrize(
     "title",
     ["#DUET reply", "Duet With creator", "#Stitch this", "STITCH WITH me", "Quick repost"],

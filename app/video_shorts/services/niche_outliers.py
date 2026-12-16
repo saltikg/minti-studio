@@ -37,6 +37,7 @@ YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 QUOTA_FEATURE = "niche_outlier_research_project"
 DEFAULT_MAX_UNITS = 500
 SCHEDULER_STATE_NAME = "niche_outliers:weekly"
+WEEKLY_COMPLETION_STATE_PREFIX = f"{SCHEDULER_STATE_NAME}:completed:"
 DAILY_STATE_NAME = "niche_outliers:daily_early_signal"
 EXCLUDED_TITLE_TERMS = ("#duet", "duet with", "#stitch", "stitch with", "repost")
 MIN_SHORT_DURATION_SECONDS = 15
@@ -1570,6 +1571,51 @@ def _weekly_niche_state_name(niche_slug: str) -> str:
     return f"{SCHEDULER_STATE_NAME}:{niche_slug}"
 
 
+def _weekly_completion_state_name(niche_slug: str, cohort_start: date | str) -> str:
+    cohort = (
+        cohort_start.isoformat()
+        if isinstance(cohort_start, date)
+        else date.fromisoformat(str(cohort_start)).isoformat()
+    )
+    return f"{WEEKLY_COMPLETION_STATE_PREFIX}{niche_slug}:{cohort}"
+
+
+def latest_completed_weekly_cohort(
+    conn: Any, niche_slug: str, *, cache_root: Path | None = None,
+) -> str:
+    """Return the newest successfully completed cohort with an exact stored snapshot."""
+    slug = str(niche_slug or "").strip()
+    if not slug:
+        return ""
+    current_name = _weekly_niche_state_name(slug)
+    marker_prefix = f"{WEEKLY_COMPLETION_STATE_PREFIX}{slug}:"
+    rows = conn.execute(
+        """SELECT name,last_tick_at,last_worker_id FROM shorts_scheduler_state
+           WHERE name=? OR name LIKE ? ORDER BY name DESC""",
+        [current_name, f"{marker_prefix}%"],
+    ).fetchall()
+    candidates: set[date] = set()
+    for name, completed_at, worker_id in rows:
+        if str(worker_id or "") != "niche_outlier_weekly_complete":
+            continue
+        state_name = str(name or "")
+        if state_name.startswith(marker_prefix):
+            try:
+                candidates.add(date.fromisoformat(state_name[len(marker_prefix):]))
+            except ValueError:
+                continue
+        elif state_name == current_name:
+            completed = _parse_timestamp(completed_at)
+            if completed is not None:
+                candidates.add(settled_cohort_start(completed.astimezone(PACIFIC)))
+    for cohort in sorted(candidates, reverse=True):
+        if load_weekly_channel_short_views_snapshot(
+            slug, cohort, cache_root=cache_root,
+        ) is not None:
+            return cohort.isoformat()
+    return ""
+
+
 def _set_scheduler_state(name: str, worker_id: str) -> None:
     conn = get_db()
     try:
@@ -1699,11 +1745,23 @@ def run_weekly_refresh_if_due(now: datetime | None = None) -> dict[str, Any] | N
     ]
     if not pending_slugs:
         return _run_daily_early_refresh(instant)
+    previous_states = {
+        str(row[0]): (row[1], str(row[2] or "")) for row in niche_rows
+    }
     _set_scheduler_state(SCHEDULER_STATE_NAME, "niche_outlier_weekly_started")
     _set_scheduler_state(DAILY_STATE_NAME, "niche_early_daily_complete")
     results: dict[str, Any] = {}
     for niche_slug in pending_slugs:
         state_name = _weekly_niche_state_name(niche_slug)
+        previous_at, previous_worker = previous_states.get(niche_slug, (None, ""))
+        previous_completed = _parse_timestamp(previous_at)
+        if previous_worker == "niche_outlier_weekly_complete" and previous_completed:
+            previous_cohort = settled_cohort_start(previous_completed.astimezone(PACIFIC))
+            if load_weekly_channel_short_views_snapshot(niche_slug, previous_cohort) is not None:
+                _set_scheduler_state(
+                    _weekly_completion_state_name(niche_slug, previous_cohort),
+                    "niche_outlier_weekly_complete",
+                )
         _set_scheduler_state(state_name, "niche_outlier_weekly_started")
         try:
             result = refresh_compute_and_persist(niche_slug, as_of)
@@ -1738,6 +1796,10 @@ def run_weekly_refresh_if_due(now: datetime | None = None) -> dict[str, Any] | N
                 result["warnings"] = warnings
             results[niche_slug] = result
             _set_scheduler_state(state_name, "niche_outlier_weekly_complete")
+            _set_scheduler_state(
+                _weekly_completion_state_name(niche_slug, result["cohort_start"]),
+                "niche_outlier_weekly_complete",
+            )
         except Exception as exc:
             logger.exception("ALERT weekly niche outlier refresh failed niche=%s: %s", niche_slug, exc)
             results[niche_slug] = {"error": str(exc)}

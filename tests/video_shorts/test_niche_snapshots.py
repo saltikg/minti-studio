@@ -91,6 +91,11 @@ def test_customer_page_requests_latest_snapshot(monkeypatch):
     monkeypatch.setattr(customer_niche, "load_niche_short_ideas", lambda *_args, **_kwargs: ("", []))
     monkeypatch.setattr(customer_niche, "archive_match_customer_enabled", lambda: False)
     monkeypatch.setattr(customer_niche, "load_rising_topics", lambda *_args, **_kwargs: ("", []))
+    monkeypatch.setattr(customer_niche, "list_niche_cohorts", lambda *_args: [])
+    monkeypatch.setattr(
+        customer_niche, "latest_completed_weekly_cohort",
+        lambda *_args, **_kwargs: "",
+    )
 
     page = customer_niche.load_customer_niche_page(
         _CustomerConnection(), owner_user_id="owner-1", brand_id="brand-1"
