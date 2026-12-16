@@ -237,6 +237,7 @@ from app.video_shorts.services.outreach_email_send import (
     OUTREACH_ZOHO_FROM_EMAIL,
     cancel_scheduled_outreach_email,
     ensure_outreach_scheduled_email_schema,
+    is_outreach_send_day,
     is_recipient_declined,
     outreach_daily_new_cap,
     render_share_link_outreach_email,
@@ -9666,7 +9667,7 @@ def _normalize_utc_datetime(value: Any) -> Optional[datetime]:
 
 def _next_business_day_pacific(day: datetime) -> datetime:
     current = day
-    while current.weekday() >= 5:
+    while not is_outreach_send_day(current):
         current = current + timedelta(days=1)
     return current
 
@@ -9700,7 +9701,7 @@ def allocate_next_outreach_slot(
 
     day_cursor = _next_business_day_pacific(now_pacific)
     for _ in range(370):
-        if day_cursor.weekday() >= 5:
+        if not is_outreach_send_day(day_cursor):
             day_cursor = _next_business_day_pacific(day_cursor + timedelta(days=1))
             continue
         day_key = day_cursor.date().isoformat()

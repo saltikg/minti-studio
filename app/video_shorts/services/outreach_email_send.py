@@ -4,7 +4,7 @@ import json
 import os
 import smtplib
 import ssl
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import policy
 from email.generator import BytesGenerator
 from email.message import EmailMessage
@@ -44,6 +44,7 @@ OUTREACH_GMAIL_PORT = 465
 OUTREACH_SEQUENCE_MAX_SENDS = 3
 OUTREACH_SEQUENCE_BUSINESS_DAY_OFFSETS = {2: 3, 3: 4}
 OUTREACH_PACIFIC_ZONE = ZoneInfo("America/Los_Angeles")
+OUTREACH_BLOCKED_MONTH_DAYS = frozenset({(12, 24), (12, 25), (12, 31), (1, 1)})
 OUTREACH_DAILY_NEW_CAP_DEFAULT = 8
 OUTREACH_DAILY_TOTAL_CAP_DEFAULT = 40
 OUTREACH_GMAIL_DAILY_CAP_DEFAULT = 3
@@ -64,6 +65,11 @@ def outreach_daily_new_cap() -> int:
 
 def outreach_daily_total_cap() -> int:
     return _positive_env_int("OUTREACH_DAILY_TOTAL_CAP", OUTREACH_DAILY_TOTAL_CAP_DEFAULT)
+
+
+def is_outreach_send_day(value: date | datetime) -> bool:
+    day = value.date() if isinstance(value, datetime) else value
+    return day.weekday() < 5 and (day.month, day.day) not in OUTREACH_BLOCKED_MONTH_DAYS
 
 
 def _pacific_day_bounds_utc(now: datetime | None = None) -> tuple[datetime, datetime]:
@@ -1190,6 +1196,8 @@ def cancel_scheduled_outreach_email(conn, *, schedule_id: int, share_link_id: in
 def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
     ensure_outreach_scheduled_email_schema(conn)
     now_utc = datetime.now(timezone.utc)
+    if not is_outreach_send_day(now_utc.astimezone(OUTREACH_PACIFIC_ZONE)):
+        return None
     counts = load_outreach_daily_send_counts(conn, now=now_utc)
     new_cap = outreach_daily_new_cap()
     total_cap = outreach_daily_total_cap()
@@ -1364,7 +1372,7 @@ def _sequence_slot_scheduled_at(
     remaining = business_days
     while remaining:
         scheduled_pacific += timedelta(days=1)
-        if scheduled_pacific.weekday() < 5:
+        if is_outreach_send_day(scheduled_pacific):
             remaining -= 1
     return scheduled_pacific.astimezone(timezone.utc)
 

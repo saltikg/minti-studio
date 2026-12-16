@@ -80,6 +80,38 @@ def test_followups_are_due_after_business_days_in_pacific_time():
     assert s3_due.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2026-12-14 10:17"
 
 
+def test_outreach_send_days_exclude_weekends_and_fixed_holidays():
+    assert outreach_email_send.is_outreach_send_day(datetime(2026, 12, 23).date()) is True
+    assert outreach_email_send.is_outreach_send_day(datetime(2026, 12, 24).date()) is False
+    assert outreach_email_send.is_outreach_send_day(datetime(2026, 12, 25).date()) is False
+    assert outreach_email_send.is_outreach_send_day(datetime(2026, 12, 26).date()) is False
+    assert outreach_email_send.is_outreach_send_day(datetime(2026, 12, 31).date()) is False
+    assert outreach_email_send.is_outreach_send_day(datetime(2027, 1, 1).date()) is False
+
+
+def test_followup_business_days_skip_outreach_holidays():
+    s1_sent = _utc_from_pt(2026, 12, 22, 10, 17)
+    s2_due = outreach_email_send._sequence_slot_scheduled_at(
+        object(), share_link_id=1, sequence_number=2, current_sent_at=s1_sent
+    )
+    assert s2_due.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2026-12-29 10:17"
+
+    s3_due = outreach_email_send._sequence_slot_scheduled_at(
+        object(), share_link_id=1, sequence_number=3, current_sent_at=s2_due
+    )
+    assert s3_due.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2027-01-06 10:17"
+
+
+def test_first_touch_slots_skip_outreach_holidays_and_weekend(monkeypatch):
+    monkeypatch.setenv("OUTREACH_DAILY_NEW_CAP", "20")
+    slot = generation.allocate_next_outreach_slot(
+        now=_utc_from_pt(2026, 12, 23, 16, 0),
+        scheduled_datetimes=[],
+        gap_minutes=10,
+    )
+    assert slot.astimezone(generation.PST_ZONE).strftime("%Y-%m-%d %H:%M") == "2026-12-28 07:10"
+
+
 def test_approved_lead_query_renders_priority_sql(monkeypatch):
     captured_sql = []
 
