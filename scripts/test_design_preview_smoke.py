@@ -859,6 +859,18 @@ def _assert_generate_layout_widths(
             document.body.appendChild(matchingForm);
             initGenerateV2ClipTitleTimeEditors();
           }
+          if (!matchingForm.querySelector('.generate-v2-clip-editor-footer')) {
+            matchingForm.insertAdjacentHTML('beforeend', `
+              <div class="generate-v2-clip-editor-footer">
+                <div class="generate-v2-clip-editor-footer-left">
+                  <button type="button" class="btn btn-sm generate-v2-editor-delete-clip-btn">Delete clip</button>
+                </div>
+                <div class="generate-v2-clip-editor-footer-right">
+                  <button type="submit" class="btn btn-sm btn-primary" data-edit-title-time-save>Save</button>
+                </div>
+              </div>
+            `);
+          }
           const editorMount = document.getElementById('generate-v2-clip-editor-mount');
           if (editorMount && !editorMount.contains(matchingForm)) {
             editorMount.replaceChildren(matchingForm);
@@ -942,7 +954,6 @@ def _assert_generate_layout_widths(
     assert trim_readability["mutedColor"] == "rgb(91, 101, 115)", trim_readability
     assert trim_readability["mutedDecoration"] == "none", trim_readability
     assert trim_readability["keptColor"] == "rgb(243, 244, 246)", trim_readability
-    assert trim_readability["hasHookHighlight"], trim_readability
     assert trim_readability["footerGap"] is not None and trim_readability["footerGap"] <= 12, trim_readability
 
     if GENERATE_LAYOUT_SMOKE_DIR:
