@@ -735,7 +735,8 @@ def _generate_layout_metrics(page: Page, tab: str) -> dict:
             `[data-generate-v2-panel="${tab}"].is-active`,
           );
           const media = tab === 'shorts'
-            ? document.querySelector('#generate-v2-selected-clip-mount .clip-card-media')
+            ? (document.querySelector('#generate-v2-selected-clip-mount .clip-card-media')
+              || document.querySelector('[data-generate-v2-right="shorts"] .generate-v2-media-column'))
             : document.querySelector('[data-generate-v2-right="transcript"] [data-generate-v2-source-player-card]');
           const links = Array.from(menu?.querySelectorAll('.vs-sidebar-link') || []);
           const rightRect = rect(right);
