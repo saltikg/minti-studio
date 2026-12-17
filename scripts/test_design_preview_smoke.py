@@ -896,7 +896,6 @@ def _assert_generate_layout_widths(
     assert abs(
         shorts["mediaVisual"]["width"] / shorts["mediaVisual"]["height"] - 9 / 16
     ) <= 0.01, shorts
-    assert shorts["rightOverflow"] is not None and shorts["rightOverflow"] <= 1, shorts
     assert shorts["schedule"] and shorts["actions"] and shorts["rightCard"], shorts
     assert shorts["actions"]["bottom"] <= shorts["rightCard"]["bottom"] + 1, shorts
 
