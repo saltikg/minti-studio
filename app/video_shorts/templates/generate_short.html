@@ -6778,18 +6778,40 @@
       position: sticky;
       top: 12px;
       z-index: 1051;
+      box-sizing: border-box;
       width: 64px;
       max-height: calc(100vh - 24px);
       overflow-x: hidden;
       overflow-y: auto;
+      border-right: 1px solid transparent;
       white-space: nowrap;
-      transition: width 160ms ease, box-shadow 160ms ease;
+      transition: width 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
     }
     body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:hover,
     body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:focus-within,
     body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu.is-pinned-expanded {
       width: 240px;
-      box-shadow: 18px 20px 42px rgba(0, 0, 0, 0.42);
+      border-right-color: #27313f;
+      box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-generate-sidebar-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1049;
+      display: block;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: rgba(0, 0, 0, 0.35);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-generate-sidebar-backdrop.is-visible {
+      opacity: 1;
+      pointer-events: auto;
     }
     body.vs-generate-page:not(.vs-guest-mode) .vs-generate-sidebar-toggle {
       display: flex;
@@ -6955,9 +6977,17 @@
   }
 
   body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-text-document {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: none;
     font-size: 17px;
     line-height: 1.75;
     word-spacing: 1px;
+  }
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-panel="transcript"] > [data-generate-v2-transcript-card],
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-text-transcript {
+    width: 100%;
+    max-width: none;
   }
   body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-text-paragraph {
     width: 100%;
@@ -10187,6 +10217,40 @@
     toggle.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>';
     menu.prepend(toggle);
 
+    const backdrop = document.createElement("button");
+    backdrop.type = "button";
+    backdrop.className = "vs-generate-sidebar-backdrop";
+    backdrop.tabIndex = -1;
+    backdrop.setAttribute("aria-label", "Collapse navigation");
+    backdrop.setAttribute("aria-hidden", "true");
+    document.body.appendChild(backdrop);
+
+    const links = Array.from(menu.querySelectorAll(".vs-sidebar-link"));
+    links.forEach((link) => {
+      const labelNode = Array.from(link.children).find((node) => (
+        !node.classList.contains("material-symbols-outlined")
+        && !node.classList.contains("badge")
+        && !node.classList.contains("vs-sidebar-lock")
+      ));
+      const label = String(labelNode?.textContent || "").trim();
+      if (!label) return;
+      link.dataset.generateRailLabel = label;
+      link.setAttribute("aria-label", label);
+      link.setAttribute("title", label);
+    });
+
+    const syncLinkTooltips = (expanded) => {
+      links.forEach((link) => {
+        const label = String(link.dataset.generateRailLabel || "").trim();
+        if (!label) return;
+        if (expanded) {
+          link.removeAttribute("title");
+        } else {
+          link.setAttribute("title", label);
+        }
+      });
+    };
+
     const setTogglePresentation = (expanded) => {
       toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
       toggle.setAttribute("aria-label", expanded ? "Collapse navigation" : "Expand navigation");
@@ -10197,6 +10261,9 @@
       }
       const icon = toggle.querySelector(".material-symbols-outlined");
       if (icon) icon.textContent = expanded ? "chevron_left" : "chevron_right";
+      syncLinkTooltips(expanded);
+      backdrop.classList.toggle("is-visible", expanded);
+      backdrop.setAttribute("aria-hidden", expanded ? "false" : "true");
     };
 
     const syncTogglePresentation = () => {
@@ -10224,22 +10291,18 @@
     toggle.addEventListener("click", () => {
       setPinned(!menu.classList.contains("is-pinned-expanded"), { persist: true });
     });
+    backdrop.addEventListener("click", () => {
+      setPinned(false, { persist: true });
+      if (menu.contains(document.activeElement)) {
+        document.activeElement?.blur();
+      }
+      window.requestAnimationFrame(syncTogglePresentation);
+    });
     menu.addEventListener("pointerenter", syncTogglePresentation);
     menu.addEventListener("pointerleave", () => window.requestAnimationFrame(syncTogglePresentation));
     menu.addEventListener("focusin", syncTogglePresentation);
     menu.addEventListener("focusout", () => window.requestAnimationFrame(syncTogglePresentation));
 
-    menu.querySelectorAll(".vs-sidebar-link").forEach((link) => {
-      const labelNode = Array.from(link.children).find((node) => (
-        !node.classList.contains("material-symbols-outlined")
-        && !node.classList.contains("badge")
-        && !node.classList.contains("vs-sidebar-lock")
-      ));
-      const label = String(labelNode?.textContent || "").trim();
-      if (!label) return;
-      link.setAttribute("aria-label", label);
-      link.setAttribute("title", label);
-    });
   };
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initGenerateSidebarRail, { once: true });

@@ -758,6 +758,9 @@ def _generate_layout_metrics(page: Page, tab: str) -> dict:
           const actions = right?.querySelector('.generate-v2-primary-actions');
           const toggle = menu?.querySelector('.vs-generate-sidebar-toggle');
           const links = Array.from(menu?.querySelectorAll('.vs-sidebar-link') || []);
+          const backdrop = document.querySelector('.vs-generate-sidebar-backdrop');
+          const menuStyle = menu ? getComputedStyle(menu) : null;
+          const backdropStyle = backdrop ? getComputedStyle(backdrop) : null;
           const rightRect = rect(right);
           const leftRect = rect(left);
           return {
@@ -784,6 +787,11 @@ def _generate_layout_metrics(page: Page, tab: str) -> dict:
             toggleIcon: toggle?.querySelector('.material-symbols-outlined')?.textContent?.trim() || '',
             toggleLabel: toggle?.getAttribute('aria-label') || '',
             toggleTitle: toggle?.getAttribute('title'),
+            linksWithTitle: links.filter(link => !!link.getAttribute('title')).length,
+            backdropVisible: !!backdrop?.classList.contains('is-visible'),
+            backdropOpacity: backdropStyle?.opacity || '',
+            menuBorderRight: menuStyle?.borderRightColor || '',
+            menuShadow: menuStyle?.boxShadow || '',
             hookVisible: !!document.querySelector('#generate-v2-clip-editor-mount [data-clip-trim-hook-block]'),
             storageKey: menu?.dataset.generateRailStorageKey || '',
           };
@@ -995,11 +1003,24 @@ def _assert_generate_layout_widths(
     assert expanded["toggleIcon"] == "chevron_left", expanded
     assert expanded["toggleLabel"] == "Collapse navigation", expanded
     assert expanded["toggleTitle"] is None, expanded
+    assert expanded["linksWithTitle"] == 0, expanded
+    assert expanded["backdropVisible"] and expanded["backdropOpacity"] == "1", expanded
+    assert expanded["menuBorderRight"] == "rgb(39, 49, 63)", expanded
+    assert expanded["menuShadow"] != "none", expanded
     if GENERATE_LAYOUT_SMOKE_DIR:
         page.screenshot(
             path=str(GENERATE_LAYOUT_SMOKE_DIR / f"sidebar-expanded-{width}x{height}.png"),
             full_page=False,
         )
+
+    page.locator(".vs-generate-sidebar-backdrop").click(position={"x": width - 20, "y": height - 20})
+    page.wait_for_timeout(220)
+    backdrop_collapsed = _generate_layout_metrics(page, "shorts")
+    assert not backdrop_collapsed["backdropVisible"], backdrop_collapsed
+    assert backdrop_collapsed["menu"]["width"] <= 65, backdrop_collapsed
+    assert backdrop_collapsed["linksWithTitle"] == len(
+        page.locator(".vs-layout > .row > aside .vs-sidebar-link").all()
+    ), backdrop_collapsed
 
     toggle = page.locator(".vs-generate-sidebar-toggle")
     toggle.click()
@@ -1057,6 +1078,8 @@ def _assert_generate_layout_widths(
     make_clip_readability = page.evaluate(
         """() => {
           const documentEl = document.querySelector('[data-generate-v2-text-document]');
+          const transcriptPanel = document.querySelector('[data-generate-v2-panel="transcript"].is-active');
+          const transcriptCard = document.querySelector('[data-generate-v2-transcript-card]');
           const paragraph = documentEl?.querySelector('.generate-v2-text-paragraph');
           const timestamp = documentEl?.querySelector('.generate-v2-text-time');
           const documentStyle = documentEl ? getComputedStyle(documentEl) : null;
@@ -1079,6 +1102,10 @@ def _assert_generate_layout_widths(
             timestampFontSize: timestampStyle?.fontSize || '',
             timestampDisplay: timestampStyle?.display || '',
             paragraphMaxWidth: paragraphStyle?.maxWidth || '',
+            documentRight: documentEl?.getBoundingClientRect().right || 0,
+            panelRight: transcriptPanel?.getBoundingClientRect().right || 0,
+            cardWidth: transcriptCard?.getBoundingClientRect().width || 0,
+            panelWidth: transcriptPanel?.getBoundingClientRect().width || 0,
           };
         }"""
     )
@@ -1094,6 +1121,43 @@ def _assert_generate_layout_widths(
     assert make_clip_readability["paragraphMaxWidth"].endswith("px"), make_clip_readability
     assert make_clip_readability["timestampFontSize"], make_clip_readability
     assert make_clip_readability["timestampDisplay"] != "none", make_clip_readability
+    assert abs(make_clip_readability["documentRight"] - make_clip_readability["panelRight"]) <= 2, make_clip_readability
+    assert abs(make_clip_readability["cardWidth"] - make_clip_readability["panelWidth"]) <= 2, make_clip_readability
+
+    selection_popup = page.evaluate(
+        """() => {
+          const documentEl = document.querySelector('[data-generate-v2-text-document]');
+          const words = Array.from(documentEl?.querySelectorAll('.generate-v2-text-word') || []);
+          if (words.length < 2) return {error: 'not enough transcript words'};
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.setStart(words[0].firstChild, 0);
+          range.setEnd(words[1].firstChild, words[1].firstChild.textContent.length);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          documentEl.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+          const toolbar = document.getElementById('generate-v2-text-toolbar');
+          const toolbarRect = toolbar?.getBoundingClientRect();
+          const selectionRect = range.getBoundingClientRect();
+          return {
+            visible: !!toolbar?.classList.contains('is-visible'),
+            toolbar: toolbarRect ? {left: toolbarRect.left, right: toolbarRect.right, top: toolbarRect.top} : null,
+            selection: {left: selectionRect.left, top: selectionRect.top},
+            viewportWidth: window.innerWidth,
+          };
+        }"""
+    )
+    assert not selection_popup.get("error"), selection_popup
+    assert selection_popup["visible"] and selection_popup["toolbar"], selection_popup
+    assert selection_popup["toolbar"]["left"] >= 8, selection_popup
+    assert selection_popup["toolbar"]["right"] <= selection_popup["viewportWidth"], selection_popup
+    assert selection_popup["toolbar"]["top"] <= selection_popup["selection"]["top"], selection_popup
+    page.evaluate(
+        """() => {
+          window.getSelection()?.removeAllRanges();
+          document.getElementById('generate-v2-text-toolbar')?.classList.remove('is-visible');
+        }"""
+    )
     if GENERATE_LAYOUT_SMOKE_DIR:
         page.screenshot(
             path=str(GENERATE_LAYOUT_SMOKE_DIR / f"make-a-clip-{width}x{height}.png"),
