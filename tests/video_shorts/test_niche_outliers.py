@@ -78,6 +78,72 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
     assert result["early_end"] == "2026-11-22"
 
 
+def test_zero_view_short_has_no_engagement_ratio():
+    windows = niche_outliers.niche_signal_windows(date(2026, 12, 16))
+    baseline_start = windows["run_start"] - niche_outliers.timedelta(days=60)
+    baseline_end = windows["run_start"] - niche_outliers.timedelta(days=7)
+    uploads = [
+        {"video_id": f"base-{index}", "published_at": f"2026-11-0{index + 1}T18:00:00Z"}
+        for index in range(3)
+    ] + [{"video_id": "zero", "published_at": "2026-12-09T18:00:00Z"}]
+    videos = {
+        **{f"base-{index}": {"duration_s": 30, "views": 100} for index in range(3)},
+        "zero": {"duration_s": 30, "views": 0, "likes": 0, "comments": 0},
+    }
+
+    _ready, rows = niche_outliers._compute_channel_outlier_rows(
+        channel_id="channel-zero",
+        channel_uploads=uploads,
+        videos=videos,
+        niche_id=1,
+        as_of_date=date(2026, 12, 16),
+        run_start=windows["run_start"],
+        cohort_start=windows["cohort_start"],
+        cohort_end=windows["cohort_end"],
+        baseline_start=baseline_start,
+        baseline_end=baseline_end,
+        early_start=windows["early_start"],
+        early_end=windows["early_end"],
+    )
+
+    zero = next(row for row in rows if row["video_id"] == "zero")
+    assert zero["engagement"] is None
+    assert zero["outlier_ratio"] == 0
+
+
+def test_bad_channel_does_not_fail_entire_niche(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        niche_outliers,
+        "_current_pool",
+        lambda _slug: (
+            {"id": 7, "slug": "test-niche"},
+            [{"youtube_channel_id": "bad"}, {"youtube_channel_id": "good"}],
+        ),
+    )
+    manifest = {
+        "version": "niche-outliers-v1",
+        "uploads": {"bad": [], "good": []},
+        "videos": {},
+    }
+    path = tmp_path / "niche_outliers" / "test-niche" / "2026-12-16.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    original = niche_outliers._compute_channel_outlier_rows
+
+    def compute(**kwargs):
+        if kwargs["channel_id"] == "bad":
+            raise ValueError("bad channel data")
+        return original(**kwargs)
+
+    monkeypatch.setattr(niche_outliers, "_compute_channel_outlier_rows", compute)
+
+    result = niche_outliers.compute_niche_outlier_shorts(
+        "test-niche", "2026-12-16", cache_root=tmp_path,
+    )
+
+    assert result["outlier_count"] == 0
+
+
 def test_weekly_channel_short_views_uses_full_refresh_manifest(tmp_path):
     path = tmp_path / "niche_outliers" / "niche-a" / "2026-12-14.json"
     path.parent.mkdir(parents=True)

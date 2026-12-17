@@ -545,6 +545,96 @@ def load_weekly_channel_short_views_snapshot(
     }
 
 
+def _compute_channel_outlier_rows(
+    *,
+    channel_id: str,
+    channel_uploads: list[dict[str, Any]],
+    videos: dict[str, Any],
+    niche_id: Any,
+    as_of_date: date,
+    run_start: datetime,
+    cohort_start: datetime,
+    cohort_end: datetime,
+    baseline_start: datetime,
+    baseline_end: datetime,
+    early_start: datetime,
+    early_end: datetime,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Compute one channel independently so a bad channel cannot fail a niche."""
+    shorts: list[dict[str, Any]] = []
+    for upload in channel_uploads or []:
+        published_at = _parse_timestamp(upload.get("published_at"))
+        details = videos.get(upload.get("video_id")) or {}
+        duration = details.get("duration_s")
+        views = details.get("views")
+        if published_at is None or duration is None or views is None:
+            continue
+        published_pt = published_at.astimezone(PACIFIC)
+        if (
+            baseline_start <= published_pt < run_start
+            and int(duration) <= 180
+            and not _is_excluded_short(upload.get("title"), duration)
+        ):
+            shorts.append({**upload, **details, "published_at_value": published_at})
+
+    baseline_shorts = [
+        item for item in shorts
+        if baseline_start <= item["published_at_value"].astimezone(PACIFIC) < baseline_end
+    ]
+    baseline_ready = len(baseline_shorts) >= 3
+    baseline = (
+        float(median(int(item["views"]) for item in baseline_shorts))
+        if baseline_ready else 0.0
+    )
+    engagement_values = [
+        (int(item.get("likes") or 0) + int(item.get("comments") or 0))
+        / int(item["views"])
+        for item in baseline_shorts
+        if int(item["views"]) > 0
+    ]
+    baseline_engagement = (
+        float(median(engagement_values)) if engagement_values else 0.0
+    )
+    rows: list[dict[str, Any]] = []
+    for item in shorts:
+        published_pt = item["published_at_value"].astimezone(PACIFIC)
+        signal_type = (
+            "weekly" if cohort_start <= published_pt < cohort_end else
+            "early" if early_start <= published_pt < early_end else ""
+        )
+        if not signal_type:
+            continue
+        views = int(item["views"])
+        ratio = views / baseline if baseline > 0 else 0.0
+        age_days = max(0.01, (run_start - published_pt).total_seconds() / 86400)
+        speed_ratio = (views / age_days) / (baseline / 7) if baseline > 0 else 0.0
+        likes = int(item.get("likes") or 0)
+        comments = int(item.get("comments") or 0)
+        rows.append(
+            {
+                "niche_id": niche_id,
+                "as_of": as_of_date.isoformat(),
+                "youtube_channel_id": channel_id,
+                "video_id": item["video_id"],
+                "title": item.get("title") or "",
+                "published_at": item["published_at_value"],
+                "duration_s": int(item["duration_s"]),
+                "views": views,
+                "baseline": baseline,
+                "outlier_ratio": ratio,
+                "engagement": ((likes + comments) / views) if views > 0 else None,
+                "baseline_engagement": baseline_engagement,
+                "signal_type": signal_type,
+                "cohort_start": cohort_start.date().isoformat(),
+                "age_days": age_days,
+                "speed_ratio": speed_ratio,
+                "video_description": str(item.get("description") or "")[:500],
+                "hashtags": list(item.get("tags") or []),
+            }
+        )
+    return baseline_ready, rows
+
+
 def compute_niche_outlier_shorts(
     niche: str,
     as_of: date | datetime | str | None = None,
@@ -574,76 +664,28 @@ def compute_niche_outlier_shorts(
     for channel_id, channel_uploads in (manifest.get("uploads") or {}).items():
         if channel_id not in allowed_ids:
             continue
-        shorts: list[dict[str, Any]] = []
-        for upload in channel_uploads or []:
-            published_at = _parse_timestamp(upload.get("published_at"))
-            details = videos.get(upload.get("video_id")) or {}
-            duration = details.get("duration_s")
-            views = details.get("views")
-            if published_at is None or duration is None or views is None:
-                continue
-            published_pt = published_at.astimezone(PACIFIC)
-            if (
-                baseline_start <= published_pt < run_start
-                and int(duration) <= 180
-                and not _is_excluded_short(upload.get("title"), duration)
-            ):
-                shorts.append({**upload, **details, "published_at_value": published_at})
-        baseline_shorts = [
-            item for item in shorts
-            if baseline_start <= item["published_at_value"].astimezone(PACIFIC) < baseline_end
-        ]
-        baseline_ready = len(baseline_shorts) >= 3
-        if baseline_ready:
-            eligible_channels += 1
-        baseline = (
-            float(median(int(item["views"]) for item in baseline_shorts))
-            if baseline_ready else 0.0
-        )
-        engagement_values = [
-            (int(item.get("likes") or 0) + int(item.get("comments") or 0))
-            / int(item["views"])
-            for item in baseline_shorts
-            if int(item["views"]) > 0
-        ]
-        baseline_engagement = (
-            float(median(engagement_values)) if engagement_values else 0.0
-        )
-        for item in shorts:
-            published_pt = item["published_at_value"].astimezone(PACIFIC)
-            signal_type = (
-                "weekly" if cohort_start <= published_pt < cohort_end else
-                "early" if early_start <= published_pt < early_end else ""
+        try:
+            baseline_ready, channel_rows = _compute_channel_outlier_rows(
+                channel_id=channel_id,
+                channel_uploads=channel_uploads or [],
+                videos=videos,
+                niche_id=niche_row["id"],
+                as_of_date=as_of_date,
+                run_start=run_start,
+                cohort_start=cohort_start,
+                cohort_end=cohort_end,
+                baseline_start=baseline_start,
+                baseline_end=baseline_end,
+                early_start=early_start,
+                early_end=early_end,
             )
-            if not signal_type:
-                continue
-            views = int(item["views"])
-            ratio = views / baseline if baseline > 0 else 0.0
-            age_days = max(0.01, (run_start - published_pt).total_seconds() / 86400)
-            speed_ratio = (views / age_days) / (baseline / 7) if baseline > 0 else 0.0
-            likes = int(item.get("likes") or 0)
-            comments = int(item.get("comments") or 0)
-            output.append(
-                {
-                    "niche_id": niche_row["id"],
-                    "as_of": as_of_date.isoformat(),
-                    "youtube_channel_id": channel_id,
-                    "video_id": item["video_id"],
-                    "title": item.get("title") or "",
-                    "published_at": item["published_at_value"],
-                    "duration_s": int(item["duration_s"]),
-                    "views": views,
-                    "baseline": baseline,
-                    "outlier_ratio": ratio,
-                    "engagement": (likes + comments) / views,
-                    "baseline_engagement": baseline_engagement,
-                    "signal_type": signal_type,
-                    "cohort_start": cohort_start.date().isoformat(),
-                    "age_days": age_days,
-                    "speed_ratio": speed_ratio,
-                    "video_description": str(item.get("description") or "")[:500],
-                    "hashtags": list(item.get("tags") or []),
-                }
+            eligible_channels += int(baseline_ready)
+            output.extend(channel_rows)
+        except Exception:
+            logger.exception(
+                "Skipping niche outlier channel after compute error niche=%s channel=%s",
+                niche,
+                channel_id,
             )
     views_floor = niche_views_floor(niche_row)
     output = [
