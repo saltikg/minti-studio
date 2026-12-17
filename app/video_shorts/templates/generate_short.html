@@ -64,6 +64,7 @@
 {% endmacro %}
 
 {% block title %}Generate Short – {{ video.title }}{% endblock %}
+{% block body_class %} vs-generate-page{% endblock %}
 
 {% block content %}
 <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons+Outlined">
@@ -6746,6 +6747,169 @@
   .music-preview-chip { width:max-content; padding:.25rem .55rem; border-radius:999px; background:rgba(13,110,253,.18); color:#9ec5fe; font-size:.75rem; }
   .clip-card-media .created-music-badge { max-width:calc(100% - 12px); }
   .clip-card-media .created-music-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+  @media (min-width: 900px) {
+    body.vs-generate-page:not(.vs-guest-mode) .vs-layout {
+      padding-right: 0;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-layout > .row {
+      display: grid;
+      grid-template-columns: 64px minmax(0, 1fr);
+      gap: 0;
+      margin-right: 0;
+      margin-left: 0;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-layout > .row > aside {
+      position: relative;
+      z-index: 1050;
+      width: 64px;
+      max-width: 64px;
+      margin: 0;
+      padding: 0;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-layout > .row > main.vs-content {
+      width: auto;
+      max-width: none;
+      min-width: 0;
+      padding-right: 0;
+      padding-left: 12px;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu {
+      position: sticky;
+      top: 12px;
+      z-index: 1051;
+      width: 64px;
+      max-height: calc(100vh - 24px);
+      overflow-x: hidden;
+      overflow-y: auto;
+      white-space: nowrap;
+      transition: width 160ms ease, box-shadow 160ms ease;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:hover,
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:focus-within,
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu.is-pinned-expanded {
+      width: 240px;
+      box-shadow: 18px 20px 42px rgba(0, 0, 0, 0.42);
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-generate-sidebar-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: calc(100% - 12px);
+      min-height: 38px;
+      margin: 0 6px 5px;
+      padding: 0;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: rgba(226, 232, 240, 0.72);
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-generate-sidebar-toggle:hover,
+    body.vs-generate-page:not(.vs-guest-mode) .vs-generate-sidebar-toggle:focus-visible {
+      background: rgba(255, 255, 255, 0.06);
+      color: #ccfbf1;
+      outline: none;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:not(:hover):not(:focus-within):not(.is-pinned-expanded) .sidebar-section-label,
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:not(:hover):not(:focus-within):not(.is-pinned-expanded) .vs-sidebar-link > span:not(.material-symbols-outlined) {
+      display: none;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:not(:hover):not(:focus-within):not(.is-pinned-expanded) .vs-sidebar-link {
+      justify-content: center;
+      gap: 0 !important;
+      min-height: 44px;
+      padding-right: 0;
+      padding-left: 0;
+    }
+    body.vs-generate-page:not(.vs-guest-mode) .vs-sidebar-menu:not(:hover):not(:focus-within):not(.is-pinned-expanded) .vs-sidebar-link.active {
+      border-left-width: 0;
+      box-shadow: inset 3px 0 0 var(--mint), 0 0 25px rgba(45, 212, 191, 0.25);
+    }
+  }
+
+  @media (min-width: 1024px) {
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-workbench {
+      display: grid;
+      grid-template-columns: minmax(340px, 360px) minmax(0, 1fr) 380px;
+      grid-template-rows: auto minmax(0, 1fr);
+      column-gap: 0;
+      row-gap: 12px;
+      height: var(--generate-v2-workbench-height);
+      min-height: 520px;
+      margin-right: 0;
+      margin-bottom: 0 !important;
+      overflow: hidden;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-left-col,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-col,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-left-card {
+      display: contents !important;
+      width: auto;
+      max-width: none;
+      height: auto;
+      padding: 0;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-tabs-row {
+      grid-column: 1 / 4;
+      grid-row: 1;
+      margin: 0;
+      min-width: 0;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-panel {
+      min-height: 0;
+      height: 100%;
+      overflow: hidden;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-panel[data-generate-v2-panel="shorts"].is-active,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-panel[data-generate-v2-panel="transcript"].is-active,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-editor-shell {
+      grid-column: 1 / 3;
+      grid-row: 2;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-panel[data-generate-v2-panel="transcript"].is-active {
+      display: flex;
+      min-height: 0;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-panel.is-active {
+      grid-column: 3;
+      grid-row: 2;
+      width: 380px;
+      min-width: 380px;
+      max-width: 380px;
+      min-height: 0;
+      overflow: hidden;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-card {
+      box-sizing: border-box;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      padding: 12px;
+      overflow-x: hidden;
+      overflow-y: auto;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-selected-mount {
+      min-height: 0;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-selected-mount .clip-card-media,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-card .generate-v2-media-column {
+      width: 100%;
+      max-width: none;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .clip-management-panel,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] #clip-pane-list {
+      min-height: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] #clip-rail-list {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+    }
+  }
 </style>
 
 
@@ -9920,6 +10084,69 @@
 <script src="{{ url_for('video_shorts_bp.static', filename='js/ingestion_progress.js') }}"></script>
 {% if not editor_is_admin_operation %}
 <script src="{{ url_for('video_shorts_bp.static', filename='js/delete_video_modal.js') }}"></script>
+{% endif %}
+{% if generate_v2 and not guest_mode %}
+<script>
+(() => {
+  const initGenerateSidebarRail = () => {
+    const layoutRow = document.querySelector(".vs-layout > .row");
+    const sidebar = layoutRow?.querySelector(":scope > aside");
+    const menu = sidebar?.querySelector(".vs-sidebar-menu");
+    if (!sidebar || !menu || menu.dataset.generateRailBound === "1") return;
+    menu.dataset.generateRailBound = "1";
+    const userId = {{ (vs_current_user.get('id') if vs_current_user else 'user')|tojson }};
+    const storageKey = `minti:generate-sidebar-expanded:${String(userId || "user")}`;
+    menu.dataset.generateRailStorageKey = storageKey;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "vs-generate-sidebar-toggle";
+    toggle.setAttribute("aria-label", "Expand navigation");
+    toggle.setAttribute("title", "Expand navigation");
+    toggle.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>';
+    menu.prepend(toggle);
+
+    const setPinned = (expanded, { persist = false } = {}) => {
+      menu.classList.toggle("is-pinned-expanded", expanded);
+      toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+      toggle.setAttribute("aria-label", expanded ? "Collapse navigation" : "Expand navigation");
+      toggle.setAttribute("title", expanded ? "Collapse navigation" : "Expand navigation");
+      const icon = toggle.querySelector(".material-symbols-outlined");
+      if (icon) icon.textContent = expanded ? "chevron_left" : "chevron_right";
+      if (persist) {
+        try {
+          window.localStorage.setItem(storageKey, expanded ? "expanded" : "collapsed");
+        } catch (_) {}
+      }
+    };
+
+    let storedExpanded = false;
+    try {
+      storedExpanded = window.localStorage.getItem(storageKey) === "expanded";
+    } catch (_) {}
+    setPinned(storedExpanded);
+    toggle.addEventListener("click", () => {
+      setPinned(!menu.classList.contains("is-pinned-expanded"), { persist: true });
+    });
+
+    menu.querySelectorAll(".vs-sidebar-link").forEach((link) => {
+      const labelNode = Array.from(link.children).find((node) => (
+        !node.classList.contains("material-symbols-outlined")
+        && !node.classList.contains("badge")
+        && !node.classList.contains("vs-sidebar-lock")
+      ));
+      const label = String(labelNode?.textContent || "").trim();
+      if (!label) return;
+      link.setAttribute("aria-label", label);
+      link.setAttribute("title", label);
+    });
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initGenerateSidebarRail, { once: true });
+  } else {
+    initGenerateSidebarRail();
+  }
+})();
+</script>
 {% endif %}
 {% if guest_mode %}
 <script>

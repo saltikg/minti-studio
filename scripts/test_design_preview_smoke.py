@@ -34,6 +34,10 @@ TRIM_FOCUSED_SMOKE_DIR = (
     Path(os.environ["TRIM_FOCUSED_SMOKE_DIR"])
     if os.environ.get("TRIM_FOCUSED_SMOKE_DIR") else None
 )
+GENERATE_LAYOUT_SMOKE_DIR = (
+    Path(os.environ["GENERATE_LAYOUT_SMOKE_DIR"])
+    if os.environ.get("GENERATE_LAYOUT_SMOKE_DIR") else None
+)
 
 
 @contextmanager
@@ -705,6 +709,164 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
     _print_pass(
         variant,
         "saved hook trim is focused/compact, scrolls to kept text, and unchanged save preserves the plan",
+    )
+
+
+def _generate_layout_metrics(page: Page, tab: str) -> dict:
+    return page.evaluate(
+        """tab => {
+          const rect = node => {
+            const value = node?.getBoundingClientRect();
+            return value ? {
+              left: value.left,
+              right: value.right,
+              top: value.top,
+              bottom: value.bottom,
+              width: value.width,
+              height: value.height,
+            } : null;
+          };
+          const sidebar = document.querySelector('.vs-layout > .row > aside');
+          const menu = sidebar?.querySelector('.vs-sidebar-menu');
+          const main = document.querySelector('.vs-layout > .row > main.vs-content');
+          const workbench = document.querySelector('[data-generate-v2-layout]');
+          const right = document.querySelector(`[data-generate-v2-right="${tab}"].is-active`);
+          const left = document.querySelector(
+            `[data-generate-v2-panel="${tab}"].is-active`,
+          );
+          const media = tab === 'shorts'
+            ? document.querySelector('#generate-v2-selected-clip-mount .clip-card-media')
+            : document.querySelector('[data-generate-v2-right="transcript"] [data-generate-v2-source-player-card]');
+          const links = Array.from(menu?.querySelectorAll('.vs-sidebar-link') || []);
+          const rightRect = rect(right);
+          const leftRect = rect(left);
+          return {
+            viewportWidth: window.innerWidth,
+            sidebar: rect(sidebar),
+            menu: rect(menu),
+            main: rect(main),
+            workbench: rect(workbench),
+            right: rightRect,
+            left: leftRect,
+            media: rect(media),
+            rightGap: rightRect ? window.innerWidth - rightRect.right : null,
+            leftGap: rightRect && leftRect ? rightRect.left - leftRect.right : null,
+            missingLabels: links.filter(link => !link.getAttribute('aria-label') || !link.getAttribute('title')).length,
+            togglePresent: !!menu?.querySelector('.vs-generate-sidebar-toggle'),
+            hookVisible: !!document.querySelector('#generate-v2-clip-editor-mount [data-clip-trim-hook-block]'),
+            storageKey: menu?.dataset.generateRailStorageKey || '',
+          };
+        }""",
+        tab,
+    )
+
+
+def _assert_generate_layout_widths(
+    page: Page,
+    variant: str,
+    saved_plan: dict,
+    width: int,
+    height: int,
+) -> None:
+    page.evaluate(
+        """async savedPlan => {
+          await window.setGenerateV2ActiveTab('shorts', {
+            persist: false,
+            selectedPlanIndex: String(savedPlan.plan_index),
+          });
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          window.scrollTo(0, 0);
+        }""",
+        saved_plan,
+    )
+    page.wait_for_function(
+        """planIndex => {
+          const active = document.querySelector('[data-generate-v2-right="shorts"].is-active');
+          const form = document.querySelector(`#generate-v2-clip-editor-mount [data-edit-title-time-form][data-plan-index="${planIndex}"]`);
+          return !!active && !!form?.querySelector('[data-clip-trim-hook-block]');
+        }""",
+        arg=str(saved_plan["plan_index"]),
+        timeout=10_000,
+    )
+    page.wait_for_timeout(180)
+    shorts = _generate_layout_metrics(page, "shorts")
+    assert shorts["sidebar"] and abs(shorts["sidebar"]["width"] - 64) <= 1, shorts
+    assert shorts["menu"] and abs(shorts["menu"]["width"] - 64) <= 1, shorts
+    assert shorts["right"] and abs(shorts["right"]["width"] - 380) <= 1, shorts
+    assert shorts["rightGap"] is not None and abs(shorts["rightGap"]) <= 1, shorts
+    assert shorts["leftGap"] is not None and abs(shorts["leftGap"]) <= 1, shorts
+    assert shorts["missingLabels"] == 0, shorts
+    assert shorts["togglePresent"], shorts
+    assert shorts["hookVisible"], shorts
+    assert shorts["storageKey"], shorts
+    assert shorts["media"] and shorts["media"]["width"] >= 340, shorts
+
+    if GENERATE_LAYOUT_SMOKE_DIR:
+        GENERATE_LAYOUT_SMOKE_DIR.mkdir(parents=True, exist_ok=True)
+        page.screenshot(
+            path=str(GENERATE_LAYOUT_SMOKE_DIR / f"your-clips-{width}x{height}.png"),
+            full_page=False,
+        )
+
+    menu = page.locator(".vs-layout > .row > aside .vs-sidebar-menu")
+    before_main_left = shorts["main"]["left"]
+    before_workbench_width = shorts["workbench"]["width"]
+    menu.hover()
+    page.wait_for_timeout(220)
+    expanded = _generate_layout_metrics(page, "shorts")
+    assert expanded["menu"]["width"] >= 230, expanded
+    assert abs(expanded["main"]["left"] - before_main_left) <= 1, expanded
+    assert abs(expanded["workbench"]["width"] - before_workbench_width) <= 1, expanded
+
+    toggle = page.locator(".vs-generate-sidebar-toggle")
+    toggle.click()
+    page.wait_for_timeout(50)
+    stored = page.evaluate(
+        """key => ({
+          value: window.localStorage.getItem(key),
+          pinned: document.querySelector('.vs-sidebar-menu')?.classList.contains('is-pinned-expanded'),
+        })""",
+        shorts["storageKey"],
+    )
+    assert stored == {"value": "expanded", "pinned": True}, stored
+    toggle.click()
+    page.evaluate("() => document.activeElement?.blur()")
+    page.mouse.move(width - 4, height - 4)
+    page.wait_for_timeout(220)
+    stored = page.evaluate(
+        """key => ({
+          value: window.localStorage.getItem(key),
+          pinned: document.querySelector('.vs-sidebar-menu')?.classList.contains('is-pinned-expanded'),
+        })""",
+        shorts["storageKey"],
+    )
+    assert stored == {"value": "collapsed", "pinned": False}, stored
+
+    page.evaluate(
+        """async () => {
+          await window.setGenerateV2ActiveTab('transcript', {persist: false});
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          window.scrollTo(0, 0);
+        }"""
+    )
+    page.wait_for_function(
+        """() => !!document.querySelector('[data-generate-v2-right="transcript"].is-active')""",
+        timeout=10_000,
+    )
+    page.wait_for_timeout(180)
+    transcript = _generate_layout_metrics(page, "transcript")
+    assert transcript["right"] and abs(transcript["right"]["width"] - 380) <= 1, transcript
+    assert transcript["rightGap"] is not None and abs(transcript["rightGap"]) <= 1, transcript
+    assert transcript["leftGap"] is not None and abs(transcript["leftGap"]) <= 1, transcript
+    assert transcript["media"] and transcript["media"]["width"] >= 340, transcript
+    if GENERATE_LAYOUT_SMOKE_DIR:
+        page.screenshot(
+            path=str(GENERATE_LAYOUT_SMOKE_DIR / f"make-a-clip-{width}x{height}.png"),
+            full_page=False,
+        )
+    _print_pass(
+        variant,
+        "generate sidebar is a 64px overlay rail and both preview columns are flush 380px",
     )
 
 
@@ -1628,10 +1790,12 @@ def run(
     hook_only: bool = False,
     trim_hook_only: bool = False,
     trim_focused_only: bool = False,
+    generate_layout_only: bool = False,
     caption_save_only: bool = False,
     allow_customer_scope: bool = False,
     clip_title: str | None = None,
     viewport_width: int | None = None,
+    viewport_height: int | None = None,
 ) -> None:
     app = create_app()
     selected_video, user_id, brand_id = _admin_video_context(
@@ -1640,7 +1804,7 @@ def run(
     )
     saved_hook_plan = (
         _latest_saved_hook_plan(selected_video, clip_title)
-        if hook_only or trim_focused_only else None
+        if hook_only or trim_focused_only or generate_layout_only else None
     )
     client = app.test_client()
     with client.session_transaction(base_url="http://127.0.0.1") as session:
@@ -1654,10 +1818,10 @@ def run(
     with _test_server(app) as base_url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=not headed)
         try:
-            if hook_only or trim_hook_only or trim_focused_only:
+            if hook_only or trim_hook_only or trim_focused_only or generate_layout_only:
                 context = browser.new_context(viewport={
                     "width": viewport_width or (1920 if trim_focused_only else 1280),
-                    "height": 1080 if trim_focused_only else 720,
+                    "height": viewport_height or (1080 if trim_focused_only else 720),
                 })
                 page = None
                 try:
@@ -1670,6 +1834,14 @@ def run(
                         _assert_trim_adds_hook_from_removed_words(page, "trim-hook-only")
                     elif trim_focused_only:
                         _assert_saved_hook_trim_preserves_hook(page, "trim-focused-only", saved_hook_plan)
+                    elif generate_layout_only:
+                        _assert_generate_layout_widths(
+                            page,
+                            "generate-layout-only",
+                            saved_hook_plan,
+                            viewport_width or 1280,
+                            viewport_height or 720,
+                        )
                     else:
                         _assert_make_clip_hook_is_first(page, "hook-only")
                         _assert_saved_hook_trim_preserves_hook(page, "hook-only", saved_hook_plan)
@@ -1678,7 +1850,10 @@ def run(
                     _close_safely(context)
                 label = (
                     "TRIM_HOOK_SMOKE_OK" if trim_hook_only
-                    else ("TRIM_FOCUSED_SMOKE_OK" if trim_focused_only else "HOOK_SMOKE_OK")
+                    else (
+                        "TRIM_FOCUSED_SMOKE_OK" if trim_focused_only
+                        else ("GENERATE_LAYOUT_SMOKE_OK" if generate_layout_only else "HOOK_SMOKE_OK")
+                    )
                 )
                 print(f"{label} video={selected_video} user={user_id} brand={brand_id}")
                 return
@@ -1704,12 +1879,16 @@ def main() -> None:
                         help="Run only the trim-view add-hook/save regression")
     parser.add_argument("--trim-focused-only", action="store_true",
                         help="Run only the saved-hook focused trim-view regression")
+    parser.add_argument("--generate-layout-only", action="store_true",
+                        help="Run only the generate-page sidebar/preview width regression")
     parser.add_argument("--allow-customer-scope", action="store_true",
                         help="Allow an explicit customer video for read-only focused smoke")
     parser.add_argument("--clip-title",
                         help="Select an exact saved clip title for hook/focused smoke")
     parser.add_argument("--viewport-width", type=int,
                         help="Override browser viewport width for focused browser checks")
+    parser.add_argument("--viewport-height", type=int,
+                        help="Override browser viewport height for focused browser checks")
     parser.add_argument("--caption-save-only", action="store_true",
                         help="Run only the auto-layout caption drag/save regression")
     parser.add_argument(
@@ -1721,10 +1900,12 @@ def main() -> None:
     with _hard_timeout(args.timeout_seconds):
         run(args.video_id, args.headed, hook_only=args.hook_only, trim_hook_only=args.trim_hook_only,
             trim_focused_only=args.trim_focused_only,
+            generate_layout_only=args.generate_layout_only,
             caption_save_only=args.caption_save_only,
             allow_customer_scope=args.allow_customer_scope,
             clip_title=args.clip_title,
-            viewport_width=args.viewport_width)
+            viewport_width=args.viewport_width,
+            viewport_height=args.viewport_height)
 
 
 if __name__ == "__main__":

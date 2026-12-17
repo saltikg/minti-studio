@@ -509,7 +509,7 @@
   <meta name="robots" content="noindex, nofollow">
 </head>
 
-<body class="vs-shell vs-app{% if guest_mode %} vs-guest-mode{% endif %}" data-theme="dark">
+<body class="vs-shell vs-app{% if guest_mode %} vs-guest-mode{% endif %}{% block body_class %}{% endblock %}" data-theme="dark">
   {% set vs_sources_owner = vs_current_user and (
     (vs_current_user.get('email') or '')|lower == 'gokhansaltik@gmail.com'
     or 'cevheriden' in ((vs_current_user.get('email') or '')|lower)
