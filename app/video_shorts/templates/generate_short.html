@@ -6896,6 +6896,18 @@
       width: 100%;
       max-width: none;
     }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-card .generate-v2-media-column:not(.is-original-layout) {
+      width: min(calc(var(--generate-v2-preview-video-height, 420px) * 9 / 16), 100%);
+      margin-inline: auto;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-card .generate-v2-media-column:not(.is-original-layout) > video,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-card .generate-v2-media-column:not(.is-original-layout) > .clip-card-placeholder {
+      width: 100%;
+      height: var(--generate-v2-preview-video-height, auto);
+      max-height: none;
+      aspect-ratio: 9 / 16;
+      object-fit: cover;
+    }
     body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .clip-management-panel,
     body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] #clip-pane-list {
       min-height: 0;
@@ -10105,13 +10117,28 @@
     toggle.innerHTML = '<span class="material-symbols-outlined" aria-hidden="true">chevron_right</span>';
     menu.prepend(toggle);
 
-    const setPinned = (expanded, { persist = false } = {}) => {
-      menu.classList.toggle("is-pinned-expanded", expanded);
+    const setTogglePresentation = (expanded) => {
       toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
       toggle.setAttribute("aria-label", expanded ? "Collapse navigation" : "Expand navigation");
-      toggle.setAttribute("title", expanded ? "Collapse navigation" : "Expand navigation");
+      if (expanded) {
+        toggle.removeAttribute("title");
+      } else {
+        toggle.setAttribute("title", "Expand navigation");
+      }
       const icon = toggle.querySelector(".material-symbols-outlined");
       if (icon) icon.textContent = expanded ? "chevron_left" : "chevron_right";
+    };
+
+    const syncTogglePresentation = () => {
+      const visuallyExpanded = menu.classList.contains("is-pinned-expanded")
+        || menu.matches(":hover")
+        || menu.matches(":focus-within");
+      setTogglePresentation(visuallyExpanded);
+    };
+
+    const setPinned = (expanded, { persist = false } = {}) => {
+      menu.classList.toggle("is-pinned-expanded", expanded);
+      syncTogglePresentation();
       if (persist) {
         try {
           window.localStorage.setItem(storageKey, expanded ? "expanded" : "collapsed");
@@ -10127,6 +10154,10 @@
     toggle.addEventListener("click", () => {
       setPinned(!menu.classList.contains("is-pinned-expanded"), { persist: true });
     });
+    menu.addEventListener("pointerenter", syncTogglePresentation);
+    menu.addEventListener("pointerleave", () => window.requestAnimationFrame(syncTogglePresentation));
+    menu.addEventListener("focusin", syncTogglePresentation);
+    menu.addEventListener("focusout", () => window.requestAnimationFrame(syncTogglePresentation));
 
     menu.querySelectorAll(".vs-sidebar-link").forEach((link) => {
       const labelNode = Array.from(link.children).find((node) => (
@@ -13486,6 +13517,7 @@ const arrangeGenerateV2PreviewCard = (card) => {
       }
       const visibleActions = Array.from(mediaActions.querySelectorAll(".btn")).filter((button) => !button.hidden);
       mediaActions.style.setProperty("--generate-v2-action-count", String(Math.max(1, visibleActions.length)));
+      syncGenerateV2PreviewMediaFit();
     };
     syncActionWidth();
     setTimeout(syncActionWidth, 0);
@@ -14180,6 +14212,48 @@ const getGenerateV2FallbackPlanIndex = () => {
   return rendered?.dataset.planIndex || railItems[0]?.dataset.planIndex || "";
 };
 
+let generateV2PreviewFitFrame = 0;
+const syncGenerateV2PreviewMediaFit = () => {
+  window.cancelAnimationFrame(generateV2PreviewFitFrame);
+  generateV2PreviewFitFrame = window.requestAnimationFrame(() => {
+    const root = getGenerateV2Root();
+    const rightCard = root?.querySelector(
+      '[data-generate-v2-right="shorts"] .generate-v2-right-card',
+    );
+    const mediaColumn = rightCard?.querySelector(
+      '#generate-v2-selected-clip-mount .generate-v2-media-column:not(.is-original-layout)',
+    );
+    const media = mediaColumn?.querySelector(':scope > video, :scope > .clip-card-placeholder');
+    if (!root || !rightCard || !mediaColumn || !media) {
+      return;
+    }
+    if (!window.matchMedia?.('(min-width: 1024px)').matches || rightCard.offsetParent === null) {
+      mediaColumn.style.removeProperty('--generate-v2-preview-video-height');
+      return;
+    }
+
+    // Measure at the natural 9:16 size first, then subtract the exact overflow
+    // created by Schedule, the action row, margins, and panel padding.
+    mediaColumn.style.removeProperty('--generate-v2-preview-video-height');
+    window.requestAnimationFrame(() => {
+      const naturalHeight = media.getBoundingClientRect().height;
+      if (!(naturalHeight > 0) || !(rightCard.clientHeight > 0)) {
+        return;
+      }
+      const overflow = Math.max(0, rightCard.scrollHeight - rightCard.clientHeight);
+      const targetHeight = Math.max(120, Math.floor(naturalHeight - overflow - 1));
+      mediaColumn.style.setProperty('--generate-v2-preview-video-height', `${targetHeight}px`);
+      window.requestAnimationFrame(() => {
+        const remainingOverflow = Math.max(0, rightCard.scrollHeight - rightCard.clientHeight);
+        if (remainingOverflow > 0) {
+          const correctedHeight = Math.max(120, Math.floor(targetHeight - remainingOverflow - 1));
+          mediaColumn.style.setProperty('--generate-v2-preview-video-height', `${correctedHeight}px`);
+        }
+      });
+    });
+  });
+};
+
 const syncGenerateV2WorkbenchHeight = () => {
   const root = getGenerateV2Root();
   const layout = root?.querySelector("[data-generate-v2-layout]");
@@ -14210,6 +14284,7 @@ const syncGenerateV2WorkbenchHeight = () => {
   if (targetHeights.length) {
     root.style.setProperty("--generate-v2-transcript-card-max-height", `${Math.min(...targetHeights)}px`);
   }
+  syncGenerateV2PreviewMediaFit();
 };
 
 const initGenerateV2LazyThumbnails = (scope = document) => {

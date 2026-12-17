@@ -236,8 +236,18 @@ def _ensure_smoke_active_clip(page: Page) -> str:
             card.dataset.status = 'created';
             card.innerHTML = `
               <input type="hidden" name="plan_index" value="smoke-preview">
-              <div class="clip-card-media"><div class="generate-v2-media-column">
-                <video src="/smoke-preview.mp4" muted></video>
+              <div class="clip-card-body"><div class="clip-card-media">
+                <div class="generate-v2-media-shell"><div class="generate-v2-media-column">
+                  <video src="/smoke-preview.mp4" muted></video>
+                  <div class="generate-v2-schedule-row">
+                    <button type="button" class="btn btn-sm generate-v2-tile generate-v2-schedule-primary">Schedule</button>
+                  </div>
+                  <div class="clip-card-media-actions generate-v2-primary-actions">
+                    <button type="button" class="btn btn-sm generate-v2-tile">Open</button>
+                    <button type="button" class="btn btn-sm generate-v2-tile">Download</button>
+                    <button type="button" class="btn btn-sm generate-v2-tile">Cover</button>
+                  </div>
+                </div></div>
               </div></div>`;
             repository.appendChild(card);
             if (rail && !rail.querySelector("[data-plan-index='smoke-preview']")) {
@@ -738,6 +748,13 @@ def _generate_layout_metrics(page: Page, tab: str) -> dict:
             ? (document.querySelector('#generate-v2-selected-clip-mount .clip-card-media')
               || document.querySelector('[data-generate-v2-right="shorts"] .generate-v2-media-column'))
             : document.querySelector('[data-generate-v2-right="transcript"] [data-generate-v2-source-player-card]');
+          const mediaVisual = tab === 'shorts'
+            ? document.querySelector('[data-generate-v2-right="shorts"] .generate-v2-media-column > video')
+            : document.querySelector('[data-generate-v2-right="transcript"] .trs-player-frame');
+          const rightCard = right?.querySelector('.generate-v2-right-card');
+          const schedule = right?.querySelector('.generate-v2-schedule-row');
+          const actions = right?.querySelector('.generate-v2-primary-actions');
+          const toggle = menu?.querySelector('.vs-generate-sidebar-toggle');
           const links = Array.from(menu?.querySelectorAll('.vs-sidebar-link') || []);
           const rightRect = rect(right);
           const leftRect = rect(left);
@@ -750,10 +767,18 @@ def _generate_layout_metrics(page: Page, tab: str) -> dict:
             right: rightRect,
             left: leftRect,
             media: rect(media),
+            mediaVisual: rect(mediaVisual),
+            schedule: rect(schedule),
+            actions: rect(actions),
+            rightCard: rect(rightCard),
+            rightOverflow: rightCard ? rightCard.scrollHeight - rightCard.clientHeight : null,
             rightGap: rightRect ? window.innerWidth - rightRect.right : null,
             leftGap: rightRect && leftRect ? rightRect.left - leftRect.right : null,
             missingLabels: links.filter(link => !link.getAttribute('aria-label') || !link.getAttribute('title')).length,
             togglePresent: !!menu?.querySelector('.vs-generate-sidebar-toggle'),
+            toggleIcon: toggle?.querySelector('.material-symbols-outlined')?.textContent?.trim() || '',
+            toggleLabel: toggle?.getAttribute('aria-label') || '',
+            toggleTitle: toggle?.getAttribute('title'),
             hookVisible: !!document.querySelector('#generate-v2-clip-editor-mount [data-clip-trim-hook-block]'),
             storageKey: menu?.dataset.generateRailStorageKey || '',
           };
@@ -854,6 +879,13 @@ def _assert_generate_layout_widths(
     assert shorts["hookVisible"], shorts
     assert shorts["storageKey"], shorts
     assert shorts["media"] and shorts["media"]["width"] >= 340, shorts
+    assert shorts["mediaVisual"], shorts
+    assert abs(
+        shorts["mediaVisual"]["width"] / shorts["mediaVisual"]["height"] - 9 / 16
+    ) <= 0.01, shorts
+    assert shorts["rightOverflow"] is not None and shorts["rightOverflow"] <= 1, shorts
+    assert shorts["schedule"] and shorts["actions"] and shorts["rightCard"], shorts
+    assert shorts["actions"]["bottom"] <= shorts["rightCard"]["bottom"] + 1, shorts
 
     if GENERATE_LAYOUT_SMOKE_DIR:
         GENERATE_LAYOUT_SMOKE_DIR.mkdir(parents=True, exist_ok=True)
@@ -871,6 +903,14 @@ def _assert_generate_layout_widths(
     assert expanded["menu"]["width"] >= 230, expanded
     assert abs(expanded["main"]["left"] - before_main_left) <= 1, expanded
     assert abs(expanded["workbench"]["width"] - before_workbench_width) <= 1, expanded
+    assert expanded["toggleIcon"] == "chevron_left", expanded
+    assert expanded["toggleLabel"] == "Collapse navigation", expanded
+    assert expanded["toggleTitle"] is None, expanded
+    if GENERATE_LAYOUT_SMOKE_DIR:
+        page.screenshot(
+            path=str(GENERATE_LAYOUT_SMOKE_DIR / f"sidebar-expanded-{width}x{height}.png"),
+            full_page=False,
+        )
 
     toggle = page.locator(".vs-generate-sidebar-toggle")
     toggle.click()
@@ -895,6 +935,10 @@ def _assert_generate_layout_widths(
         shorts["storageKey"],
     )
     assert stored == {"value": "collapsed", "pinned": False}, stored
+    collapsed = _generate_layout_metrics(page, "shorts")
+    assert collapsed["toggleIcon"] == "chevron_right", collapsed
+    assert collapsed["toggleLabel"] == "Expand navigation", collapsed
+    assert collapsed["toggleTitle"] == "Expand navigation", collapsed
 
     page.evaluate(
         """async () => {
@@ -920,7 +964,7 @@ def _assert_generate_layout_widths(
         )
     _print_pass(
         variant,
-        "generate sidebar is a 64px overlay rail and both preview columns are flush 380px",
+        "preview actions fit the viewport and the 64px rail toggle matches its visible state",
     )
 
 
