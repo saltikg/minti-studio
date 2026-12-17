@@ -768,14 +768,28 @@ def _assert_generate_layout_widths(
     width: int,
     height: int,
 ) -> None:
-    page.evaluate(
+    mounted_plan_index = page.evaluate(
         """async savedPlan => {
+          const savedHook = (savedPlan.ranges || []).find(part => part?.role === 'hook');
+          const forms = Array.from(document.querySelectorAll('[data-edit-title-time-form]'));
+          const matchingForm = forms.find(form => {
+            try {
+              return JSON.parse(form.dataset.initialKeepRanges || '[]')
+                .some(part => part?.role === 'hook'
+                  && Number(part.start_word_index) === Number(savedHook?.start_word_index)
+                  && Number(part.end_word_index) === Number(savedHook?.end_word_index));
+            } catch (_) {
+              return false;
+            }
+          });
+          const planIndex = String(matchingForm?.dataset.planIndex || savedPlan.plan_index);
           await window.setGenerateV2ActiveTab('shorts', {
             persist: false,
-            selectedPlanIndex: String(savedPlan.plan_index),
+            selectedPlanIndex: planIndex,
           });
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           window.scrollTo(0, 0);
+          return planIndex;
         }""",
         saved_plan,
     )
@@ -785,7 +799,7 @@ def _assert_generate_layout_widths(
           const form = document.querySelector(`#generate-v2-clip-editor-mount [data-edit-title-time-form][data-plan-index="${planIndex}"]`);
           return !!active && !!form?.querySelector('[data-clip-trim-hook-block]');
         }""",
-        arg=str(saved_plan["plan_index"]),
+        arg=mounted_plan_index,
         timeout=10_000,
     )
     page.wait_for_timeout(180)
