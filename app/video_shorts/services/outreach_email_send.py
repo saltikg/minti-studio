@@ -204,6 +204,63 @@ def _outreach_utm_campaign(conn, *, lead_id: object, stage: object) -> str:
     return f"outreach-{normalized_stage}"
 
 
+def load_share_token_outreach_attribution(
+    conn,
+    *,
+    share_link_id: object,
+    lead_id: object,
+) -> dict[str, object]:
+    """Resolve canonical outreach attribution from the share token's database row."""
+    clean_share_link_id = str(share_link_id or "").strip()
+    clean_lead_id = str(lead_id or "").strip()
+    sequence_number = 1
+    stage = "first"
+    schedule_id: int | None = None
+    mailbox = ""
+    if clean_share_link_id and table_columns(conn, "outreach_scheduled_emails"):
+        row = conn.execute(
+            """
+            SELECT id,
+                   COALESCE(sequence_number, CASE WHEN lower(stage) = 'first' THEN 1 ELSE 2 END),
+                   stage
+            FROM outreach_scheduled_emails
+            WHERE CAST(share_link_id AS VARCHAR) = ?
+              AND status IN ('sent', 'processing', 'scheduled', 'held')
+            ORDER BY CASE status WHEN 'sent' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END,
+                     COALESCE(sent_at, scheduled_at, created_at) DESC NULLS LAST,
+                     id DESC
+            LIMIT 1
+            """,
+            [clean_share_link_id],
+        ).fetchone()
+        if row:
+            schedule_id = int(row[0])
+            sequence_number = _normalize_outreach_sequence_number(row[1], stage=row[2])
+            stage = "first" if sequence_number == 1 else "followup"
+    share_columns = table_columns(conn, "short_share_links") if clean_share_link_id else set()
+    if clean_share_link_id and "outreach_sending_mailbox" in share_columns:
+        row = conn.execute(
+            "SELECT COALESCE(NULLIF(trim(outreach_sending_mailbox), ''), '') FROM short_share_links WHERE CAST(id AS VARCHAR) = ? LIMIT 1",
+            [clean_share_link_id],
+        ).fetchone()
+        mailbox = str(row[0] or "").strip().lower() if row else ""
+    attribution: dict[str, object] = {
+        "utm_source": "outreach",
+        "utm_medium": "email",
+        "utm_campaign": _outreach_utm_campaign(conn, lead_id=clean_lead_id, stage=stage),
+        "outreach_sequence_number": sequence_number,
+        "outreach_step": f"S{sequence_number}",
+        "outreach_stage": stage,
+    }
+    if clean_lead_id:
+        attribution["autopilot_lead_id"] = clean_lead_id
+    if schedule_id is not None:
+        attribution["outreach_schedule_id"] = schedule_id
+    if mailbox:
+        attribution["outreach_sending_mailbox"] = mailbox
+    return attribution
+
+
 def _generated_count_for_share_link(conn, *, share_link_id: int, lead_id: object) -> int:
     """Return the same total count shown on the recipient watch page."""
     clean_lead_id = str(lead_id or "").strip()
@@ -927,7 +984,12 @@ def _scheduled_outreach_render_row(conn, schedule_id: int) -> Any:
     ).fetchone()
 
 
-def materialize_scheduled_outreach_render(conn, *, schedule_id: int) -> dict[str, Any]:
+def materialize_scheduled_outreach_render(
+    conn,
+    *,
+    schedule_id: int,
+    force: bool = False,
+) -> dict[str, Any]:
     """Freeze one scheduled email's complete render before it can be sent."""
     ensure_outreach_scheduled_email_schema(conn)
     row = _scheduled_outreach_render_row(conn, schedule_id)
@@ -938,7 +1000,9 @@ def materialize_scheduled_outreach_render(conn, *, schedule_id: int) -> dict[str
         "SELECT COALESCE(NULLIF(trim(s1_template), ''), 'standard') FROM short_share_links WHERE id = ? LIMIT 1",
         [int(row[1])],
     ).fetchone()
-    render_s1_template = normalize_s1_template(share_template_row[0] if share_template_row else row[5])
+    render_s1_template = normalize_s1_template(
+        row[5] if force else (share_template_row[0] if share_template_row else row[5])
+    )
     rendered = render_share_link_outreach_email(
         conn,
         int(row[1]),
@@ -949,7 +1013,7 @@ def materialize_scheduled_outreach_render(conn, *, schedule_id: int) -> dict[str
         variant_ids_override=row[8],
     )
     stored_complete = all(str(value or "").strip() for value in (row[9], row[10], row[11]))
-    if stored_complete:
+    if stored_complete and not force:
         rendered["email"] = {
             **rendered["email"],
             "key": str(row[6] or rendered["email"].get("key") or ""),
@@ -966,8 +1030,8 @@ def materialize_scheduled_outreach_render(conn, *, schedule_id: int) -> dict[str
     resolved_template = render_s1_template
     if sequence_number == 1 and rendered_email.get("key") != "SHORTS_POSTER_EN":
         resolved_template = S1_TEMPLATE_STANDARD
-    subject_id = str(rendered_email.get("subject_id") or "")
-    variant_ids = str(rendered_email.get("variant_ids") or "")
+    subject_id = str(row[7] or "") if force else str(rendered_email.get("subject_id") or "")
+    variant_ids = str(row[8] or "") if force else str(rendered_email.get("variant_ids") or "")
     conn.execute(
         """
         UPDATE outreach_scheduled_emails

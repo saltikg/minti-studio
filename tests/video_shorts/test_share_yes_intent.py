@@ -80,6 +80,38 @@ def test_first_yes_sends_once_and_cancels_followups(monkeypatch, app):
     assert len(emailed) == 1
 
 
+def test_view_uses_server_side_token_attribution(monkeypatch, app):
+    recorded = []
+    expected = {
+        "utm_source": "outreach",
+        "utm_medium": "email",
+        "utm_campaign": "physical-therapy",
+        "autopilot_lead_id": "lead-1",
+        "outreach_sequence_number": 2,
+        "outreach_step": "S2",
+        "outreach_schedule_id": 88,
+    }
+    monkeypatch.setattr(generation, "check_rate_limits", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+    monkeypatch.setattr(generation, "load_share_token_outreach_attribution", lambda *_args, **_kwargs: expected)
+    monkeypatch.setattr(generation, "_is_share_watch_internal_request", lambda: False)
+    monkeypatch.setattr(generation, "track_event", lambda *args, **kwargs: recorded.append((args, kwargs)) or True)
+
+    with app.test_request_context(
+        "/w/test-token/event",
+        method="POST",
+        json={"type": "view", "device_type": "mobile"},
+        headers={"User-Agent": "Browser"},
+    ):
+        response = generation._handle_public_short_watch_event("test-token")
+
+    assert response == ("", 204)
+    metadata = recorded[0][1]["metadata"]
+    assert all(metadata[key] == value for key, value in expected.items())
+    assert metadata["share_link_id"] == "423"
+
+
 def test_duplicate_yes_does_not_send_or_cancel(monkeypatch, app):
     monkeypatch.setattr(generation, "track_event", lambda *_args, **_kwargs: pytest.fail("duplicate recorded"))
     monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: pytest.fail("duplicate cancelled"))

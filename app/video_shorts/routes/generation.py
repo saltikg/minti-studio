@@ -244,6 +244,7 @@ from app.video_shorts.services.outreach_email_send import (
     ensure_outreach_scheduled_email_schema,
     is_outreach_send_day,
     is_recipient_declined,
+    load_share_token_outreach_attribution,
     load_frozen_scheduled_outreach_render,
     outreach_daily_new_cap,
     render_share_link_outreach_email,
@@ -18182,6 +18183,7 @@ def _handle_public_short_watch_event(token: str):
     if event_type not in {"view", "play", "cta_click", "watch_progress", "yes_intent", "video_loaded", "video_error"}:
         return ("", 204)
 
+    token_attribution: dict[str, object] = {}
     conn = get_db_readonly()
     try:
         row = _load_shared_short_row(conn, token)
@@ -18206,6 +18208,12 @@ def _handle_public_short_watch_event(token: str):
                         [share_link_id],
                     ).fetchone()
                 )
+        if row and row.get("share_link_id"):
+            token_attribution = load_share_token_outreach_attribution(
+                conn,
+                share_link_id=row.get("share_link_id"),
+                lead_id=row.get("autopilot_lead_id"),
+            )
     finally:
         conn.close()
 
@@ -18221,6 +18229,7 @@ def _handle_public_short_watch_event(token: str):
         "token_source": row["token_source"],
         "is_internal": is_internal,
         "is_bot": is_bot,
+        **token_attribution,
     }
     device_type = _normalize_share_watch_device_type(payload.get("device_type"))
     if device_type:

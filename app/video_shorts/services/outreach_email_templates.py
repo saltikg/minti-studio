@@ -79,7 +79,7 @@ FIRST_OUTREACH_OPEN_BLOCKS = {
 }
 FIRST_OUTREACH_LINK_BLOCKS = {
     "L1": "Here's the first one: {short_title}\n{link}",
-    "L2": "Take a look at the first one: {short_title}\n{link}",
+    "L2": "Here's the first one: {short_title}\n{link}",
 }
 FIRST_OUTREACH_WHAT_BLOCKS = {
     "W1": "Making Shorts takes hours most creators don't have. We pick the best moments from your long videos and edit them into ready-to-post Shorts every month.",
@@ -359,6 +359,36 @@ def add_outreach_utms_to_text(text: object, *, campaign: object) -> str:
     return _MINTISTUDIO_URL_RE.sub(replace, str(text or ""))
 
 
+def clean_outreach_share_url(url: object) -> str:
+    """Remove tracking query keys from /w/ links while preserving other parameters."""
+    clean_url = str(url or "").strip()
+    parsed = urlsplit(clean_url)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return clean_url
+    if (parsed.hostname or "").lower() not in {"mintistudio.com", "www.mintistudio.com"}:
+        return clean_url
+    if not parsed.path.startswith("/w/"):
+        return clean_url
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in {"utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"}
+    ]
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
+
+
+def clean_outreach_share_links_in_text(text: object) -> str:
+    def replace(match: re.Match[str]) -> str:
+        raw_url = match.group(0)
+        trailing = ""
+        while raw_url and raw_url[-1] in ".,;:!?)":
+            trailing = raw_url[-1] + trailing
+            raw_url = raw_url[:-1]
+        return clean_outreach_share_url(raw_url) + trailing
+
+    return _MINTISTUDIO_URL_RE.sub(replace, str(text or ""))
+
+
 def outreach_greeting_name(recipient_name: object, *, language: object = "EN") -> str:
     """Return a safe first name for outreach greetings, or a generic fallback."""
     normalized_language = normalize_outreach_template_language(language)
@@ -479,17 +509,34 @@ def _normalize_template_spacing(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", str(text or "")).strip()
 
 
-def _simple_html_email(*, subject: str, body_text: str) -> str:
+def _simple_html_email(
+    *,
+    subject: str,
+    body_text: str,
+    share_link_url: str = "",
+    share_link_label: str = "",
+) -> str:
     paragraphs = []
+    clean_share_url = clean_outreach_share_url(share_link_url)
+    escaped_share_url = html.escape(clean_share_url, quote=True)
+    share_anchor = (
+        f'<a href="{escaped_share_url}">{html.escape(share_link_label)}</a>'
+        if clean_share_url and share_link_label
+        else ""
+    )
     for block in body_text.split("\n\n"):
         escaped_lines = []
         for line in str(block or "").split("\n"):
             raw_line = line.strip()
-            if raw_line.startswith(("http://", "https://")):
+            escaped_line = html.escape(line)
+            if share_anchor and clean_share_url in line:
+                escaped_line = escaped_line.replace(escaped_share_url, share_anchor)
+                escaped_lines.append(escaped_line)
+            elif raw_line.startswith(("http://", "https://")):
                 safe_url = html.escape(raw_line, quote=True)
                 escaped_lines.append(f'<a href="{safe_url}">{safe_url}</a>')
             else:
-                escaped_lines.append(html.escape(line))
+                escaped_lines.append(escaped_line)
         escaped = "<br>".join(escaped_lines)
         paragraphs.append(f"<p>{escaped}</p>")
     return "\n".join(paragraphs)
@@ -497,13 +544,21 @@ def _simple_html_email(*, subject: str, body_text: str) -> str:
 
 def _finalize_outreach_email(rendered: dict[str, str], *, utm_campaign: object) -> dict[str, str]:
     finalized = dict(rendered)
-    finalized["text"] = add_outreach_utms_to_text(
-        finalized.get("text", ""),
-        campaign=utm_campaign,
+    finalized["text"] = clean_outreach_share_links_in_text(finalized.get("text", ""))
+    share_match = next(
+        (
+            match.group(0).rstrip(".,;:!?)")
+            for match in _MINTISTUDIO_URL_RE.finditer(finalized["text"])
+            if urlsplit(match.group(0).rstrip(".,;:!?)")).path.startswith("/w/")
+        ),
+        "",
     )
+    link_label = "Watch the Short →" if finalized.get("stage") == "first" else "See your Shorts →"
     finalized["html"] = _simple_html_email(
         subject=finalized.get("subject", ""),
         body_text=finalized["text"],
+        share_link_url=share_match,
+        share_link_label=link_label,
     )
     return finalized
 
@@ -512,10 +567,14 @@ def shorten_outreach_video_title(value: object, *, max_chars: int = 40) -> str:
     title = re.sub(r"\s+", " ", str(value or "")).strip() or "your video"
     if len(title) <= max_chars:
         return title
-    prefix = title[: max_chars - 1].rstrip()
-    if " " in prefix:
+    cut_at = max_chars - 1
+    prefix = title[:cut_at].rstrip()
+    cut_mid_word = bool(prefix and cut_at < len(title) and prefix[-1].isalnum() and title[cut_at].isalnum())
+    if cut_mid_word and " " in prefix:
         prefix = prefix.rsplit(" ", 1)[0].rstrip()
-    return f"{prefix or title[: max_chars - 1].rstrip()}…"
+    prefix = re.sub(r"[\s:\-–—|,;]+$", "", prefix)
+    fallback = re.sub(r"[\s:\-–—|,;]+$", "", title[: max_chars - 1].rstrip())
+    return f"{prefix or fallback}…"
 
 
 def _first_outreach_variant_selection(
@@ -682,7 +741,8 @@ def _followup_one_subject(video_title: str) -> str:
     max_title_length = 80 - len(prefix) - len(suffix)
     subject_title = video_title
     if len(subject_title) > max_title_length:
-        subject_title = f"{subject_title[: max_title_length - 1].rstrip()}…"
+        truncated = re.sub(r"[\s:\-–—|,;]+$", "", subject_title[: max_title_length - 1].rstrip())
+        subject_title = f"{truncated}…"
     return f"{prefix}{subject_title}{suffix}"
 
 

@@ -179,6 +179,18 @@ def test_schedule_snapshots_share_link_s1_template_and_frozen_render(monkeypatch
     assert preview["email"]["subject"] == "Your next Shorts, already edited"
     assert preview["email"]["text"] == "Frozen text"
 
+    outreach_email_send.materialize_scheduled_outreach_render(conn, schedule_id=scheduled["id"], force=True)
+    rerendered = conn.execute(
+        "SELECT subject_id, variant_ids, rendered_subject, rendered_text FROM outreach_scheduled_emails WHERE id=?",
+        [scheduled["id"]],
+    ).fetchone()
+    assert rerendered == (
+        "SP3",
+        "SP3/PO2/L1/PW2/PC2",
+        "A different live preview",
+        "Different live text",
+    )
+
 
 def test_followups_are_due_after_business_days_in_pacific_time():
     s1_sent = _utc_from_pt(2026, 12, 3, 10, 17)  # Thursday

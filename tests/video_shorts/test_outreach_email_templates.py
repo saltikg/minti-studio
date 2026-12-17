@@ -38,12 +38,11 @@ def test_first_en_variants_have_exactly_one_link_and_requested_copy():
     assert rendered["text"].count(niche_line) == 1
     assert rendered["text"].index("Not just an AI clipping tool") < rendered["text"].index(niche_line)
     assert rendered["text"].index(niche_line) < rendered["text"].index("Want the rest?")
-    tracked_link = (
-        "https://mintistudio.com/w/test?utm_source=outreach&amp;utm_medium=email&amp;"
-        "utm_campaign=outreach"
-    )
-    assert rendered["text"].count("https://mintistudio.com/w/test?") == 1
-    assert rendered["html"].count(f'href="{tracked_link}"') == 1
+    assert rendered["text"].count("https://mintistudio.com/w/test") == 1
+    assert "utm_" not in rendered["text"]
+    assert rendered["html"].count('href="https://mintistudio.com/w/test"') == 1
+    assert ">Watch the Short →</a>" in rendered["html"]
+    assert ">https://mintistudio.com/w/test</a>" not in rendered["html"]
     assert "123 Test Street\n\nNot interested?" in rendered["text"]
 
 
@@ -117,6 +116,32 @@ def test_first_en_title_shortening_uses_word_boundary():
     assert not shortened[:-1].endswith("conte")
 
 
+def test_title_shortening_strips_separator_before_ellipsis():
+    shortened = shorten_outreach_video_title(
+        "From Performing to Purpose: A complete guide for thoughtful creators",
+        max_chars=28,
+    )
+
+    assert shortened == "From Performing to Purpose…"
+
+
+def test_old_utm_share_url_renders_as_clean_plain_and_anchored_html():
+    rendered = render_first_outreach_email_variant(
+        recipient_name="Alex",
+        share_url=(
+            "https://mintistudio.com/w/test-token?utm_source=outreach&"
+            "utm_medium=email&utm_campaign=legacy"
+        ),
+        video_title="A useful webinar",
+        short_title="A useful Short",
+        variant_ids="S1/O1/L1/W1/C1",
+    )
+
+    assert "https://mintistudio.com/w/test-token" in rendered["text"]
+    assert "utm_" not in rendered["text"]
+    assert 'href="https://mintistudio.com/w/test-token">Watch the Short →</a>' in rendered["html"]
+
+
 def test_first_en_without_postal_address_places_footer_after_signature():
     rendered = render_first_outreach_email_variant(
         recipient_name="Alex",
@@ -184,7 +209,8 @@ def test_shorts_poster_first_email_supports_each_requested_block_combo():
     assert second["variant_ids"] == "SP3/PO2/L1/PW2/PC2"
     assert "instead of pitching you on them" in second["text"]
     assert "Most creators who post Shorts regularly" in second["text"]
-    assert second["text"].count("https://mintistudio.com/w/test?") == 1
+    assert second["text"].count("https://mintistudio.com/w/test") == 1
+    assert "utm_" not in second["text"]
 
 
 def test_shorts_poster_missing_safe_name_never_uses_sp2():
@@ -241,6 +267,8 @@ def test_bucket_followup_en_day_three_uses_service_copy():
     assert "We make Shorts for long-form creators every week" in rendered["text"]
     assert "free tool" not in rendered["text"]
     assert "youtube-to-shorts" not in rendered["text"]
+    assert "utm_" not in rendered["text"]
+    assert 'href="https://mintistudio.com/w/test">See your Shorts →</a>' in rendered["html"]
 
 
 def test_bucket_followup_en_sequence_three_uses_niche_copy():
