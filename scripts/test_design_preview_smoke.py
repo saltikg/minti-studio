@@ -812,7 +812,11 @@ def _assert_generate_layout_widths(
             document.body.appendChild(matchingForm);
             initGenerateV2ClipTitleTimeEditors();
           }
-          mountGenerateV2ClipEditor(planIndex);
+          const editorMount = document.getElementById('generate-v2-clip-editor-mount');
+          if (editorMount && !editorMount.contains(matchingForm)) {
+            editorMount.replaceChildren(matchingForm);
+          }
+          renderClipTextTrimEditor(matchingForm);
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           window.scrollTo(0, 0);
           return planIndex;
