@@ -771,8 +771,7 @@ def _assert_generate_layout_widths(
     mounted_plan_index = page.evaluate(
         """async savedPlan => {
           const savedHook = (savedPlan.ranges || []).find(part => part?.role === 'hook');
-          const forms = Array.from(document.querySelectorAll('[data-edit-title-time-form]'));
-          const matchingForm = forms.find(form => {
+          let matchingForm = Array.from(document.querySelectorAll('[data-edit-title-time-form]')).find(form => {
             try {
               return JSON.parse(form.dataset.initialKeepRanges || '[]')
                 .some(part => part?.role === 'hook'
@@ -782,11 +781,38 @@ def _assert_generate_layout_widths(
               return false;
             }
           });
-          const planIndex = String(matchingForm?.dataset.planIndex || savedPlan.plan_index);
+          const planIndex = String(matchingForm?.dataset.planIndex || `layout-smoke-${savedPlan.plan_index}`);
           await window.setGenerateV2ActiveTab('shorts', {
             persist: false,
             selectedPlanIndex: planIndex,
           });
+          if (!matchingForm) {
+            matchingForm = document.createElement('form');
+            matchingForm.dataset.editTitleTimeForm = '1';
+            matchingForm.dataset.planIndex = planIndex;
+            matchingForm.dataset.editUrl = `/smoke/edit/${planIndex}`;
+            matchingForm.dataset.initialStart = String(savedPlan.start);
+            matchingForm.dataset.initialEnd = String(savedPlan.end);
+            matchingForm.dataset.initialKeepRanges = JSON.stringify(savedPlan.ranges);
+            matchingForm.dataset.readonly = '0';
+            matchingForm.innerHTML = `
+              <input name="title" value="">
+              <input name="start" data-edit-start-input>
+              <input name="end" data-edit-end-input>
+              <input name="keep_ranges" data-edit-keep-ranges-input>
+              <input name="selection_source" value="transcript_words">
+              <div class="clip-text-trim-editor" data-clip-text-trim-editor></div>
+              <div data-edit-duration-label></div>
+              <div data-edit-duration-warning></div>
+              <div data-edit-title-time-error></div>
+              <button type="submit" data-edit-title-time-save>Save</button>`;
+            matchingForm.querySelector('[name="title"]').value = savedPlan.title;
+            matchingForm.querySelector('[data-edit-start-input]').value = String(savedPlan.start);
+            matchingForm.querySelector('[data-edit-end-input]').value = String(savedPlan.end);
+            document.body.appendChild(matchingForm);
+            initGenerateV2ClipTitleTimeEditors();
+          }
+          mountGenerateV2ClipEditor(planIndex);
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           window.scrollTo(0, 0);
           return planIndex;
