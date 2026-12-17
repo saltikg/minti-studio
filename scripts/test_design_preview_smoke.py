@@ -822,6 +822,7 @@ def _assert_generate_layout_widths(
           if (editorMount && !editorMount.contains(matchingForm)) {
             editorMount.replaceChildren(matchingForm);
           }
+          document.getElementById('generate-v2-clip-editor-empty')?.classList.add('d-none');
           renderClipTextTrimEditor(matchingForm);
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           window.scrollTo(0, 0);
