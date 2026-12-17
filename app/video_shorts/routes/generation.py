@@ -10,6 +10,7 @@ from app.video_shorts.services.outreach_category_policy import (
 import json
 import io
 import csv
+import logging
 from app.video_shorts.services import tenant_media
 from app.video_shorts.services import overlay_assets
 import errno
@@ -35,7 +36,7 @@ from uuid import uuid4
 
 from google.auth.exceptions import RefreshError
 
-from flask import abort, current_app, flash, g, has_request_context, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import abort, current_app, flash, g, has_app_context, has_request_context, jsonify, redirect, render_template, request, send_file, session, url_for
 from markupsafe import Markup, escape
 import requests
 from werkzeug.exceptions import HTTPException
@@ -361,6 +362,12 @@ from app.video_shorts.services.description_prompt_settings import (
     load_description_mode,
     load_description_settings,
     load_fixed_description_text,
+)
+from app.video_shorts.services.youtube_descriptions import (
+    description_output_contract,
+    format_youtube_description_sections,
+    parse_marked_description_sections,
+    prepare_youtube_description,
 )
 from app.video_shorts.services.system_backgrounds import (
     choose_deterministic_system_background,
@@ -39827,6 +39834,50 @@ def _existing_plan_entry_description(plan_entry: Optional[Dict[str, Any]]) -> Op
     return _first_non_empty(entry.get("yt_description"), entry.get("description"))
 
 
+def _description_generation_logger():
+    return current_app.logger if has_app_context() else logging.getLogger(__name__)
+
+
+def _fallback_clip_description(
+    *,
+    video_title: Optional[str],
+    plan_entry: Dict[str, Any],
+    clip_transcript: str,
+    reason: str,
+) -> str:
+    clip_title = str(plan_entry.get("title") or video_title or "Short").strip() or "Short"
+    tr_description = str(
+        plan_entry.get("summary")
+        or plan_entry.get("excerpt")
+        or clip_transcript
+        or clip_title
+    ).strip()
+    if len(tr_description) > 900:
+        candidate = tr_description[:899].rstrip()
+        sentence_ends = [match.end() for match in re.finditer(r"[.!?](?=\s|$)", candidate)]
+        if sentence_ends:
+            candidate = candidate[:sentence_ends[-1]].rstrip()
+        elif " " in candidate:
+            candidate = candidate[:candidate.rfind(" ")].rstrip()
+        tr_description = f"{candidate}…" if candidate else clip_title
+    fallback = clip_title if tr_description == clip_title else f"{clip_title}\n\n{tr_description}"
+    description_logger = _description_generation_logger()
+    prepared = prepare_youtube_description(
+        fallback,
+        fallback=clip_title,
+        logger=description_logger,
+        log_context=f"description_generation:{plan_entry.get('plan_index')}",
+    )
+    description_logger.warning(
+        "YouTube description AI fallback video_title=%s plan_index=%s reason=%s final_length=%s",
+        str(video_title or "")[:100],
+        plan_entry.get("plan_index"),
+        reason,
+        len(prepared.text),
+    )
+    return prepared.text
+
+
 def _generate_description_for_plan_entry(
     *,
     current_user: Dict[str, Any],
@@ -39968,19 +40019,58 @@ def _generate_description_for_plan_entry(
         .replace("{date_note_line}", date_note_line)
         .replace("{transcripts_source}", transcripts_source)
     )
-
-    resp = _openai_client.chat.completions.create(
-        model=OPENAI_MODEL,
-        messages=[
-            {
-                "role": "system",
-                "content": system_message,
-            },
-            {"role": "user", "content": prompt},
-        ],
+    prompt = f"{prompt}\n\n{description_output_contract(description_languages)}"
+    messages = [
+        {"role": "system", "content": system_message},
+        {"role": "user", "content": prompt},
+    ]
+    failure_reason = "empty_response"
+    description_logger = _description_generation_logger()
+    for attempt in range(2):
+        try:
+            resp = _openai_client.chat.completions.create(
+                model=OPENAI_MODEL,
+                messages=messages,
+            )
+            raw_text = resp.choices[0].message.content if resp.choices else ""
+            sections = parse_marked_description_sections(raw_text, description_languages)
+            if sections:
+                try:
+                    prepared = format_youtube_description_sections(
+                        sections,
+                        languages=description_languages,
+                        logger=description_logger,
+                        log_context=f"video:{video_id}:plan:{plan_entry.get('plan_index')}",
+                    )
+                    if prepared.text:
+                        return prepared.text
+                    failure_reason = "empty_formatted_response"
+                except ValueError as exc:
+                    failure_reason = f"format_limit:{exc}"
+            else:
+                failure_reason = "invalid_output_contract" if raw_text else "empty_response"
+        except Exception as exc:
+            failure_reason = f"api_error:{type(exc).__name__}"
+        if attempt == 0:
+            description_logger.warning(
+                "YouTube description generation retry video_id=%s plan_index=%s reason=%s",
+                video_id,
+                plan_entry.get("plan_index"),
+                failure_reason,
+            )
+            messages = messages + [{
+                "role": "user",
+                "content": (
+                    "Your previous attempt failed the FINAL OUTPUT CONTRACT. Try once more. "
+                    "Return every required marker exactly once, in the requested order, with non-empty content."
+                ),
+            }]
+    return _fallback_clip_description(
+        video_title=video_title,
+        plan_entry=plan_entry,
+        clip_transcript=str(clip_transcript or ""),
+        reason=failure_reason,
     )
-    description_text = resp.choices[0].message.content if resp.choices else ""
-    return str(description_text or "").strip()
 
 
 def _maybe_autogenerate_description_for_plan_entry(

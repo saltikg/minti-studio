@@ -50,15 +50,40 @@ def test_ai_mode_still_calls_openai(monkeypatch):
 
     def create(**kwargs):
         calls.append(kwargs)
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="AI description"))])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=(
+            "[[EN_DESCRIPTION]]\nAI description\n"
+            "[[EN_HASHTAGS]]\n#test\n"
+            "[[EN_FULL_TEXT]]\nclip"
+        )))])
 
     monkeypatch.setattr(generation, "fixed_description_for_brand", lambda user_id, brand_id: None)
     monkeypatch.setattr(generation, "load_description_settings", lambda user_id, brand_id: ("{transcripts_source}", "en"))
     monkeypatch.setattr(generation, "build_transcript_for_range", lambda *args, **kwargs: "transcript")
     monkeypatch.setattr(generation, "_openai_client", SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
 
-    assert generation._generate_description_for_plan_entry(**_generation_kwargs()) == "AI description"
+    assert generation._generate_description_for_plan_entry(**_generation_kwargs()) == "AI description\n\n#test\n\nclip"
     assert len(calls) == 1
+
+
+def test_ai_description_retries_once_then_uses_nonempty_clip_fallback(monkeypatch):
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        raise TimeoutError("timeout")
+
+    monkeypatch.setattr(generation, "fixed_description_for_brand", lambda user_id, brand_id: None)
+    monkeypatch.setattr(generation, "load_description_settings", lambda user_id, brand_id: ("{transcripts_source}", "en,tr"))
+    monkeypatch.setattr(generation, "build_transcript_for_range", lambda *args, **kwargs: "Türkçe klip açıklaması.")
+    monkeypatch.setattr(generation, "_openai_client", SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    kwargs = _generation_kwargs()
+    kwargs["plan_entry"]["title"] = "Clip title"
+    kwargs["plan_entry"]["transcript_full"] = "Türkçe klip açıklaması."
+
+    result = generation._generate_description_for_plan_entry(**kwargs)
+
+    assert len(calls) == 2
+    assert result == "Clip title\n\nTürkçe klip açıklaması."
 
 
 def test_shared_component_renders_both_modes():

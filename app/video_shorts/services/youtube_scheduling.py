@@ -24,6 +24,7 @@ from app.video_shorts.services.publish_target_guard import (
     require_target_match,
     send_target_mismatch_alert,
 )
+from app.video_shorts.services.youtube_descriptions import prepare_youtube_description
 
 logger = logging.getLogger(__name__)
 TABLE = "shorts_youtube_schedules"
@@ -515,6 +516,13 @@ def schedule_youtube_upload(*, video_path, title, description, publish_at=None,
     # Keep timing/privacy semantics identical for every caller: an immediate
     # upload is public, while a future YouTube schedule is private + publishAt.
     effective_privacy_status = "private" if publish_dt else "public"
+    prepared_description = prepare_youtube_description(
+        description,
+        fallback=title,
+        logger=logger,
+        log_context=f"schedule:{user_id}:{brand_id}:{video_pk}:{plan_index}",
+    )
+    description = prepared_description.text
     payload = dict(title=title, description=description, privacy_status=effective_privacy_status,
                    filename=filename, video_pk=video_pk, plan_index=plan_index,
                    publish_at_local=publish_at_local, kind=kind, ai_video_id=ai_video_id,
@@ -1074,6 +1082,12 @@ def execute_scheduled_upload(schedule_id, *, video_path=None):
             _project_upload(row, payload)
             return _result(row)
         late = bool(publish_dt and publish_dt <= now)
+        payload["description"] = prepare_youtube_description(
+            payload.get("description"),
+            fallback=payload.get("title") or "Short",
+            logger=logger,
+            log_context=f"upload:{schedule_id}",
+        ).text
         temporary_path = None
         try:
             from app.video_shorts.services.media_access import authorize_file
@@ -1316,9 +1330,22 @@ def sync_completed_render(*, user_id, brand_id, video_pk, plan_index, rendered_e
         if not row:
             return False
         payload = json.loads(row[1])
+        rendered_title = rendered_entry.get("yt_title") or rendered_entry.get("title") or payload.get("title") or ""
+        rendered_description = (
+            rendered_entry.get("yt_description")
+            or rendered_entry.get("description")
+            or payload.get("description")
+            or ""
+        )
+        rendered_description = prepare_youtube_description(
+            rendered_description,
+            fallback=rendered_title or "Short",
+            logger=logger,
+            log_context=f"render_sync:{user_id}:{brand_id}:{video_pk}:{plan_index}",
+        ).text
         payload.update(
-            title=rendered_entry.get("yt_title") or rendered_entry.get("title") or payload.get("title") or "",
-            description=rendered_entry.get("yt_description", rendered_entry.get("description", payload.get("description") or "")),
+            title=rendered_title,
+            description=rendered_description,
             filename=rendered_entry.get("clip_filename") or rendered_entry.get("output_filename") or payload.get("filename") or "",
             render_pending=False,
         )

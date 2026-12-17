@@ -2560,7 +2560,7 @@ def _execute_publish_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
     video_id = str(payload.get("video_id") or "").strip()
     clip_filename = str(payload.get("clip_filename") or "").strip()
     title = str(payload.get("title") or "Short").strip()[:100] or "Short"
-    description = str(payload.get("description") or title).strip()[:5000]
+    description = str(payload.get("description") or title).strip()
     target = str(payload.get("target") or "").strip().lower()
     publish_at_iso = payload.get("publish_at_iso")
     publish_at_local = payload.get("publish_at_local")
