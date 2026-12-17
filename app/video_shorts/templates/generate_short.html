@@ -14232,20 +14232,41 @@ const syncGenerateV2PreviewMediaFit = () => {
       return;
     }
 
-    // Measure at the natural 9:16 size first, then subtract the exact overflow
-    // created by Schedule, the action row, margins, and panel padding.
+    // Measure at the natural 9:16 size first. The remaining height is the
+    // distance from the video top to the panel bottom, less the real controls
+    // below it and the panel padding. Empty flex space is deliberately ignored.
     mediaColumn.style.removeProperty('--generate-v2-preview-video-height');
     window.requestAnimationFrame(() => {
-      const naturalHeight = media.getBoundingClientRect().height;
+      const mediaRect = media.getBoundingClientRect();
+      const naturalHeight = mediaRect.height;
       if (!(naturalHeight > 0) || !(rightCard.clientHeight > 0)) {
         return;
       }
-      const overflow = Math.max(0, rightCard.scrollHeight - rightCard.clientHeight);
-      const targetHeight = Math.max(120, Math.floor(naturalHeight - overflow - 1));
+      const scheduleRow = mediaColumn.querySelector('.generate-v2-schedule-row');
+      const actionRow = mediaColumn.querySelector('.generate-v2-primary-actions');
+      const scheduleBottom = scheduleRow?.offsetParent !== null
+        ? scheduleRow.getBoundingClientRect().bottom
+        : mediaRect.bottom;
+      const actionBottom = actionRow?.offsetParent !== null
+        ? actionRow.getBoundingClientRect().bottom
+        : mediaRect.bottom;
+      const controlsBottom = Math.max(mediaRect.bottom, scheduleBottom, actionBottom);
+      const controlsHeight = Math.max(0, controlsBottom - mediaRect.bottom);
+      const rightRect = rightCard.getBoundingClientRect();
+      const rightStyle = window.getComputedStyle(rightCard);
+      const paddingBottom = parseFloat(rightStyle.paddingBottom) || 0;
+      const availableHeight = rightRect.bottom - paddingBottom - mediaRect.top - controlsHeight;
+      const targetHeight = Math.max(120, Math.floor(Math.min(naturalHeight, availableHeight) - 1));
       mediaColumn.style.setProperty('--generate-v2-preview-video-height', `${targetHeight}px`);
       window.requestAnimationFrame(() => {
-        const remainingOverflow = Math.max(0, rightCard.scrollHeight - rightCard.clientHeight);
-        if (remainingOverflow > 0) {
+        const fittedMediaBottom = media.getBoundingClientRect().bottom;
+        const fittedControlsBottom = Math.max(
+          fittedMediaBottom,
+          scheduleRow?.offsetParent !== null ? scheduleRow.getBoundingClientRect().bottom : fittedMediaBottom,
+          actionRow?.offsetParent !== null ? actionRow.getBoundingClientRect().bottom : fittedMediaBottom,
+        );
+        const remainingOverflow = Math.max(0, fittedControlsBottom - (rightRect.bottom - paddingBottom));
+        if (remainingOverflow > 0.5) {
           const correctedHeight = Math.max(120, Math.floor(targetHeight - remainingOverflow - 1));
           mediaColumn.style.setProperty('--generate-v2-preview-video-height', `${correctedHeight}px`);
         }
