@@ -13,6 +13,7 @@ from app.video_shorts.services.db import (
 )
 from app.video_shorts.services.brands import brand_scoped_user_id
 from app.video_shorts.services.generated_video_lifecycle import upsert_generated_video_record
+from app.video_shorts.services.youtube_descriptions import prepare_social_caption
 
 STALE_UPLOAD_SECONDS = 60 * 30
 
@@ -69,10 +70,15 @@ def enqueue_facebook_clip(
     page_name: Optional[str],
     plan_title: Optional[str],
     media_type: str,
+    caption_from_youtube_description: bool = False,
 ) -> str:
     page_id = str(page_id or "").strip()
     if not page_id:
         raise ValueError("Facebook scheduling requires a target Page.")
+    caption_text = prepare_social_caption(
+        caption_text,
+        derived_from_youtube=caption_from_youtube_description,
+    )
     scoped_user_id = brand_scoped_user_id(user_id, brand_id=brand_id)
     queue_owner, _, queue_brand = str(scoped_user_id or "").partition("::")
     queue_brand = queue_brand or None
@@ -107,7 +113,7 @@ def enqueue_facebook_clip(
                 WHERE id = ?
                 """,
                 [
-                    caption_text[:2200],
+                    caption_text,
                     publish_at_iso,
                     now,
                     page_id,
@@ -147,7 +153,7 @@ def enqueue_facebook_clip(
                 video_id,
                 plan_index or "",
                 clip_filename,
-                caption_text[:2200],
+                caption_text,
                 publish_at_iso,
                 "pending",
                 None,

@@ -143,6 +143,8 @@ def _current_facebook_page_id(creds: dict) -> str:
 
 
 def process_queue(max_jobs: int = 5) -> None:
+    from app.video_shorts.services.youtube_descriptions import prepare_social_caption
+
     jobs = fetch_due_facebook_jobs(max_jobs)
     if not jobs:
         print("Facebook queue: no jobs due.")
@@ -153,7 +155,7 @@ def process_queue(max_jobs: int = 5) -> None:
             continue
         update_facebook_job_status(queue_id, status="uploading")
         clip_filename = job.get("clip_filename") or ""
-        caption = (job.get("caption_text") or "").strip()
+        caption = prepare_social_caption(job.get("caption_text"), derived_from_youtube=False)
         media_type = (job.get("media_type") or "feed").lower()
         media_path = None
         try:

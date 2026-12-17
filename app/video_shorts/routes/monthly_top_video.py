@@ -1290,6 +1290,7 @@ def workflow_monthly_top_video_publish():
                 plan_title=title,
                 media_type=media_type,
                 force_requeue=False,
+                caption_from_youtube_description=True,
             )
             results["instagram"].append({"media_type": media_type, "queue_id": qid})
 
@@ -1314,6 +1315,7 @@ def workflow_monthly_top_video_publish():
                 page_name=fb_info.get("page_name"),
                 plan_title=title,
                 media_type=media_type,
+                caption_from_youtube_description=True,
             )
             results["facebook"].append({"media_type": media_type, "queue_id": qid})
 

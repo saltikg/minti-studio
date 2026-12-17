@@ -2651,6 +2651,7 @@ def _execute_publish_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             plan_title=target_entry.get("title") or target_entry.get("yt_title") or title,
             media_type="reel",
             force_requeue=False,
+            caption_from_youtube_description=not bool(target_entry.get("ig_caption")),
         )
         return {
             "target": "instagram",

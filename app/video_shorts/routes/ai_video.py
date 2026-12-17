@@ -435,6 +435,7 @@ def ai_video_publish(ai_video_id: str):
                 plan_title=title,
                 media_type=media_type,
                 force_requeue=force_requeue_instagram,
+                caption_from_youtube_description=True,
             )
 
     if facebook_reel or facebook_feed:
@@ -454,6 +455,7 @@ def ai_video_publish(ai_video_id: str):
                 page_name=fb_info.get("page_name"),
                 plan_title=title,
                 media_type=media_type,
+                caption_from_youtube_description=True,
             )
 
     if tiktok_requested:

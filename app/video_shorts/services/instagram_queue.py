@@ -18,6 +18,7 @@ from app.video_shorts.services.db import (
 )
 from app.video_shorts.services.brands import brand_scoped_user_id, current_brand_id
 from app.video_shorts.services.generated_video_lifecycle import upsert_generated_video_record
+from app.video_shorts.services.youtube_descriptions import prepare_social_caption
 
 
 def _utc_now_iso() -> str:
@@ -82,6 +83,7 @@ def enqueue_instagram_clip(
     plan_title: Optional[str],
     media_type: str = "reel",
     force_requeue: bool = False,
+    caption_from_youtube_description: bool = False,
 ) -> str:
     instagram_business_account_id = str(instagram_business_account_id or "").strip()
     if not instagram_business_account_id:
@@ -89,6 +91,10 @@ def enqueue_instagram_clip(
     media_type_norm = (media_type or "reel").strip().lower()
     if media_type_norm not in {"reel", "feed"}:
         media_type_norm = "reel"
+    caption_text = prepare_social_caption(
+        caption_text,
+        derived_from_youtube=caption_from_youtube_description,
+    )
     scoped_user_id = brand_scoped_user_id(user_id, brand_id=brand_id)
     queue_owner, _, queue_brand = str(scoped_user_id or "").partition("::")
     queue_brand = queue_brand or None
@@ -157,7 +163,7 @@ def enqueue_instagram_clip(
                 WHERE id = ?
                 """,
                 [
-                    caption_text[:2200],
+                    caption_text,
                     publish_at_iso,
                     now,
                     instagram_business_account_id,
@@ -202,7 +208,7 @@ def enqueue_instagram_clip(
                 video_id,
                 plan_index or "",
                 clip_filename,
-                caption_text[:2200],
+                caption_text,
                 publish_at_iso,
                 now,
                 now,

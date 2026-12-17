@@ -6,6 +6,7 @@ from app.video_shorts.services.youtube_descriptions import (
     description_output_contract,
     format_youtube_description_sections,
     parse_marked_description_sections,
+    prepare_social_caption,
     prepare_youtube_description,
 )
 
@@ -82,7 +83,7 @@ ENGLISH FULL TEXT: EN full"""
     }
 
 
-def test_empty_or_unstructured_over_limit_description_uses_nonempty_fallback(caplog):
+def test_empty_description_uses_fallback_and_free_form_over_limit_is_truncated(caplog):
     with caplog.at_level(logging.WARNING):
         empty = prepare_youtube_description(
             "<>", fallback="Clip title", logger=logging.getLogger("test.youtube.description"), log_context="empty",
@@ -92,5 +93,111 @@ def test_empty_or_unstructured_over_limit_description_uses_nonempty_fallback(cap
         )
 
     assert empty.text == "Clip title" and empty.fallback_used
-    assert oversized.text == "Clip title" and oversized.fallback_used
-    assert caplog.text.count("fallback used") == 2
+    assert len(oversized.text) <= YOUTUBE_DESCRIPTION_LIMIT
+    assert oversized.text.endswith("…")
+    assert oversized.fallback_used is False
+    assert caplog.text.count("fallback used") == 1
+
+
+def _legacy_labeled_description(tr_description: str = "Türkçe açıklama.") -> str:
+    return f"""1.  türkçe   açıklama : {tr_description}
+
+2) TÜRKÇE HASHTAG:#tr #video
+
+3 - TÜRKÇE TAM METİN : Türkçe tam metin burada.
+
+4. English Description: English description.
+
+5) ENGLISH HASHTAGS : #en #video
+
+6- english full text: English full text here."""
+
+
+def test_legacy_labeled_description_is_canonicalized_before_early_return():
+    prepared = prepare_youtube_description(
+        _legacy_labeled_description(),
+        fallback="Clip title",
+    )
+
+    assert prepared.text == (
+        "Türkçe açıklama.\n\n#tr #video\n\nTürkçe tam metin burada.\n"
+        f"{LANGUAGE_DIVIDER}\n"
+        "English description.\n\n#en #video\n\nEnglish full text here."
+    )
+    assert not prepared.text.startswith("1.")
+    assert "ENGLISH FULL TEXT:" not in prepared.text.upper()
+
+
+def test_legacy_description_with_implicit_hashtag_lines_is_canonicalized():
+    value = """TÜRKÇE AÇIKLAMA:
+Türkçe açıklama.
+
+#tr #video
+
+TÜRKÇE TAM METİN:
+Türkçe tam metin.
+
+İNGİLİZCE AÇIKLAMA:
+English description.
+
+#en #video
+
+İNGİLİZCE TAM METİN:
+English full text."""
+
+    prepared = prepare_youtube_description(value, fallback="Clip title")
+
+    assert prepared.text == (
+        "Türkçe açıklama.\n\n#tr #video\n\nTürkçe tam metin.\n"
+        f"{LANGUAGE_DIVIDER}\n"
+        "English description.\n\n#en #video\n\nEnglish full text."
+    )
+
+
+def test_youtube_derived_social_caption_omits_full_texts_and_stays_under_limit():
+    caption = prepare_social_caption(
+        _legacy_labeled_description(),
+        derived_from_youtube=True,
+    )
+
+    assert len(caption) <= 2200
+    assert "#tr #video" in caption
+    assert "Türkçe tam metin burada" not in caption
+    assert "English full text here" not in caption
+    assert not caption.startswith("1.")
+    assert f"\n{LANGUAGE_DIVIDER}\nEnglish description.\n\n#en #video" in caption
+
+
+def test_long_youtube_derived_social_caption_truncates_tr_description_and_keeps_hashtags():
+    caption = prepare_social_caption(
+        _legacy_labeled_description("Uzun Türkçe cümle. " * 300),
+        derived_from_youtube=True,
+    )
+
+    assert len(caption) <= 2200
+    assert caption.endswith("#tr #video")
+    assert "…\n\n#tr #video" in caption
+    assert LANGUAGE_DIVIDER not in caption
+
+
+def test_free_form_text_is_unchanged_except_invalid_character_cleanup():
+    value = "Manual <caption> stays in this exact order.\n\nSecond line."
+
+    youtube = prepare_youtube_description(value, fallback="Clip title")
+    social = prepare_social_caption(value, derived_from_youtube=False)
+
+    expected = "Manual caption stays in this exact order.\n\nSecond line."
+    assert youtube.text == expected
+    assert social == expected
+
+
+def test_explicit_social_caption_removes_legacy_labels_but_keeps_written_sections():
+    caption = prepare_social_caption(
+        _legacy_labeled_description(),
+        derived_from_youtube=False,
+    )
+
+    assert "1." not in caption
+    assert "ENGLISH FULL TEXT:" not in caption.upper()
+    assert "Türkçe tam metin burada." in caption
+    assert "English full text here." in caption

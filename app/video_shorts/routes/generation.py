@@ -19424,6 +19424,7 @@ def publish_long_video_from_generate(video_pk: int):
                 plan_title=title,
                 media_type=media_type,
                 force_requeue=force_requeue_instagram,
+                caption_from_youtube_description=True,
             )
             results["instagram"].append({"media_type": media_type, "queue_id": qid})
 
@@ -19448,6 +19449,7 @@ def publish_long_video_from_generate(video_pk: int):
                 page_name=fb_info.get("page_name"),
                 plan_title=title,
                 media_type=media_type,
+                caption_from_youtube_description=True,
             )
             results["facebook"].append({"media_type": media_type, "queue_id": qid})
 
@@ -34223,9 +34225,10 @@ def upload_clip_to_youtube():
                 if not _validate_instagram_connection(instagram_creds):
                     _notify(_instagram_account_upgrade_message(), "danger")
                     return redirect(url_for("video_shorts_bp.generate_short", video_pk=request.form.get("video_pk")))
+                explicit_instagram_caption = target_entry.get("ig_caption")
                 caption_source = (
                     fixed_schedule_text
-                    or target_entry.get("ig_caption")
+                    or explicit_instagram_caption
                     or target_entry.get("yt_description")
                     or description
                     or target_entry.get("excerpt")
@@ -34259,6 +34262,9 @@ def upload_clip_to_youtube():
                             plan_title=target_entry.get("title") or target_entry.get("yt_title") or title,
                             media_type=media_type,
                             force_requeue=force_requeue_instagram,
+                            caption_from_youtube_description=bool(
+                                fixed_schedule_text or not explicit_instagram_caption
+                            ),
                         )
                         current_app.logger.info(
                             "Instagram queue created id=%s plan=%s video=%s media_type=%s mode=%s",
@@ -34288,9 +34294,10 @@ def upload_clip_to_youtube():
             if not facebook_info or not facebook_info.get("page_access_token"):
                 _notify("Facebook bağlantısı bulunamadı; Social Connect sayfasından bağlayın.", "warning")
             else:
+                explicit_facebook_caption = target_entry.get("fb_caption")
                 caption_source = (
                     fixed_schedule_text
-                    or target_entry.get("fb_caption")
+                    or explicit_facebook_caption
                     or target_entry.get("yt_description")
                     or description
                     or target_entry.get("excerpt")
@@ -34321,6 +34328,9 @@ def upload_clip_to_youtube():
                             page_name=facebook_info.get("page_name"),
                             plan_title=target_entry.get("title") or target_entry.get("yt_title") or title,
                             media_type=media_type,
+                            caption_from_youtube_description=bool(
+                                fixed_schedule_text or not explicit_facebook_caption
+                            ),
                         )
                         current_app.logger.info(
                             "Facebook queue created id=%s plan=%s video=%s media_type=%s mode=%s",

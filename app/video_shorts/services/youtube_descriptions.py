@@ -7,6 +7,7 @@ from typing import Dict, Optional
 
 
 YOUTUBE_DESCRIPTION_LIMIT = 5000
+SOCIAL_CAPTION_LIMIT = 2200
 LANGUAGE_DIVIDER = "——"
 SECTION_MARKERS = {
     "tr_description": "[[TR_DESCRIPTION]]",
@@ -26,6 +27,25 @@ _SECTION_LABEL_PATTERNS = {
     "en_hashtags": r"(?:(?:İNGİLİZCE|ENGLISH)\s+)?HASHTAG(?:S|LER)?",
     "en_full_text": r"(?:(?:İNGİLİZCE|ENGLISH)\s+)?(?:TAM\s+MET[İI]N|FULL\s+TEXT)",
 }
+_LEGACY_SECTION_KEYS = (
+    "tr_description",
+    "tr_hashtags",
+    "tr_full_text",
+    "en_description",
+    "en_hashtags",
+    "en_full_text",
+)
+_LEGACY_SECTION_LABEL_RE = re.compile(
+    r"(?im)^[ \t]*(?:\d+[ \t]*(?:[.)-][ \t]*)?)?"
+    r"(?P<label>"
+    r"T[ÜU]RK[ÇC]E[ \t]+A[ÇC]IKLAMA|"
+    r"T[ÜU]RK[ÇC]E[ \t]+HASHTAG(?:LER|S)?|"
+    r"T[ÜU]RK[ÇC]E[ \t]+TAM[ \t]+MET[İI]N|"
+    r"(?:ENGLISH[ \t]+DESCRIPTION|[İI]NG[İI]L[İI]ZCE[ \t]+A[ÇC]IKLAMA)|"
+    r"(?:ENGLISH[ \t]+HASHTAG(?:S)?|[İI]NG[İI]L[İI]ZCE[ \t]+HASHTAG(?:LER|S)?)|"
+    r"(?:ENGLISH[ \t]+FULL[ \t]+TEXT|[İI]NG[İI]L[İI]ZCE[ \t]+TAM[ \t]+MET[İI]N)"
+    r")[ \t]*(?::|：|-)?[ \t]*(?![.!?])"
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +67,81 @@ def _strip_section_label(key: str, value: str) -> str:
         count=1,
         flags=re.IGNORECASE,
     ).strip()
+
+
+def _legacy_label_key(label: str) -> Optional[str]:
+    normalized = re.sub(r"\s+", " ", str(label or "").strip()).casefold().replace("\u0307", "")
+    asciiish = normalized.translate(str.maketrans({"ü": "u", "ç": "c", "ğ": "g", "ı": "i", "ş": "s", "ö": "o"}))
+    if asciiish.startswith("turkce aciklama"):
+        return "tr_description"
+    if asciiish.startswith("turkce hashtag"):
+        return "tr_hashtags"
+    if asciiish.startswith("turkce tam metin"):
+        return "tr_full_text"
+    if asciiish.startswith("english description") or asciiish.startswith("ingilizce aciklama"):
+        return "en_description"
+    if asciiish.startswith("english hashtag") or asciiish.startswith("ingilizce hashtag"):
+        return "en_hashtags"
+    if asciiish.startswith("english full text") or asciiish.startswith("ingilizce tam metin"):
+        return "en_full_text"
+    return None
+
+
+def parse_legacy_labeled_description_sections(value: object) -> Optional[Dict[str, str]]:
+    """Parse the legacy bilingual six-section format.
+
+    Older model responses sometimes omitted the two hashtag headings while
+    still emitting the hashtag lines. The four description/full-text headings
+    keep that variant unambiguous, so accept it as the same legacy structure.
+    """
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    matches = list(_LEGACY_SECTION_LABEL_RE.finditer(text))
+    keyed = [(_legacy_label_key(match.group("label")), match) for match in matches]
+    keys = [key for key, _match in keyed]
+    required = ("tr_description", "tr_full_text", "en_description", "en_full_text")
+    if any(keys.count(key) != 1 for key in required):
+        return None
+    expected = [
+        "tr_description",
+        *(["tr_hashtags"] if "tr_hashtags" in keys else []),
+        "tr_full_text",
+        "en_description",
+        *(["en_hashtags"] if "en_hashtags" in keys else []),
+        "en_full_text",
+    ]
+    if keys != expected:
+        return None
+    raw_sections: Dict[str, str] = {}
+    for index, (key, match) in enumerate(keyed):
+        if not key:
+            return None
+        end = keyed[index + 1][1].start() if index + 1 < len(keyed) else len(text)
+        content = text[match.end():end].strip()
+        if not content:
+            return None
+        raw_sections[key] = content
+
+    for prefix in ("tr", "en"):
+        hashtag_key = f"{prefix}_hashtags"
+        if hashtag_key in raw_sections:
+            continue
+        description_key = f"{prefix}_description"
+        description = raw_sections.get(description_key, "")
+        hashtag_match = re.search(r"(?m)^[ \t]*(#[^\n]+(?:\n[ \t]*#[^\n]+)*)[ \t]*$", description)
+        if not hashtag_match:
+            return None
+        raw_sections[description_key] = description[:hashtag_match.start()].strip()
+        raw_sections[hashtag_key] = hashtag_match.group(1).strip()
+        if not raw_sections[description_key]:
+            return None
+    sections = {key: raw_sections[key] for key in _LEGACY_SECTION_KEYS}
+    return sections
+
+
+def strip_legacy_section_labels(value: object) -> str:
+    """Remove recognized legacy headings without otherwise restructuring text."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    return _LEGACY_SECTION_LABEL_RE.sub("", text)
 
 
 def description_output_contract(languages: str) -> str:
@@ -247,6 +342,25 @@ def prepare_youtube_description(
     log_context: str = "",
 ) -> PreparedDescription:
     cleaned, removed = sanitize_youtube_text(value)
+    legacy_sections = parse_legacy_labeled_description_sections(cleaned)
+    if legacy_sections:
+        prepared = format_youtube_description_sections(
+            legacy_sections,
+            languages="en,tr",
+            logger=logger,
+            log_context=log_context,
+        )
+        if logger:
+            logger.warning(
+                "YouTube legacy labeled description normalized context=%s final_length=%s",
+                log_context,
+                len(prepared.text),
+            )
+        return PreparedDescription(
+            prepared.text,
+            invalid_characters_removed=removed + prepared.invalid_characters_removed,
+            full_texts_truncated=prepared.full_texts_truncated,
+        )
     if cleaned and len(cleaned) <= YOUTUBE_DESCRIPTION_LIMIT:
         if logger and removed:
             logger.warning("YouTube description invalid characters removed count=%s context=%s", removed, log_context)
@@ -263,6 +377,19 @@ def prepare_youtube_description(
                 invalid_characters_removed=removed + prepared.invalid_characters_removed,
                 full_texts_truncated=prepared.full_texts_truncated,
             )
+    if cleaned:
+        truncated_text = _truncate_at_sentence(cleaned, YOUTUBE_DESCRIPTION_LIMIT)
+        if logger:
+            logger.warning(
+                "YouTube free-form description truncated context=%s final_length=%s",
+                log_context,
+                len(truncated_text),
+            )
+        return PreparedDescription(
+            truncated_text,
+            invalid_characters_removed=removed,
+            full_texts_truncated=True,
+        )
     fallback_text, fallback_removed = sanitize_youtube_text(fallback)
     fallback_text = fallback_text or "Short"
     if len(fallback_text) > YOUTUBE_DESCRIPTION_LIMIT:
@@ -278,3 +405,55 @@ def prepare_youtube_description(
         invalid_characters_removed=removed + fallback_removed,
         fallback_used=True,
     )
+
+
+def _social_sections_from_youtube(value: str) -> Optional[Dict[str, str]]:
+    legacy = parse_legacy_labeled_description_sections(value)
+    if legacy:
+        return legacy
+    parsed = parse_formatted_youtube_description(value)
+    if parsed:
+        return parsed[0]
+    return None
+
+
+def _description_and_hashtags(description: str, hashtags: str, limit: int) -> str:
+    clean_description, _ = sanitize_youtube_text(description)
+    clean_hashtags, _ = sanitize_youtube_text(hashtags)
+    if not clean_hashtags:
+        return _truncate_at_sentence(clean_description, limit)
+    description_budget = max(0, limit - len(clean_hashtags) - 2)
+    if len(clean_description) > description_budget:
+        clean_description = _truncate_at_sentence(clean_description, description_budget)
+    text = "\n\n".join(filter(None, (clean_description, clean_hashtags)))
+    return text[:limit]
+
+
+def prepare_social_caption(
+    value: object,
+    *,
+    derived_from_youtube: bool = False,
+) -> str:
+    """Normalize a social caption while preserving explicit user-written copy."""
+    cleaned, _removed = sanitize_youtube_text(value)
+    if derived_from_youtube:
+        sections = _social_sections_from_youtube(cleaned)
+        if sections:
+            tr_text = _description_and_hashtags(
+                sections.get("tr_description", ""),
+                sections.get("tr_hashtags", ""),
+                SOCIAL_CAPTION_LIMIT,
+            )
+            en_text = _description_and_hashtags(
+                sections.get("en_description", ""),
+                sections.get("en_hashtags", ""),
+                SOCIAL_CAPTION_LIMIT,
+            )
+            if tr_text:
+                combined = f"{tr_text}\n{LANGUAGE_DIVIDER}\n{en_text}" if en_text else tr_text
+                return combined if len(combined) <= SOCIAL_CAPTION_LIMIT else tr_text
+            if en_text:
+                return en_text
+    explicit = strip_legacy_section_labels(cleaned)
+    explicit, _removed = sanitize_youtube_text(explicit)
+    return _truncate_at_sentence(explicit, SOCIAL_CAPTION_LIMIT)

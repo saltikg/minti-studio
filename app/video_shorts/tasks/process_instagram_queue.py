@@ -141,6 +141,8 @@ def _current_instagram_account_id(creds: dict) -> str:
 
 
 def _upload_reel(job: dict) -> Optional[str]:
+    from app.video_shorts.services.youtube_descriptions import prepare_social_caption
+
     clip_filename = job.get("clip_filename") or ""
     media = authorize_queue_clip(job)
     creds = _queue_credentials(job)
@@ -155,7 +157,7 @@ def _upload_reel(job: dict) -> Optional[str]:
         expected=job.get("instagram_business_account_id"),
         actual=_current_instagram_account_id(creds),
     )
-    caption = (job.get("caption_text") or "").strip()
+    caption = prepare_social_caption(job.get("caption_text"), derived_from_youtube=False)
     media_type = (job.get("media_type") or "reel").lower()
     if media_type not in {"reel", "feed"}:
         media_type = "reel"
