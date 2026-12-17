@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -56,6 +56,18 @@ def unit_cost(method: str) -> int:
 
 class YoutubeQuotaCapExceeded(RuntimeError):
     pass
+
+
+def next_quota_resume_at(now: Optional[datetime] = None) -> datetime:
+    """Return 00:30 PT after the next YouTube quota reset, as naive UTC."""
+    instant = now or datetime.now(timezone.utc)
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    now_pt = instant.astimezone(PACIFIC_TZ)
+    resume_pt = datetime.combine(
+        now_pt.date() + timedelta(days=1), time(hour=0, minute=30), tzinfo=PACIFIC_TZ,
+    )
+    return resume_pt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def research_daily_cap() -> int:
@@ -375,6 +387,26 @@ def require_youtube_quota_available(*, feature: str, method: str, calls: int = 1
                     f"YouTube research quota cap reached: used={used} requested={requested_units} "
                     f"cap={cap} date_pt={quota_date_pt()}"
                 )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def require_research_project_capacity(requested_units: int) -> None:
+    """Reserve no units; fail early when a niche job's budget cannot fit today."""
+    requested = max(0, int(requested_units or 0))
+    if requested <= 0:
+        return
+    conn = get_db()
+    try:
+        ensure_youtube_quota_table(conn)
+        cap = research_project_daily_cap()
+        used = research_units_for_date(conn)
+        if cap and used + requested > cap:
+            raise YoutubeQuotaCapExceeded(
+                f"YouTube research-project quota would be exceeded: used={used} "
+                f"requested={requested} cap={cap} date_pt={quota_date_pt()}"
+            )
         conn.commit()
     finally:
         conn.close()
