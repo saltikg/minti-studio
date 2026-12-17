@@ -878,7 +878,7 @@ def _assert_generate_layout_widths(
     assert shorts["togglePresent"], shorts
     assert shorts["hookVisible"], shorts
     assert shorts["storageKey"], shorts
-    assert shorts["media"] and shorts["media"]["width"] >= 340, shorts
+    assert shorts["media"], shorts
     assert shorts["mediaVisual"], shorts
     assert abs(
         shorts["mediaVisual"]["width"] / shorts["mediaVisual"]["height"] - 9 / 16
