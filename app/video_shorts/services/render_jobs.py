@@ -58,7 +58,8 @@ JOB_STATUS_PROCESSING = "processing"
 JOB_STATUS_DONE = "done"
 JOB_STATUS_FAILED = "failed"
 JOB_STATUS_CANCELLED = "cancelled"
-ACTIVE_JOB_STATUSES = (JOB_STATUS_QUEUED, JOB_STATUS_PROCESSING)
+JOB_STATUS_DEFERRED = "deferred"
+ACTIVE_JOB_STATUSES = (JOB_STATUS_QUEUED, JOB_STATUS_PROCESSING, JOB_STATUS_DEFERRED)
 DEFAULT_MAX_ATTEMPTS = 3
 
 _duckdb_claim_lock = threading.Lock()
@@ -292,6 +293,7 @@ def _row_to_job(row: Any) -> Dict[str, Any]:
         "started_at": _iso(row[13]),
         "finished_at": _iso(row[14]),
         "updated_at": _iso(row[15]),
+        "deferred_until": _iso(row[16]) if len(row) > 16 else None,
     }
 
 
@@ -314,6 +316,7 @@ def _job_select_sql() -> str:
             started_at,
             finished_at,
             updated_at
+            ,deferred_until
         FROM {JOBS_TABLE}
     """
 
@@ -341,6 +344,7 @@ def ensure_render_jobs_schema(conn) -> None:
             finished_at TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             timing_json {json_type}
+            ,deferred_until TIMESTAMP
         )
         """
     )
@@ -355,6 +359,7 @@ def ensure_render_jobs_schema(conn) -> None:
         ("finished_at", "TIMESTAMP"),
         ("updated_at", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP"),
         ("input_hash", "VARCHAR"),
+        ("deferred_until", "TIMESTAMP"),
     ]
     for column_name, definition in extra_columns:
         if column_name not in cols:
@@ -1225,6 +1230,13 @@ def claim_next_job(
     conn = get_db()
     try:
         ensure_render_jobs_schema(conn)
+        conn.execute(
+            f"""UPDATE {JOBS_TABLE}
+                   SET status=?, error=NULL, updated_at=CURRENT_TIMESTAMP
+                 WHERE status=? AND deferred_until IS NOT NULL
+                   AND deferred_until<=CURRENT_TIMESTAMP""",
+            [JOB_STATUS_QUEUED, JOB_STATUS_DEFERRED],
+        )
         backend_name = getattr(conn, "backend_name", "")
         job_type_clause = ""
         params: list[Any] = []
@@ -1296,6 +1308,7 @@ def claim_next_job(
                 UPDATE {JOBS_TABLE}
                 SET status = ?,
                     worker_id = ?,
+                    deferred_until = NULL,
                     started_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP,
                     attempts = COALESCE(attempts, 0) + 1
@@ -1388,6 +1401,7 @@ def claim_next_job(
                 UPDATE {JOBS_TABLE}
                 SET status = ?,
                     worker_id = ?,
+                    deferred_until = NULL,
                     started_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP,
                     attempts = COALESCE(attempts, 0) + 1
@@ -1474,6 +1488,31 @@ def requeue_job(job_id: str, error: str, *, timing_accumulator: Optional[Dict[st
     finally:
         conn.close()
     _restore_discovery_email_claims(job_id, job_type)
+    return get_job(job_id) or {}
+
+
+def mark_job_deferred(job_id: str, error: str, deferred_until: datetime) -> Dict[str, Any]:
+    """Pause a quota-blocked job without consuming an attempt or sending an alert."""
+    conn = get_db()
+    try:
+        ensure_render_jobs_schema(conn)
+        conn.execute(
+            f"""UPDATE {JOBS_TABLE}
+                   SET status=?, error=?, deferred_until=?, worker_id=NULL,
+                       started_at=NULL, finished_at=NULL,
+                       attempts=CASE WHEN COALESCE(attempts,0)>0 THEN attempts-1 ELSE 0 END,
+                       updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?""",
+            [
+                JOB_STATUS_DEFERRED,
+                str(error or "YouTube quota exhausted; deferred.").strip()[:4000],
+                deferred_until,
+                job_id,
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
     return get_job(job_id) or {}
 
 

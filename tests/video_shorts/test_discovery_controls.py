@@ -179,6 +179,25 @@ def test_quota_day_changes_at_midnight_pacific():
     assert youtube_quota.quota_date_pt(datetime(2026, 11, 25, 8, 0, tzinfo=timezone.utc)) == "2026-11-25"
 
 
+def test_quota_deferred_job_resumes_thirty_minutes_after_midnight_pt():
+    resume = youtube_quota.next_quota_resume_at(
+        datetime(2026, 12, 17, 5, 33, tzinfo=timezone.utc),
+    )
+
+    assert resume == datetime(2026, 12, 17, 8, 30)
+
+
+def test_research_capacity_check_blocks_before_job_can_exceed_daily_cap(monkeypatch):
+    conn = _OpenDuckConnection(duckdb.connect(":memory:"))
+    monkeypatch.setattr(youtube_quota, "get_db", lambda: conn)
+    monkeypatch.setattr(youtube_quota, "ensure_youtube_quota_table", lambda _conn: None)
+    monkeypatch.setattr(youtube_quota, "research_project_daily_cap", lambda: 8000)
+    monkeypatch.setattr(youtube_quota, "research_units_for_date", lambda _conn: 7600)
+
+    with pytest.raises(youtube_quota.YoutubeQuotaCapExceeded, match="requested=500"):
+        youtube_quota.require_research_project_capacity(500)
+
+
 def test_search_calls_do_not_consume_general_query_units():
     assert youtube_quota.unit_cost("search.list") == 0
 

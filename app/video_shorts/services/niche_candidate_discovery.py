@@ -1026,20 +1026,23 @@ def _fail_runs(
     report: dict[str, Any] | None = None,
 ) -> None:
     message = " ".join(str(error or "Candidate discovery failed").split())[:1000]
+    deferred = isinstance(error, YoutubeQuotaCapExceeded)
+    run_status = "deferred" if deferred else "failed"
+    judge_message = "Candidate judging deferred for YouTube quota." if deferred else "Candidate judging failed."
     conn = get_db()
     try:
         json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
         conn.execute(
-            f"""UPDATE niche_growth_runs SET status='failed',stop_reason=?,youtube_units=?,
+            f"""UPDATE niche_growth_runs SET status=?,stop_reason=?,youtube_units=?,
                       llm_cost_usd=?,duration_seconds=?,completed_at=CURRENT_TIMESTAMP
                       ,report_json={json_sql} WHERE id=?""",
-            [message, int(budget.youtube_units if budget else 0),
+            [run_status, message, int(budget.youtube_units if budget else 0),
              float(budget.llm_cost if budget else 0), duration, _json_dumps(report or {}), growth_run_id],
         )
         conn.execute(
-            """UPDATE niche_judge_runs SET status='failed',last_error=?,message='Candidate judging failed.',
+            """UPDATE niche_judge_runs SET status=?,last_error=?,message=?,
                       completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?""",
-            [message, judge_run_id],
+            [run_status, message, judge_message, judge_run_id],
         )
         conn.commit()
     except Exception:

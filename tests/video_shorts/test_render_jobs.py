@@ -5,7 +5,7 @@ import inspect
 import json
 import logging
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock, Thread
 from types import ModuleType, SimpleNamespace
@@ -986,6 +986,75 @@ def test_global_processing_cap_keeps_next_job_queued_without_attempt(monkeypatch
     assert processed is False
     assert queued_job["status"] == "queued"
     assert queued_job["attempts"] == 0
+
+
+def test_quota_deferred_job_is_not_claimed_until_due(monkeypatch, tmp_path):
+    _configure_duckdb(monkeypatch, tmp_path, "quota_deferred_job.duckdb")
+    user_id = str(uuid4())
+    _insert_user(user_id, "plan_free")
+    queued = render_jobs.enqueue_worker_job(
+        user_id=user_id,
+        job_type=render_jobs.JOB_TYPE_NICHE_BUILD,
+        payload={"niche_id": "8", "job_origin": "niche_build"},
+        input_hash="quota-deferred-niche-build",
+    )
+    claimed = render_jobs.claim_next_job("quota-worker")
+    assert claimed["attempts"] == 1
+
+    future = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)
+    deferred = render_jobs.mark_job_deferred(claimed["id"], "quota full", future)
+
+    assert deferred["status"] == render_jobs.JOB_STATUS_DEFERRED
+    assert deferred["attempts"] == 0
+    assert render_jobs.claim_next_job("quota-worker") is None
+
+    conn = db_service.get_db()
+    conn.execute(
+        "UPDATE shorts_render_jobs SET deferred_until=? WHERE id=?",
+        [datetime(2000, 1, 1), claimed["id"]],
+    )
+    conn.commit()
+    conn.close()
+    resumed = render_jobs.claim_next_job("quota-worker")
+    assert resumed["id"] == claimed["id"]
+    assert resumed["attempts"] == 1
+
+
+def test_worker_defers_niche_quota_error_without_retry_or_alert(monkeypatch):
+    resume_at = datetime(2026, 12, 17, 8, 30)
+    job = {
+        "id": "niche-quota-job", "user_id": "user-1",
+        "type": render_jobs.JOB_TYPE_NICHE_BUILD,
+        "status": "processing", "attempts": 1, "max_attempts": 3,
+        "payload": {"niche_id": "8", "revision": 11},
+    }
+    deferred = []
+    monkeypatch.setattr(worker_module, "_worker_should_wait_before_claim", lambda _app: False)
+    monkeypatch.setattr(worker_module, "claim_next_job", lambda *_args, **_kwargs: job)
+    monkeypatch.setattr(
+        worker_module, "_execute_niche_build_job",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            worker_module.YoutubeQuotaCapExceeded("quota full")
+        ),
+    )
+    monkeypatch.setattr(worker_module, "next_quota_resume_at", lambda: resume_at)
+    monkeypatch.setattr(
+        worker_module, "mark_job_deferred",
+        lambda job_id, error, until: deferred.append((job_id, error, until)),
+    )
+    monkeypatch.setattr(
+        worker_module, "requeue_job",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not retry")),
+    )
+    monkeypatch.setattr(
+        worker_module, "_mark_job_terminal_failure",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not alert/fail")),
+    )
+    app = create_app()
+    app.secret_key = "test-secret"
+
+    assert process_next_job(app, "quota-worker") is True
+    assert deferred == [("niche-quota-job", "quota full", resume_at)]
 
 
 def test_worker_loop_uses_stale_job_timeout_config(monkeypatch):

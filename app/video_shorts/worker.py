@@ -96,6 +96,7 @@ from app.video_shorts.services.render_jobs import (
     JOB_TYPE_PREPARE_COVER_CANDIDATES,
     JOB_TYPE_PUBLISH_SHORT,
     JOB_TYPE_PURGE_VIDEO,
+    mark_job_deferred,
     JOB_TYPE_RENDER_SHORT,
     JOB_TYPE_TRANSCRIBE_UPLOAD,
     claim_next_job,
@@ -113,6 +114,7 @@ from app.video_shorts.services.render_jobs import (
     update_job_payload,
     update_job_result,
 )
+from app.video_shorts.services.youtube_quota import YoutubeQuotaCapExceeded, next_quota_resume_at
 from app.video_shorts.services.free_tool_cache import load_text_cache, write_transcript_cache
 from app.video_shorts.services.storage import put_file_for_owner
 from app.video_shorts.services.autopilot_email_enrichment import enrich_autopilot_discovery_email_batch
@@ -1723,13 +1725,18 @@ def _execute_niche_short_ideas_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _execute_niche_build_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
-    from app.video_shorts.services.brand_owned_niches import execute_niche_build, mark_niche_build_failed
+    from app.video_shorts.services.brand_owned_niches import (
+        execute_niche_build, mark_niche_build_deferred, mark_niche_build_failed,
+    )
     payload = job.get("payload") or {}
     niche_id = str(payload.get("niche_id") or "").strip()
     if not niche_id:
         raise PermanentRenderJobError("Niche build job is missing niche_id")
     try:
         return execute_niche_build(niche_id, int(payload.get("revision") or 0))
+    except YoutubeQuotaCapExceeded as exc:
+        mark_niche_build_deferred(niche_id, exc, next_quota_resume_at())
+        raise
     except Exception as exc:
         mark_niche_build_failed(niche_id, exc)
         raise
@@ -2817,6 +2824,14 @@ def _process_next_job(
             exc.errno,
         )
         _mark_job_terminal_failure(job, _user_facing_terminal_media_message(job, exc))
+        return True
+    except YoutubeQuotaCapExceeded as exc:
+        deferred_until = next_quota_resume_at()
+        mark_job_deferred(job["id"], str(exc), deferred_until)
+        app.logger.info(
+            "Niche job deferred for YouTube quota job_id=%s type=%s deferred_until=%s",
+            job.get("id"), job.get("type"), deferred_until.isoformat(),
+        )
         return True
     except Exception as exc:
         if job.get("type") == JOB_TYPE_RENDER_SHORT and _is_oom_killed_media_process(exc):

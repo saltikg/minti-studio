@@ -591,12 +591,31 @@ def enqueue_pending_niche_build_after_completion(niche_id: Any) -> dict[str, Any
 
 
 def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
+    quota_conn = get_db_readonly()
+    try:
+        quota_row = quota_conn.execute(
+            """SELECT COALESCE(growth_enabled,FALSE),
+                      COALESCE(growth_youtube_units_budget,3000)
+                 FROM niches WHERE id=? AND owner_type='brand'""",
+            [niche_id],
+        ).fetchone()
+    finally:
+        quota_conn.close()
+    if quota_row:
+        from app.video_shorts.services.youtube_quota import require_research_project_capacity
+
+        # Candidate discovery may use its full configured budget; the weekly
+        # metrics/outlier refresh can use another 500 units afterward.
+        requested_units = (int(quota_row[1] or 3000) if bool(quota_row[0]) else 0) + 500
+        require_research_project_capacity(requested_units)
     own_channel = ensure_brand_niche_own_channel(niche_id)
     conn = get_db()
     try:
         conn.execute("UPDATE niche_build_state SET status='running',started_at=CURRENT_TIMESTAMP,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?", [niche_id])
         niche = conn.execute(
-            "SELECT slug,COALESCE(growth_enabled,FALSE) FROM niches WHERE id=? AND owner_type='brand'",
+            """SELECT slug,COALESCE(growth_enabled,FALSE),
+                      COALESCE(growth_youtube_units_budget,3000)
+                 FROM niches WHERE id=? AND owner_type='brand'""",
             [niche_id],
         ).fetchone()
         channel_count = int((conn.execute(
@@ -611,6 +630,7 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
     identity = None
     growth_report = None
     audit_report = None
+    growth_schedule = None
     identity_duration = 0.0
     if bool(niche[1]):
         update_niche_build_progress(
@@ -647,8 +667,6 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         from app.video_shorts.services.niche_auditor import run_pending_audit
 
         audit_report = run_pending_audit(niche_id, growth_revision=revision)
-        from app.video_shorts.services.niche_growth_schedule import finalize_growth_schedule
-        growth_schedule = finalize_growth_schedule(niche_id, growth_report, audit_report)
         update_niche_build_progress(
             niche_id, stage="audit",
             current=int(audit_report.get("pass", 0)) + int(audit_report.get("fail", 0))
@@ -712,6 +730,12 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         ideas = compute_niche_short_ideas(str(niche[0]))
     except NicheShortIdeasError as exc:
         ideas = {"skipped": True, "reason": str(exc)}
+    if growth_report is not None:
+        # Only a fully completed build advances the stop-rule streak. A quota
+        # deferral at any earlier stage leaves scheduling state untouched.
+        from app.video_shorts.services.niche_growth_schedule import finalize_growth_schedule
+
+        growth_schedule = finalize_growth_schedule(niche_id, growth_report, audit_report)
     if growth_report is not None:
         from app.video_shorts.services.niche_candidate_discovery import update_growth_run_flow
         update_growth_run_flow(niche_id, revision, {
@@ -779,6 +803,31 @@ def mark_niche_build_failed(niche_id: Any, error: Any) -> None:
         else:
             conn.execute(
                 "UPDATE niche_build_state SET status='failed',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
+                [message, niche_id],
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def mark_niche_build_deferred(niche_id: Any, error: Any, deferred_until: datetime) -> None:
+    conn = get_db()
+    try:
+        message = str(error or "YouTube quota exhausted; build deferred.")[:1000]
+        progress = json.dumps({
+            "stage": "deferred", "current": 0, "total": 0,
+            "message": f"YouTube quota reached. Build resumes after {deferred_until.isoformat()} UTC.",
+        })
+        if "progress_json" in table_columns(conn, "niche_build_state"):
+            conn.execute(
+                f"""UPDATE niche_build_state SET status='deferred',last_error=?,
+                           progress_json={_progress_sql(conn)},updated_at=CURRENT_TIMESTAMP
+                      WHERE niche_id=?""",
+                [message, progress, niche_id],
+            )
+        else:
+            conn.execute(
+                "UPDATE niche_build_state SET status='deferred',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE niche_id=?",
                 [message, niche_id],
             )
         conn.commit()

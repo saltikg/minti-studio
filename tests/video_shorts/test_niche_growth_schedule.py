@@ -101,6 +101,19 @@ def test_failed_run_never_changes_low_yield_streak(monkeypatch):
     assert result == {"status": "ignored_failed_run", "run_status": "failed"}
 
 
+def test_deferred_run_never_changes_low_yield_streak(monkeypatch):
+    monkeypatch.setattr(
+        niche_growth_schedule, "get_db",
+        lambda: (_ for _ in ()).throw(AssertionError("deferred runs must not touch scheduling")),
+    )
+
+    result = niche_growth_schedule.finalize_growth_schedule(
+        5, {"run_status": "deferred", "youtube_units": 0, "starting_members": 43}, None,
+    )
+
+    assert result == {"status": "ignored_failed_run", "run_status": "deferred"}
+
+
 def test_growth_member_count_includes_audited_channels_awaiting_approval():
     connection = _ScheduleConnection()
     niche_growth_schedule._growth_member_count(connection, 5)
