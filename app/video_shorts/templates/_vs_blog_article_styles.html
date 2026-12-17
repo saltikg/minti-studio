@@ -1058,11 +1058,11 @@
   .vs-blog-article-body > .figure,
   .vs-blog-article-body > .blog-motion,
   .vs-blog-article-body > img {
-    width: min(var(--blog-wide-width), calc(100vw - 24px));
+    --blog-component-width: min(var(--blog-wide-width), calc(100vw - 24px));
+    width: var(--blog-component-width);
     max-width: none;
     margin-right: 0;
-    margin-left: 50%;
-    transform: translateX(-50%);
+    margin-left: calc((100% - var(--blog-component-width)) / 2);
   }
 
   .vs-blog-lightbox {

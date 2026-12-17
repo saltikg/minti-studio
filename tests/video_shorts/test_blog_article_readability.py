@@ -56,8 +56,9 @@ def test_blog_visual_components_break_out_to_cover_width():
         ".vs-blog-article-body > img",
     ):
         assert selector in styles
-    assert "width: min(var(--blog-wide-width), calc(100vw - 24px));" in styles
-    assert "transform: translateX(-50%);" in styles
+    assert "--blog-component-width: min(var(--blog-wide-width), calc(100vw - 24px));" in styles
+    assert "width: var(--blog-component-width);" in styles
+    assert "margin-left: calc((100% - var(--blog-component-width)) / 2);" in styles
 
 
 def test_blog_template_renders_closed_toc_and_updated_line():
