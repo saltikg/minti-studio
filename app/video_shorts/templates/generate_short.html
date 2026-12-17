@@ -6953,6 +6953,45 @@
       overflow-y: auto;
     }
   }
+
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-text-document {
+    font-size: 17px;
+    line-height: 1.75;
+    word-spacing: 1px;
+  }
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-text-paragraph {
+    width: 100%;
+    max-width: 75ch;
+    margin-right: auto;
+    margin-left: 0;
+  }
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-clip-editor-mount .clip-text-trim-editor {
+    flex: 1 1 auto;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    min-height: 230px;
+  }
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .clip-text-trim-scroll {
+    padding-right: max(10px, calc(100% - 75ch - 10px));
+    font-size: 17px;
+    line-height: 1.75;
+    word-spacing: 1px;
+    text-align: left;
+  }
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .clip-text-trim-word.is-muted:not(.is-selected):not(.is-hook) {
+    color: #5b6573;
+    text-decoration: none;
+  }
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .clip-text-trim-word:not(.is-muted):not(.is-hook) {
+    color: #f3f4f6;
+  }
+  body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .clip-text-trim-word.is-muted:not(.is-selected):not(.is-hook):hover {
+    border-radius: 4px;
+    background: rgba(148, 163, 184, 0.12);
+    color: #7b8796;
+    cursor: pointer;
+  }
 </style>
 
 

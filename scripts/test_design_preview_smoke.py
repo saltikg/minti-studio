@@ -824,6 +824,7 @@ def _assert_generate_layout_widths(
           });
           if (!matchingForm) {
             matchingForm = document.createElement('form');
+            matchingForm.className = 'clip-rail-edit-form is-mounted-in-v2-editor';
             matchingForm.dataset.editTitleTimeForm = '1';
             matchingForm.dataset.planIndex = planIndex;
             matchingForm.dataset.editUrl = `/smoke/edit/${planIndex}`;
@@ -841,9 +842,16 @@ def _assert_generate_layout_widths(
                 <div data-edit-duration-label></div>
                 <div data-edit-duration-warning></div>
                 <div data-edit-title-time-error></div>
-                <button type="submit" data-edit-title-time-save>Save</button>
               </div>
               <div class="clip-text-trim-editor" data-clip-text-trim-editor></div>
+              <div class="generate-v2-clip-editor-footer">
+                <div class="generate-v2-clip-editor-footer-left">
+                  <button type="button" class="btn btn-sm generate-v2-editor-delete-clip-btn">Delete clip</button>
+                </div>
+                <div class="generate-v2-clip-editor-footer-right">
+                  <button type="submit" class="btn btn-sm btn-primary" data-edit-title-time-save>Save</button>
+                </div>
+              </div>
             `;
             matchingForm.querySelector('[name="title"]').value = savedPlan.title;
             matchingForm.querySelector('[data-edit-start-input]').value = String(savedPlan.start);
@@ -892,10 +900,76 @@ def _assert_generate_layout_widths(
     assert shorts["schedule"] and shorts["actions"] and shorts["rightCard"], shorts
     assert shorts["actions"]["bottom"] <= shorts["rightCard"]["bottom"] + 1, shorts
 
+    trim_readability = page.evaluate(
+        """() => {
+          const form = document.querySelector('#generate-v2-clip-editor-mount [data-edit-title-time-form]');
+          const editor = form?.querySelector('[data-clip-text-trim-editor]');
+          const scroll = form?.querySelector('[data-clip-trim-scroll]');
+          const footer = form?.querySelector('.generate-v2-clip-editor-footer');
+          const muted = form?.querySelector('.clip-text-trim-word.is-muted:not(.is-hook)');
+          const kept = form?.querySelector('.clip-text-trim-word[data-normal-kept="1"]:not(.is-hook)');
+          const hook = form?.querySelector('.clip-text-trim-word.is-hook');
+          const scrollStyle = scroll ? getComputedStyle(scroll) : null;
+          const mutedStyle = muted ? getComputedStyle(muted) : null;
+          const keptStyle = kept ? getComputedStyle(kept) : null;
+          const editorRect = editor?.getBoundingClientRect();
+          const footerRect = footer?.getBoundingClientRect();
+          const probe = document.createElement('span');
+          probe.style.cssText = 'position:absolute;visibility:hidden;width:75ch;font:inherit';
+          scroll?.appendChild(probe);
+          const maxTextWidth = probe.getBoundingClientRect().width;
+          probe.remove();
+          return {
+            fontSize: scrollStyle?.fontSize || '',
+            lineHeight: scrollStyle?.lineHeight || '',
+            wordSpacing: scrollStyle?.wordSpacing || '',
+            textWidth: scroll ? scroll.clientWidth
+              - (parseFloat(scrollStyle.paddingLeft) || 0)
+              - (parseFloat(scrollStyle.paddingRight) || 0) : 0,
+            maxTextWidth,
+            mutedColor: mutedStyle?.color || '',
+            mutedDecoration: mutedStyle?.textDecorationLine || '',
+            keptColor: keptStyle?.color || '',
+            hasHookHighlight: !!hook && getComputedStyle(hook).backgroundColor !== 'rgba(0, 0, 0, 0)',
+            footerGap: editorRect && footerRect ? footerRect.top - editorRect.bottom : null,
+            editorHeight: editorRect?.height || 0,
+          };
+        }"""
+    )
+    assert trim_readability["fontSize"] == "17px", trim_readability
+    assert abs(float(trim_readability["lineHeight"].removesuffix("px")) - 29.75) <= 0.2, trim_readability
+    assert trim_readability["wordSpacing"] == "1px", trim_readability
+    assert trim_readability["textWidth"] <= trim_readability["maxTextWidth"] + 2, trim_readability
+    assert trim_readability["mutedColor"] == "rgb(91, 101, 115)", trim_readability
+    assert trim_readability["mutedDecoration"] == "none", trim_readability
+    assert trim_readability["keptColor"] == "rgb(243, 244, 246)", trim_readability
+    assert trim_readability["hasHookHighlight"], trim_readability
+    assert trim_readability["footerGap"] is not None and trim_readability["footerGap"] <= 12, trim_readability
+
     if GENERATE_LAYOUT_SMOKE_DIR:
         GENERATE_LAYOUT_SMOKE_DIR.mkdir(parents=True, exist_ok=True)
         page.screenshot(
-            path=str(GENERATE_LAYOUT_SMOKE_DIR / f"your-clips-{width}x{height}.png"),
+            path=str(GENERATE_LAYOUT_SMOKE_DIR / f"your-clips-hook-{width}x{height}.png"),
+            full_page=False,
+        )
+
+    normal_clip = page.evaluate(
+        """() => {
+          const form = document.querySelector('#generate-v2-clip-editor-mount [data-edit-title-time-form]');
+          const input = form?.querySelector('[data-edit-keep-ranges-input]');
+          if (!form || !input) return false;
+          const ranges = JSON.parse(input.value || '[]').filter(part => part?.role !== 'hook');
+          if (!ranges.length) return false;
+          input.value = JSON.stringify(ranges);
+          renderClipTextTrimEditor(form);
+          return !form.querySelector('[data-clip-trim-hook-block]');
+        }"""
+    )
+    assert normal_clip, trim_readability
+    page.wait_for_timeout(100)
+    if GENERATE_LAYOUT_SMOKE_DIR:
+        page.screenshot(
+            path=str(GENERATE_LAYOUT_SMOKE_DIR / f"your-clips-normal-{width}x{height}.png"),
             full_page=False,
         )
 
@@ -970,6 +1044,41 @@ def _assert_generate_layout_widths(
     assert abs(
         transcript["sourceFrame"]["width"] / transcript["sourceFrame"]["height"] - 16 / 9
     ) <= 0.01, transcript
+    make_clip_readability = page.evaluate(
+        """() => {
+          const documentEl = document.querySelector('[data-generate-v2-text-document]');
+          const paragraph = documentEl?.querySelector('.generate-v2-text-paragraph');
+          const timestamp = documentEl?.querySelector('.generate-v2-text-time');
+          const documentStyle = documentEl ? getComputedStyle(documentEl) : null;
+          const paragraphStyle = paragraph ? getComputedStyle(paragraph) : null;
+          const timestampStyle = timestamp ? getComputedStyle(timestamp) : null;
+          const probe = document.createElement('span');
+          probe.style.cssText = 'position:absolute;visibility:hidden;width:75ch;font:inherit';
+          paragraph?.appendChild(probe);
+          const maxTextWidth = probe.getBoundingClientRect().width;
+          probe.remove();
+          return {
+            fontSize: documentStyle?.fontSize || '',
+            lineHeight: documentStyle?.lineHeight || '',
+            wordSpacing: documentStyle?.wordSpacing || '',
+            paragraphWidth: paragraph?.getBoundingClientRect().width || 0,
+            maxTextWidth,
+            paragraphLeft: paragraph?.getBoundingClientRect().left || 0,
+            documentLeft: documentEl?.getBoundingClientRect().left || 0,
+            timestampFontSize: timestampStyle?.fontSize || '',
+            timestampDisplay: timestampStyle?.display || '',
+            paragraphMaxWidth: paragraphStyle?.maxWidth || '',
+          };
+        }"""
+    )
+    assert make_clip_readability["fontSize"] == "17px", make_clip_readability
+    assert abs(float(make_clip_readability["lineHeight"].removesuffix("px")) - 29.75) <= 0.2, make_clip_readability
+    assert make_clip_readability["wordSpacing"] == "1px", make_clip_readability
+    assert make_clip_readability["paragraphWidth"] <= make_clip_readability["maxTextWidth"] + 2, make_clip_readability
+    assert abs(make_clip_readability["paragraphLeft"] - make_clip_readability["documentLeft"]) <= 2, make_clip_readability
+    assert make_clip_readability["paragraphMaxWidth"].endswith("px"), make_clip_readability
+    assert make_clip_readability["timestampFontSize"], make_clip_readability
+    assert make_clip_readability["timestampDisplay"] != "none", make_clip_readability
     if GENERATE_LAYOUT_SMOKE_DIR:
         page.screenshot(
             path=str(GENERATE_LAYOUT_SMOKE_DIR / f"make-a-clip-{width}x{height}.png"),
@@ -1986,6 +2095,8 @@ def run(
                     _ensure_smoke_active_clip(page)
                     if trim_hook_only:
                         _assert_trim_adds_hook_from_removed_words(page, "trim-hook-only")
+                        _assert_trim_selection_keeps_exact_first_word(page, "trim-hook-only")
+                        _assert_trim_restore_keeps_only_selected_words(page, "trim-hook-only")
                     elif trim_focused_only:
                         _assert_saved_hook_trim_preserves_hook(page, "trim-focused-only", saved_hook_plan)
                     elif generate_layout_only:
