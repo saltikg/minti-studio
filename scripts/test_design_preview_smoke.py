@@ -783,9 +783,14 @@ def _assert_generate_layout_widths(
             }
           });
           const planIndex = String(matchingForm?.dataset.planIndex || `layout-smoke-${savedPlan.plan_index}`);
+          const previewPlanIndex = String(
+            document.querySelector('.clip-card.is-active[data-plan-index]')?.dataset.planIndex
+            || document.querySelector('.clip-card[data-plan-index]')?.dataset.planIndex
+            || planIndex,
+          );
           await window.setGenerateV2ActiveTab('shorts', {
             persist: false,
-            selectedPlanIndex: planIndex,
+            selectedPlanIndex: previewPlanIndex,
           });
           if (!matchingForm) {
             matchingForm = document.createElement('form');
