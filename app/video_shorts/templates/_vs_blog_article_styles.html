@@ -56,6 +56,12 @@
     font-size: 0.9rem;
   }
 
+  .vs-blog-article-updated {
+    margin-top: -0.45rem;
+    color: rgba(203, 213, 225, 0.9);
+    font-size: 0.9rem;
+  }
+
   .vs-blog-cover {
     width: 100%;
     border-radius: 22px;
@@ -72,10 +78,11 @@
 
   .vs-blog-richtext {
     width: 100%;
-    max-width: 50rem;
+    max-width: 45rem;
     margin-inline: auto;
-    font-size: 1.05rem;
-    color: rgba(226, 232, 240, 0.95);
+    font-size: 20px;
+    line-height: 1.75;
+    color: #edf2f7;
   }
 
   .vs-blog-richtext p {
@@ -85,11 +92,13 @@
 
   .vs-blog-richtext h2 {
     margin: 2.4rem 0 0.9rem;
+    font-size: 34px;
     line-height: 1.25;
   }
 
   .vs-blog-richtext h3 {
     margin: 1.8rem 0 0.6rem;
+    font-size: 24px;
     line-height: 1.25;
   }
 
@@ -107,7 +116,41 @@
 
   .vs-blog-richtext li {
     margin-bottom: 0.35rem;
-    line-height: 1.65;
+    line-height: 1.75;
+  }
+
+  .vs-blog-toc {
+    width: 100%;
+    max-width: 45rem;
+    margin-inline: auto;
+    border: 1px solid rgba(45, 212, 191, 0.25);
+    border-radius: 16px;
+    background: rgba(15, 23, 32, 0.88);
+  }
+
+  .vs-blog-toc summary {
+    padding: 16px 19px;
+    color: #f3f7fa;
+    font-size: 1rem;
+    font-weight: 750;
+    cursor: pointer;
+  }
+
+  .vs-blog-toc nav {
+    padding: 0 19px 17px;
+  }
+
+  .vs-blog-toc ol {
+    display: grid;
+    gap: 0.55rem;
+    margin: 0;
+    padding-left: 1.35rem;
+  }
+
+  .vs-blog-toc a {
+    color: #a7eadb;
+    line-height: 1.5;
+    text-underline-offset: 0.18em;
   }
 
   .vs-blog-richtext a {
@@ -171,7 +214,8 @@
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.09);
     background: #121a27;
-    line-height: 1.6;
+    font-size: 1rem;
+    line-height: 1.75;
   }
 
   .vs-blog-richtext .vs-callout::before {
@@ -319,7 +363,7 @@
   .vs-blog-richtext table {
     border-collapse: collapse;
     margin: 1.75rem 0;
-    font-size: 0.98rem;
+    font-size: 1rem;
     border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 12px;
     overflow: hidden;
@@ -331,7 +375,7 @@
     padding: 0.85rem 1.05rem;
     border-bottom: 1px solid rgba(255, 255, 255, 0.09);
     vertical-align: top;
-    line-height: 1.5;
+    line-height: 1.75;
   }
 
   .vs-blog-richtext thead th {
@@ -360,7 +404,7 @@
     border: 0;
     border-radius: 0;
     border-collapse: collapse;
-    font-size: 0.98rem;
+    font-size: 1rem;
   }
 
   .vs-blog-article-page .table-shell thead {
@@ -384,7 +428,7 @@
     border-top: 1px solid rgba(39, 52, 62, 0.95);
     vertical-align: top;
     color: #cbd1d7;
-    line-height: 1.5;
+    line-height: 1.75;
   }
 
   .vs-blog-article-page .table-shell tbody tr:nth-child(even) {
@@ -449,7 +493,8 @@
   .vs-blog-article-page .callout p {
     margin: 0;
     color: #c9d0d5;
-    line-height: 1.65;
+    font-size: 1rem;
+    line-height: 1.75;
   }
 
   .vs-blog-article-page .callout p + p {
@@ -648,13 +693,15 @@
 
   .vs-blog-article-page .step h3 {
     margin: 1px 0 4px;
-    font-size: 1.125rem;
+    font-size: 24px;
     line-height: 1.3;
   }
 
   .vs-blog-article-page .step p {
     margin: 0;
     color: var(--text-2);
+    font-size: 1rem;
+    line-height: 1.75;
   }
 
   .vs-blog-article-page .checklist .step {
@@ -756,8 +803,8 @@
   .vs-blog-article-page .blog-card-body p {
     margin: 0.6rem 0 0;
     color: rgba(203, 213, 225, 0.82);
-    font-size: 0.95rem;
-    line-height: 1.5;
+    font-size: 1rem;
+    line-height: 1.75;
   }
 
   .vs-blog-article-page .blog-card-meta {
@@ -1089,6 +1136,19 @@
   }
 
   @media (max-width: 620px) {
+    .vs-blog-richtext {
+      font-size: 18px;
+    }
+
+    .vs-blog-richtext h2 {
+      font-size: 30px;
+    }
+
+    .vs-blog-richtext h3,
+    .vs-blog-article-page .step h3 {
+      font-size: 22px;
+    }
+
     .vs-blog-article-page .blog-cards--2,
     .vs-blog-article-page .blog-cards--3 {
       grid-template-columns: 1fr;
@@ -1111,7 +1171,7 @@
     .vs-blog-article-page .table-shell th,
     .vs-blog-article-page .table-shell td {
       padding: 13px 12px;
-      font-size: 0.82rem;
+      font-size: 1rem;
     }
 
     .vs-blog-richtext .vs-callout {

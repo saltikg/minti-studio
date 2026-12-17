@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from datetime import datetime, timezone
+from html import unescape
 from typing import Any
 from urllib.parse import urlparse
 
@@ -47,6 +50,49 @@ def _iso_utc(value: Any) -> str:
     return value.replace(microsecond=0).isoformat()
 
 
+def _heading_anchor(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", normalized.lower()).strip("-") or "section"
+
+
+def _add_h2_anchors(content_html: str) -> tuple[str, list[dict[str, str]]]:
+    toc: list[dict[str, str]] = []
+    used_ids: set[str] = set()
+
+    def replace_heading(match: re.Match[str]) -> str:
+        attrs = match.group("attrs")
+        body = match.group("body")
+        title = unescape(re.sub(r"<[^>]+>", "", body)).strip()
+        existing_id = re.search(r'\bid=["\']([^"\']+)["\']', attrs, flags=re.IGNORECASE)
+        base_id = existing_id.group(1) if existing_id else _heading_anchor(title)
+        anchor = base_id
+        suffix = 2
+        while anchor in used_ids:
+            anchor = f"{base_id}-{suffix}"
+            suffix += 1
+        used_ids.add(anchor)
+        toc.append({"id": anchor, "title": title})
+        if existing_id:
+            attrs = re.sub(
+                r'\bid=["\'][^"\']+["\']',
+                f'id="{anchor}"',
+                attrs,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        else:
+            attrs = f'{attrs} id="{anchor}"'
+        return f"<h2{attrs}>{body}</h2>"
+
+    rendered = re.sub(
+        r"<h2(?P<attrs>[^>]*)>(?P<body>.*?)</h2>",
+        replace_heading,
+        content_html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return rendered, toc
+
+
 def _serialize_article(article: dict[str, Any]) -> dict[str, Any]:
     article = dict(article)
     article["reading_time"] = compute_reading_time_minutes(article.get("content"))
@@ -57,12 +103,20 @@ def _serialize_article(article: dict[str, Any]) -> dict[str, Any]:
     article["published_on_display"] = (
         f"{published_at.strftime('%B')} {published_at.day}, {published_at.year}" if published_at else ""
     )
+    updated_date = updated_at.date() if updated_at else None
+    published_date = published_at.date() if published_at else None
+    article["updated_on_display"] = (
+        f"{updated_at.strftime('%B')} {updated_at.day}, {updated_at.year}"
+        if updated_at and updated_date != published_date
+        else ""
+    )
     article["url"] = url_for("video_shorts_bp.blog_article", slug=article["slug"])
     article["canonical_url"] = _absolute_url(article["url"])
     article["cover_image_absolute_url"] = (
         _absolute_url(article["cover_image_url"]) if article.get("cover_image_url") else ""
     )
-    article["content_html"] = render_markdown(article.get("content") or "")
+    content_html = render_markdown(article.get("content") or "")
+    article["content_html"], article["table_of_contents"] = _add_h2_anchors(content_html)
     return article
 
 

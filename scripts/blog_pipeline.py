@@ -3084,6 +3084,7 @@ def _writer_prompt(topic: dict[str, Any] | None = None) -> str:
 
 Required JSON keys: title, slug, summary, content_md, meta_title, meta_description, reading_time, faq, cover, visuals.
 The article title must equal topic.title exactly. Never rewrite, lengthen, subtitle, or improve it. The page template renders the single H1, so never put an H1 or a title line in content_md and never repeat the summary/excerpt as the opening body line. Topic titles already follow the scout's plain search-style rules, contain the cluster search phrase, avoid poetic wording, and stay near 70 characters.
+The first paragraph after the opening callout must begin with one bold sentence that directly answers the title's question, followed by one or two normal sentences. Use Markdown **...** for that opening answer sentence and do not bold the rest of the paragraph.
 Do not add an FAQ heading or FAQ questions to content_md. The renderer appends the structured faq array after the article body.
 Never use internal production labels as Markdown headings, including "Final CTA", "CTA", "Intro", "Introduction", "Conclusion section", or "Call to action". Give every reader-facing section a descriptive heading instead.
 Never state a price, dollar amount, monthly amount, package amount, or price-derived claim anywhere in an auto-generated post. Link to /autopilot or /video_shorts/#pricing for current plan details instead.
