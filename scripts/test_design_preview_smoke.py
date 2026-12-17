@@ -448,16 +448,16 @@ def _assert_saved_hook_trim_preserves_hook(page: Page, variant: str, saved_plan:
             form.dataset.initialKeepRanges = JSON.stringify(savedPlan.ranges);
             form.dataset.readonly = '0';
             form.innerHTML = `
-              <input type="hidden" name="title" value="">
-              <input type="hidden" name="start" data-edit-start-input>
-              <input type="hidden" name="end" data-edit-end-input>
-              <input type="hidden" name="keep_ranges" data-edit-keep-ranges-input>
-              <input type="hidden" name="selection_source" value="transcript_words">
+              <input name="title" value="">
+              <input name="start" data-edit-start-input>
+              <input name="end" data-edit-end-input>
+              <input name="keep_ranges" data-edit-keep-ranges-input>
+              <input name="selection_source" value="transcript_words">
               <div class="clip-text-trim-editor" data-clip-text-trim-editor></div>
-              <div class="d-none" data-edit-duration-label></div>
-              <div class="d-none" data-edit-duration-warning></div>
-              <div class="d-none" data-edit-title-time-error></div>
-              <button type="submit" class="d-none" data-edit-title-time-save>Save</button>`;
+              <div data-edit-duration-label></div>
+              <div data-edit-duration-warning></div>
+              <div data-edit-title-time-error></div>
+              <button type="submit" data-edit-title-time-save>Save</button>`;
             form.querySelector('[name="title"]').value = savedPlan.title;
             form.querySelector('[data-edit-start-input]').value = String(savedPlan.start);
             form.querySelector('[data-edit-end-input]').value = String(savedPlan.end);
@@ -802,16 +802,19 @@ def _assert_generate_layout_widths(
             matchingForm.dataset.initialKeepRanges = JSON.stringify(savedPlan.ranges);
             matchingForm.dataset.readonly = '0';
             matchingForm.innerHTML = `
-              <input name="title" value="">
-              <input name="start" data-edit-start-input>
-              <input name="end" data-edit-end-input>
-              <input name="keep_ranges" data-edit-keep-ranges-input>
-              <input name="selection_source" value="transcript_words">
+              <div style="display:none">
+                <input name="title" value="">
+                <input name="start" data-edit-start-input>
+                <input name="end" data-edit-end-input>
+                <input name="keep_ranges" data-edit-keep-ranges-input>
+                <input name="selection_source" value="transcript_words">
+                <div data-edit-duration-label></div>
+                <div data-edit-duration-warning></div>
+                <div data-edit-title-time-error></div>
+                <button type="submit" data-edit-title-time-save>Save</button>
+              </div>
               <div class="clip-text-trim-editor" data-clip-text-trim-editor></div>
-              <div data-edit-duration-label></div>
-              <div data-edit-duration-warning></div>
-              <div data-edit-title-time-error></div>
-              <button type="submit" data-edit-title-time-save>Save</button>`;
+            `;
             matchingForm.querySelector('[name="title"]').value = savedPlan.title;
             matchingForm.querySelector('[data-edit-start-input]').value = String(savedPlan.start);
             matchingForm.querySelector('[data-edit-end-input]').value = String(savedPlan.end);
