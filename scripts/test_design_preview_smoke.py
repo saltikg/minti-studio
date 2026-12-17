@@ -752,6 +752,8 @@ def _generate_layout_metrics(page: Page, tab: str) -> dict:
             ? document.querySelector('[data-generate-v2-right="shorts"] .generate-v2-media-column > video')
             : document.querySelector('[data-generate-v2-right="transcript"] .trs-player-frame');
           const rightCard = right?.querySelector('.generate-v2-right-card');
+          const sourceFrame = right?.querySelector('.trs-player-frame');
+          const sourceMedia = sourceFrame?.querySelector('video, iframe');
           const schedule = right?.querySelector('.generate-v2-schedule-row');
           const actions = right?.querySelector('.generate-v2-primary-actions');
           const toggle = menu?.querySelector('.vs-generate-sidebar-toggle');
@@ -772,6 +774,9 @@ def _generate_layout_metrics(page: Page, tab: str) -> dict:
             actions: rect(actions),
             rightCard: rect(rightCard),
             rightOverflow: rightCard ? rightCard.scrollHeight - rightCard.clientHeight : null,
+            sourceFrame: rect(sourceFrame),
+            sourceMedia: rect(sourceMedia),
+            sourceOverflowX: sourceFrame ? sourceFrame.scrollWidth - sourceFrame.clientWidth : null,
             rightGap: rightRect ? window.innerWidth - rightRect.right : null,
             leftGap: rightRect && leftRect ? rightRect.left - leftRect.right : null,
             missingLabels: links.filter(link => !link.getAttribute('aria-label') || !link.getAttribute('title')).length,
@@ -957,9 +962,60 @@ def _assert_generate_layout_widths(
     assert transcript["rightGap"] is not None and abs(transcript["rightGap"]) <= 1, transcript
     assert transcript["leftGap"] is not None and abs(transcript["leftGap"]) <= 1, transcript
     assert transcript["media"] and transcript["media"]["width"] >= 340, transcript
+    assert transcript["sourceFrame"] and transcript["sourceMedia"], transcript
+    assert transcript["sourceFrame"]["right"] <= transcript["right"]["right"] + 1, transcript
+    assert transcript["sourceMedia"]["right"] <= transcript["right"]["right"] + 1, transcript
+    assert transcript["sourceMedia"]["right"] <= width + 1, transcript
+    assert transcript["sourceOverflowX"] is not None and transcript["sourceOverflowX"] <= 1, transcript
+    assert abs(
+        transcript["sourceFrame"]["width"] / transcript["sourceFrame"]["height"] - 16 / 9
+    ) <= 0.01, transcript
     if GENERATE_LAYOUT_SMOKE_DIR:
         page.screenshot(
             path=str(GENERATE_LAYOUT_SMOKE_DIR / f"make-a-clip-{width}x{height}.png"),
+            full_page=False,
+        )
+
+    preview_started = page.evaluate(
+        """async () => {
+          const words = getGenerateV2TranscriptWords();
+          if (!words.length || typeof window.__generateV2SetTextParts !== 'function') {
+            return false;
+          }
+          const first = 0;
+          let last = Math.min(words.length - 1, 1);
+          while (last + 1 < words.length && Number(words[last]?.end || 0) - Number(words[first]?.start || 0) < 8) {
+            last += 1;
+          }
+          window.__generateV2SetTextParts([{
+            start: Number(words[first]?.start || 0),
+            end: Number(words[last]?.end || words[last]?.start || 0),
+            start_word_index: first,
+            end_word_index: last,
+          }]);
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const button = document.querySelector('[data-generate-v2-text-preview-all]');
+          if (!button || button.disabled) return false;
+          button.click();
+          return true;
+        }"""
+    )
+    assert preview_started, transcript
+    page.wait_for_function(
+        """() => {
+          const controls = document.querySelector('[data-generate-v2-text-preview-controls]');
+          return controls && !controls.classList.contains('d-none');
+        }""",
+        timeout=10_000,
+    )
+    page.wait_for_timeout(180)
+    playing = _generate_layout_metrics(page, "transcript")
+    assert playing["sourceFrame"]["right"] <= playing["right"]["right"] + 1, playing
+    assert playing["sourceMedia"]["right"] <= width + 1, playing
+    assert playing["sourceOverflowX"] <= 1, playing
+    if GENERATE_LAYOUT_SMOKE_DIR:
+        page.screenshot(
+            path=str(GENERATE_LAYOUT_SMOKE_DIR / f"make-a-clip-playing-{width}x{height}.png"),
             full_page=False,
         )
     _print_pass(

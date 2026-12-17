@@ -6879,6 +6879,37 @@
       min-height: 0;
       overflow: hidden;
     }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"],
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] [data-generate-v2-source-player-card],
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-shell,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-frame {
+      box-sizing: border-box;
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] [data-generate-v2-source-player-card],
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-shell {
+      overflow-x: hidden;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-frame {
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+      margin-inline: auto;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-frame.is-portrait {
+      width: var(--generate-v2-source-player-width, 100%);
+      height: var(--generate-v2-source-player-height, auto);
+      aspect-ratio: 9 / 16;
+    }
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-frame iframe,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-frame video,
+    body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] [data-generate-v2-right="transcript"] .trs-player-frame > div {
+      box-sizing: border-box;
+      width: 100% !important;
+      min-width: 0;
+      max-width: 100% !important;
+    }
     body.vs-generate-page #clip-workbench-shell[data-generate-v2="1"] .generate-v2-right-card {
       box-sizing: border-box;
       width: 100%;
@@ -11218,6 +11249,9 @@ document.addEventListener("DOMContentLoaded", () => {
         destroy: () => {},
       };
     }
+    frame.classList.remove("is-portrait");
+    frame.style.removeProperty("--generate-v2-source-player-width");
+    frame.style.removeProperty("--generate-v2-source-player-height");
 
     let pollTimer = null;
     let nowPlayingIndex = null;
@@ -11277,7 +11311,11 @@ document.addEventListener("DOMContentLoaded", () => {
       video.src = source.src;
       frame.replaceChildren(video);
       const updateFromElement = () => setNowPlayingByTime(video.currentTime || 0);
-      video.addEventListener("loadedmetadata", () => setStatus("Ready"));
+      video.addEventListener("loadedmetadata", () => {
+        setStatus("Ready");
+        frame.classList.toggle("is-portrait", video.videoHeight > video.videoWidth);
+        syncGenerateV2SourcePlayerFit();
+      });
       video.addEventListener("timeupdate", updateFromElement);
       video.addEventListener("play", () => setStatus("Playing"));
       video.addEventListener("pause", () => setStatus("Paused"));
@@ -14277,6 +14315,43 @@ const syncGenerateV2PreviewMediaFit = () => {
   });
 };
 
+let generateV2SourcePlayerFitFrame = 0;
+const syncGenerateV2SourcePlayerFit = () => {
+  window.cancelAnimationFrame(generateV2SourcePlayerFitFrame);
+  generateV2SourcePlayerFitFrame = window.requestAnimationFrame(() => {
+    const root = getGenerateV2Root();
+    const rightPanel = root?.querySelector('[data-generate-v2-right="transcript"]');
+    const frame = rightPanel?.querySelector('.trs-player-frame');
+    if (!rightPanel || !frame) {
+      return;
+    }
+    const video = frame.querySelector(':scope > video');
+    if (video?.videoWidth && video?.videoHeight) {
+      frame.classList.toggle('is-portrait', video.videoHeight > video.videoWidth);
+    }
+    if (!frame.classList.contains('is-portrait')) {
+      frame.style.removeProperty('--generate-v2-source-player-width');
+      frame.style.removeProperty('--generate-v2-source-player-height');
+      return;
+    }
+    if (!window.matchMedia?.('(min-width: 1024px)').matches || rightPanel.offsetParent === null) {
+      frame.style.removeProperty('--generate-v2-source-player-width');
+      frame.style.removeProperty('--generate-v2-source-player-height');
+      return;
+    }
+    const panelRect = rightPanel.getBoundingClientRect();
+    const frameRect = frame.getBoundingClientRect();
+    const status = rightPanel.querySelector('.trs-player-status');
+    const statusHeight = status?.offsetParent !== null ? status.getBoundingClientRect().height : 0;
+    const availableHeight = Math.max(120, panelRect.bottom - frameRect.top - statusHeight);
+    const availableWidth = Math.max(1, rightPanel.clientWidth);
+    const targetHeight = Math.min(availableWidth * 16 / 9, availableHeight);
+    const targetWidth = targetHeight * 9 / 16;
+    frame.style.setProperty('--generate-v2-source-player-width', `${Math.floor(targetWidth)}px`);
+    frame.style.setProperty('--generate-v2-source-player-height', `${Math.floor(targetHeight)}px`);
+  });
+};
+
 const syncGenerateV2WorkbenchHeight = () => {
   const root = getGenerateV2Root();
   const layout = root?.querySelector("[data-generate-v2-layout]");
@@ -14308,6 +14383,7 @@ const syncGenerateV2WorkbenchHeight = () => {
     root.style.setProperty("--generate-v2-transcript-card-max-height", `${Math.min(...targetHeights)}px`);
   }
   syncGenerateV2PreviewMediaFit();
+  syncGenerateV2SourcePlayerFit();
 };
 
 const initGenerateV2LazyThumbnails = (scope = document) => {
