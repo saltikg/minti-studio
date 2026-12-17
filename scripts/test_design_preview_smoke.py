@@ -1075,6 +1075,7 @@ def _assert_generate_layout_widths(
             maxTextWidth,
             paragraphLeft: paragraph?.getBoundingClientRect().left || 0,
             documentLeft: documentEl?.getBoundingClientRect().left || 0,
+            documentPaddingLeft: parseFloat(documentStyle?.paddingLeft || '0') || 0,
             timestampFontSize: timestampStyle?.fontSize || '',
             timestampDisplay: timestampStyle?.display || '',
             paragraphMaxWidth: paragraphStyle?.maxWidth || '',
@@ -1085,7 +1086,11 @@ def _assert_generate_layout_widths(
     assert abs(float(make_clip_readability["lineHeight"].removesuffix("px")) - 29.75) <= 0.2, make_clip_readability
     assert make_clip_readability["wordSpacing"] == "1px", make_clip_readability
     assert make_clip_readability["paragraphWidth"] <= make_clip_readability["maxTextWidth"] + 2, make_clip_readability
-    assert abs(make_clip_readability["paragraphLeft"] - make_clip_readability["documentLeft"]) <= 2, make_clip_readability
+    assert abs(
+        make_clip_readability["paragraphLeft"]
+        - make_clip_readability["documentLeft"]
+        - make_clip_readability["documentPaddingLeft"]
+    ) <= 2, make_clip_readability
     assert make_clip_readability["paragraphMaxWidth"].endswith("px"), make_clip_readability
     assert make_clip_readability["timestampFontSize"], make_clip_readability
     assert make_clip_readability["timestampDisplay"] != "none", make_clip_readability
