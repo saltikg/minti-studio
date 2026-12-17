@@ -31,7 +31,9 @@ def test_article_serialization_adds_unique_h2_anchors_toc_and_updated_date(monke
 def test_article_readability_css_has_requested_type_scale_and_mobile_table_scroll():
     styles = Path("app/video_shorts/templates/_vs_blog_article_styles.html").read_text(encoding="utf-8")
 
-    assert "max-width: 45rem;" in styles
+    assert "--blog-prose-width: 820px;" in styles
+    assert "--blog-wide-width: 860px;" in styles
+    assert "max-width: var(--blog-prose-width);" in styles
     assert "font-size: 20px;" in styles
     assert "line-height: 1.75;" in styles
     assert "font-size: 34px;" in styles
@@ -39,6 +41,23 @@ def test_article_readability_css_has_requested_type_scale_and_mobile_table_scrol
     mobile = styles[styles.index("@media (max-width: 620px)") :]
     assert "font-size: 18px;" in mobile
     assert "overflow-x: auto;" in mobile
+
+
+def test_blog_visual_components_break_out_to_cover_width():
+    styles = Path("app/video_shorts/templates/_vs_blog_article_styles.html").read_text(encoding="utf-8")
+
+    for selector in (
+        ".vs-blog-article-body > .table-shell",
+        ".vs-blog-article-body > .blog-cards",
+        ".vs-blog-article-body > .steps",
+        ".vs-blog-article-body > .diagram-figure",
+        ".vs-blog-article-body > .figure",
+        ".vs-blog-article-body > .blog-motion",
+        ".vs-blog-article-body > img",
+    ):
+        assert selector in styles
+    assert "width: min(var(--blog-wide-width), calc(100vw - 24px));" in styles
+    assert "transform: translateX(-50%);" in styles
 
 
 def test_blog_template_renders_closed_toc_and_updated_line():

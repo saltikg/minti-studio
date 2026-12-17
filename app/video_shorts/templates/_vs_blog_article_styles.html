@@ -1,5 +1,7 @@
 <style>
   .vs-blog-article-page {
+    --blog-prose-width: 820px;
+    --blog-wide-width: 860px;
     width: 100%;
     max-width: 860px;
     margin: 0 auto;
@@ -78,7 +80,7 @@
 
   .vs-blog-richtext {
     width: 100%;
-    max-width: 45rem;
+    max-width: var(--blog-prose-width);
     margin-inline: auto;
     font-size: 20px;
     line-height: 1.75;
@@ -121,7 +123,7 @@
 
   .vs-blog-toc {
     width: 100%;
-    max-width: 45rem;
+    max-width: var(--blog-prose-width);
     margin-inline: auto;
     border: 1px solid rgba(45, 212, 191, 0.25);
     border-radius: 16px;
@@ -1047,6 +1049,20 @@
     font-size: 0.9rem;
     line-height: 1.55;
     background: rgba(255, 255, 255, 0.018);
+  }
+
+  .vs-blog-article-body > .table-shell,
+  .vs-blog-article-body > .blog-cards,
+  .vs-blog-article-body > .steps,
+  .vs-blog-article-body > .diagram-figure,
+  .vs-blog-article-body > .figure,
+  .vs-blog-article-body > .blog-motion,
+  .vs-blog-article-body > img {
+    width: min(var(--blog-wide-width), calc(100vw - 24px));
+    max-width: none;
+    margin-right: 0;
+    margin-left: 50%;
+    transform: translateX(-50%);
   }
 
   .vs-blog-lightbox {
