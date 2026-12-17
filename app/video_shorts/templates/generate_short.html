@@ -14235,7 +14235,9 @@ const syncGenerateV2PreviewMediaFit = () => {
     // Measure at the natural 9:16 size first. The remaining height is the
     // distance from the video top to the panel bottom, less the real controls
     // below it and the panel padding. Empty flex space is deliberately ignored.
-    mediaColumn.style.removeProperty('--generate-v2-preview-video-height');
+    const mediaShellWidth = mediaColumn.parentElement?.clientWidth || mediaColumn.clientWidth;
+    const widthBasedHeight = Math.max(120, Math.floor(mediaShellWidth * 16 / 9));
+    mediaColumn.style.setProperty('--generate-v2-preview-video-height', `${widthBasedHeight}px`);
     window.requestAnimationFrame(() => {
       const mediaRect = media.getBoundingClientRect();
       const naturalHeight = mediaRect.height;
