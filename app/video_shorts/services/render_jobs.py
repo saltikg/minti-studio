@@ -495,7 +495,7 @@ def _real_customer_media_exists_sql(conn) -> str:
             FROM {JOBS_TABLE} customer_jobs
             WHERE customer_jobs.status IN ('{JOB_STATUS_QUEUED}', '{JOB_STATUS_PROCESSING}')
               AND customer_jobs.type IN ({media_types})
-              AND {discovery_origin} <> '{DISCOVERY_JOB_ORIGIN}'
+              AND {discovery_origin} NOT IN ('', '{DISCOVERY_JOB_ORIGIN}')
               AND ({real_customer})
         )
     """
@@ -513,7 +513,7 @@ def customer_media_gate_snapshot(conn) -> Dict[str, Any]:
         FROM {JOBS_TABLE} j
         WHERE j.status IN (?, ?)
           AND j.type IN ({media_types})
-          AND {discovery_origin} <> '{DISCOVERY_JOB_ORIGIN}'
+          AND {discovery_origin} NOT IN ('', '{DISCOVERY_JOB_ORIGIN}')
           AND ({real_customer})
         ORDER BY j.created_at ASC, j.id ASC
         """,

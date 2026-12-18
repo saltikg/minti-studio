@@ -885,7 +885,7 @@ def test_discovery_render_not_claimed_while_customer_processing(monkeypatch, tmp
 
     customer_job = render_jobs.enqueue_render_job(
         user_id=customer_user,
-        payload=_payload(1, "customer-processing"),
+        payload={**_payload(1, "customer-processing"), "job_origin": render_jobs.CUSTOMER_JOB_ORIGIN},
         input_hash=_input_hash("customer-processing"),
     )
     claimed_customer = render_jobs.claim_next_job("worker-customer-processing")
@@ -918,7 +918,7 @@ def test_customer_media_blocks_discovery_media_but_not_enrichment(monkeypatch, t
     customer = render_jobs.enqueue_worker_job(
         user_id=customer_user,
         job_type=render_jobs.JOB_TYPE_INGEST_YOUTUBE,
-        payload={"video_id": "customer-active"},
+        payload={"video_id": "customer-active", "job_origin": render_jobs.CUSTOMER_JOB_ORIGIN},
         input_hash="customer-active",
     )
     claimed_customer = render_jobs.claim_next_job("customer-worker", job_type=render_jobs.JOB_TYPE_INGEST_YOUTUBE)
@@ -951,6 +951,27 @@ def test_customer_media_blocks_discovery_media_but_not_enrichment(monkeypatch, t
     assert claimed_light["id"] == enrichment["job"]["id"]
     assert claimed_media is None
     assert render_jobs.get_job(ingest["job"]["id"])["status"] == "queued"
+
+
+def test_blank_origin_media_warns_but_does_not_hold_customer_gate(monkeypatch, tmp_path):
+    _configure_duckdb(monkeypatch, tmp_path, "blank_origin_not_customer_gate.duckdb")
+    user_id = str(uuid4())
+    _insert_user(user_id, "plan_10gb")
+    _mark_user_signed_up(user_id)
+    queued = render_jobs.enqueue_worker_job(
+        user_id=user_id,
+        job_type=render_jobs.JOB_TYPE_INGEST_YOUTUBE,
+        payload={"video_id": "missing-origin"},
+        input_hash="missing-origin",
+    )
+    conn = db_service.get_db_readonly()
+    try:
+        snapshot = render_jobs.customer_media_gate_snapshot(conn)
+    finally:
+        conn.close()
+
+    assert snapshot["blocked"] is False
+    assert snapshot["blank_origin_job_ids"] == [queued["job"]["id"]]
 
 
 def test_claim_is_atomic_under_concurrency(monkeypatch, tmp_path):
