@@ -5,6 +5,12 @@ from datetime import datetime, timedelta
 import duckdb
 
 from app.video_shorts.services import discovery_email_enrichment as enrichment
+from app.video_shorts.services.discovery_email_priority import (
+    TIER_ACTIVE,
+    TIER_DOCTOR,
+    TIER_EXCLUDED,
+    enrichment_tier,
+)
 
 
 def _queue_connection():
@@ -23,7 +29,11 @@ def _queue_connection():
             enrichment_attempted_at TIMESTAMP,
             email_enrichment_error VARCHAR,
             email_enrichment_retry_count INTEGER,
-            email_source VARCHAR
+            email_source VARCHAR,
+            category VARCHAR,
+            channel_title VARCHAR,
+            creator_name VARCHAR,
+            channel_description VARCHAR
         )
         """
     )
@@ -47,7 +57,14 @@ def test_trakk_caps_default_and_env_config(monkeypatch) -> None:
 def test_claim_queue_prioritizes_icp_then_newest() -> None:
     conn = _queue_connection()
     conn.executemany(
-        "INSERT INTO discovery_leads VALUES (?, ?, ?, 'icp_qualified', '', '', ?, ?, NULL, NULL, 0, '')",
+        """
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, channel_url, status, creator_email,
+             autopilot_lead_id, icp_fit, last_discovered_at,
+             enrichment_attempted_at, email_enrichment_error,
+             email_enrichment_retry_count, email_source, category)
+        VALUES (?, ?, ?, 'icp_qualified', '', '', ?, ?, NULL, NULL, 0, '', 'Faith/spirituality')
+        """,
         [
             (1, "UC1", "https://youtube.com/channel/UC1", False, datetime(2026, 12, 18, 12)),
             (2, "UC2", "https://youtube.com/channel/UC2", True, datetime(2026, 12, 17, 12)),
@@ -64,9 +81,14 @@ def test_failed_trakk_actor_run_retries_once_then_falls_back() -> None:
     conn = _queue_connection()
     conn.execute(
         """
-        INSERT INTO discovery_leads VALUES
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, channel_url, status, creator_email,
+             autopilot_lead_id, icp_fit, last_discovered_at,
+             enrichment_attempted_at, email_enrichment_error,
+             email_enrichment_retry_count, email_source, category)
+        VALUES
         (7, 'UC7', 'https://youtube.com/channel/UC7', 'email_failed', '', '', true,
-         CURRENT_TIMESTAMP, ?, 'Apify actor status=FAILED', 0, '')
+         CURRENT_TIMESTAMP, ?, 'Apify actor status=FAILED', 0, '', 'Cardiology & heart health')
         """,
         [datetime.now() - timedelta(hours=2)],
     )
@@ -110,4 +132,57 @@ def test_trakk_detail_source_is_stored_separately() -> None:
         "SELECT email_source, email_source_type FROM discovery_leads WHERE id=9"
     ).fetchone()
     assert row == ("trakk", "website_contact_page")
+
+
+def test_doctor_tier_precedes_newer_active_lead() -> None:
+    conn = _queue_connection()
+    conn.execute(
+        """
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, channel_url, status, creator_email,
+             autopilot_lead_id, icp_fit, last_discovered_at,
+             email_enrichment_retry_count, email_source, category)
+        VALUES
+            (1, 'UC1', '', 'icp_qualified', '', '', true, '2026-12-18 12:00:00', 0, '', 'Faith/spirituality'),
+            (2, 'UC2', '', 'icp_qualified', '', '', true, '2026-12-17 12:00:00', 0, '', 'Dental & oral health')
+        """
+    )
+
+    claimed = enrichment._claim_leads(conn, 2)
+
+    assert [row["id"] for row in claimed] == [2, 1]
+
+
+def test_held_categories_are_not_claimed() -> None:
+    conn = _queue_connection()
+    conn.execute(
+        """
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, channel_url, status, creator_email,
+             autopilot_lead_id, icp_fit, last_discovered_at,
+             email_enrichment_retry_count, email_source, category)
+        VALUES
+            (1, 'UC1', '', 'icp_qualified', '', '', true, CURRENT_TIMESTAMP, 0, '', 'Finance/retirement'),
+            (2, 'UC2', '', 'icp_qualified', '', '', true, CURRENT_TIMESTAMP, 0, '', 'Business/marketing/digital products'),
+            (3, 'UC3', '', 'icp_qualified', '', '', true, CURRENT_TIMESTAMP, 0, '', 'Career'),
+            (4, 'UC4', '', 'icp_qualified', '', '', true, CURRENT_TIMESTAMP, 0, '', 'Psychiatry & mental health')
+        """
+    )
+
+    claimed = enrichment._claim_leads(conn, 10)
+
+    assert [row["id"] for row in claimed] == [4]
+
+
+def test_clinician_signals_and_health_context() -> None:
+    assert enrichment_tier(category="Faith/spirituality", channel_title="Dr. Mina Lee") == TIER_DOCTOR
+    assert enrichment_tier(category="Uncategorized", channel_title="Alex Smith, DPT") == TIER_DOCTOR
+    assert enrichment_tier(
+        category="Uncategorized",
+        channel_title="Alex Smith, PhD",
+        channel_description="Clinical psychology and patient education",
+    ) == TIER_DOCTOR
+    assert enrichment_tier(category="Creators: art", channel_title="Alex Smith, PhD") == TIER_ACTIVE
+    assert enrichment_tier(category="Personal development", channel_title="How to do better") == TIER_ACTIVE
+    assert enrichment_tier(category="Career", channel_title="Dr. Mina Lee") == TIER_EXCLUDED
 

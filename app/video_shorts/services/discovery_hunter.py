@@ -22,6 +22,12 @@ from app.video_shorts.config import (
     HUNTER_MONTHLY_CREDIT_LIMIT,
 )
 from app.video_shorts.services.db import get_db, table_columns
+from app.video_shorts.services.discovery_email_priority import (
+    TIER_EXCLUDED,
+    enrichment_tier,
+    refresh_enrichment_priorities,
+)
+from app.video_shorts.services.outreach_category_policy import load_blocked_outreach_categories
 
 
 HUNTER_DOMAIN_SEARCH_URL = "https://api.hunter.io/v2/domain-search"
@@ -355,7 +361,7 @@ def run_hunter_for_lead(lead_id: Any, *, session=requests) -> Dict[str, Any]:
         row = conn.execute(
             """
             SELECT id, youtube_channel_id, channel_title, creator_name, channel_description,
-                   website, creator_email, icp_fit
+                   website, creator_email, icp_fit, category
             FROM discovery_leads WHERE id=? LIMIT 1
             """,
             [lead_id],
@@ -363,6 +369,20 @@ def run_hunter_for_lead(lead_id: Any, *, session=requests) -> Dict[str, Any]:
         if not row or row[6] or row[7] is not True:
             conn.commit()
             return {"status": "skipped", "hunter_called": False, "website_found": False}
+        tier = enrichment_tier(
+            category=row[8],
+            channel_title=row[2],
+            creator_name=row[3],
+            channel_description=row[4],
+            blocked_categories=load_blocked_outreach_categories(conn),
+        )
+        if tier == TIER_EXCLUDED:
+            conn.execute(
+                "UPDATE discovery_leads SET hunter_status='held_category' WHERE id=?",
+                [lead_id],
+            )
+            conn.commit()
+            return {"status": "held_category", "hunter_called": False, "website_found": False}
         website = normalize_real_website(row[5]) or find_channel_website(row[1], row[4], session=session)
         if website and website != _clean(row[5]):
             conn.execute("UPDATE discovery_leads SET website=? WHERE id=?", [website, lead_id])
@@ -474,6 +494,7 @@ def run_hunter_backfill() -> Dict[str, Any]:
     conn = get_db()
     try:
         ensure_hunter_schema(conn)
+        refresh_enrichment_priorities(conn)
         rows = conn.execute(
             """
             SELECT id
@@ -482,8 +503,10 @@ def run_hunter_backfill() -> Dict[str, Any]:
               AND COALESCE(creator_email, '')=''
               AND COALESCE(hunter_status, '') NOT IN ('found_verified', 'unverified', 'not_found')
               AND COALESCE(CAST(autopilot_lead_id AS VARCHAR), '')=''
-            ORDER BY CASE WHEN lower(COALESCE(category,'')) LIKE '%health%' OR lower(COALESCE(category,'')) LIKE '%medical%' OR lower(COALESCE(category,'')) LIKE '%dental%' OR lower(COALESCE(category,'')) LIKE '%psychiatr%' OR lower(COALESCE(category,'')) LIKE '%menopause%' THEN 0 ELSE 1 END,
-                     subscriber_count DESC NULLS LAST, id
+              AND COALESCE(email_enrichment_excluded, false)=false
+            ORDER BY COALESCE(email_enrichment_priority, 2) ASC,
+                     CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
+                     last_discovered_at DESC NULLS LAST, id DESC
             """
         ).fetchall()
         conn.commit()

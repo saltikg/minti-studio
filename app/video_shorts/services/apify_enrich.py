@@ -160,7 +160,7 @@ def _dataset_items(dataset_id: str, *, token: str, timeout: int = 30) -> List[Di
     return payload if isinstance(payload, list) else []
 
 
-def _run_actor_with_poll(actor_input: Dict[str, Any], *, token: str, timeout_seconds: int) -> List[Dict[str, Any]]:
+def _run_actor_with_poll(actor_input: Dict[str, Any], *, token: str, timeout_seconds: int) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
     start_url = f"{APIFY_API_BASE}/acts/{TRAKK_ACTOR_PATH}/runs"
     started = _request_json("POST", start_url, token=token, timeout=30, json=actor_input)
     run_data = (started or {}).get("data") or started or {}
@@ -182,8 +182,8 @@ def _run_actor_with_poll(actor_input: Dict[str, Any], *, token: str, timeout_sec
         raise TimeoutError(f"Apify run did not finish successfully within timeout; status={last_status or 'UNKNOWN'}.")
     dataset_id = run_data.get("defaultDatasetId")
     if not dataset_id:
-        return []
-    return _dataset_items(str(dataset_id), token=token)
+        return [], run_data
+    return _dataset_items(str(dataset_id), token=token), run_data
 
 
 def apify_trakk_enrich(channel_urls: List[str], *, timeout_seconds: int = 240, prefer_sync: bool = True) -> Dict[str, Any]:
@@ -208,6 +208,7 @@ def apify_trakk_enrich(channel_urls: List[str], *, timeout_seconds: int = 240, p
 
     actor_input = _build_actor_input(clean_urls)
     items: List[Dict[str, Any]] = []
+    run_data: Dict[str, Any] = {}
     errors: List[Dict[str, str]] = []
     if prefer_sync:
         sync_url = f"{APIFY_API_BASE}/acts/{TRAKK_ACTOR_PATH}/run-sync-get-dataset-items"
@@ -221,7 +222,7 @@ def apify_trakk_enrich(channel_urls: List[str], *, timeout_seconds: int = 240, p
             errors.append({"error": "apify_sync_fallback", "message": _safe_apify_error(exc)})
     if not items:
         try:
-            items = _run_actor_with_poll(actor_input, token=token, timeout_seconds=timeout_seconds)
+            items, run_data = _run_actor_with_poll(actor_input, token=token, timeout_seconds=timeout_seconds)
         except ApifyOutOfCreditError:
             raise
         except Exception as poll_exc:
@@ -243,4 +244,7 @@ def apify_trakk_enrich(channel_urls: List[str], *, timeout_seconds: int = 240, p
         "results": results,
         "errors": errors,
         "enriched_count": sum(1 for row in results if row.get("email")),
+        "run_id": str(run_data.get("id") or ""),
+        "usage_total_usd": float(run_data.get("usageTotalUsd") or 0),
+        "charged_event_counts": run_data.get("chargedEventCounts") or {},
     }

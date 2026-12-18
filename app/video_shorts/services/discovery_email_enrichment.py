@@ -9,6 +9,7 @@ from app.video_shorts.services.apify_enrich import ApifyOutOfCreditError, apify_
 from app.video_shorts.services.db import get_db, table_columns
 from app.video_shorts.services.discovery_promote_queue import store_outreach_first_name_if_needed
 from app.video_shorts.services.discovery_hunter import run_hunter_for_lead
+from app.video_shorts.services.discovery_email_priority import refresh_enrichment_priorities
 
 
 DEFAULT_CYCLE_TRAKK_CAP = 38
@@ -114,6 +115,7 @@ def _auto_trakk_remaining(conn) -> tuple[bool, int, int, int]:
 
 
 def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "") -> List[Dict[str, Any]]:
+    refresh_enrichment_priorities(conn)
     blocked = conn.execute(
         "SELECT 1 FROM discovery_leads WHERE status = 'email_out_of_credit' LIMIT 1"
     ).fetchone()
@@ -152,6 +154,7 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
                 SELECT id
                 FROM discovery_leads
                 WHERE ({candidate_sql})
+                  AND COALESCE(email_enrichment_excluded, false) = false
                   AND COALESCE(creator_email, '') = ''
                   AND COALESCE(autopilot_lead_id, '') = ''
                   AND NOT EXISTS (
@@ -159,7 +162,8 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
                       FROM autopilot_leads al
                       WHERE al.youtube_channel_id = discovery_leads.youtube_channel_id
                   )
-                ORDER BY CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
+                ORDER BY COALESCE(email_enrichment_priority, 2) ASC,
+                         CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
                          last_discovered_at DESC NULLS LAST,
                          enrichment_attempted_at ASC NULLS FIRST, id DESC
                 LIMIT ?
@@ -202,6 +206,7 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
             SELECT id, youtube_channel_id, channel_url, COALESCE(email_enrichment_retry_count, 0), status
             FROM discovery_leads
             WHERE ({retry_filter})
+              AND COALESCE(email_enrichment_excluded, false) = false
               AND COALESCE(creator_email, '') = ''
               AND COALESCE(autopilot_lead_id, '') = ''
               AND NOT EXISTS (
@@ -209,7 +214,8 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
                   FROM autopilot_leads al
                   WHERE al.youtube_channel_id = discovery_leads.youtube_channel_id
               )
-            ORDER BY CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
+            ORDER BY COALESCE(email_enrichment_priority, 2) ASC,
+                     CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
                      last_discovered_at DESC,
                      enrichment_attempted_at ASC, id DESC
             LIMIT ?

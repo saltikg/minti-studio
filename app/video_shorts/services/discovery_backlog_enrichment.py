@@ -19,6 +19,7 @@ from app.video_shorts.services.discovery_email_enrichment import (
 )
 from app.video_shorts.services.discovery_promote_queue import store_outreach_first_name_if_needed
 from app.video_shorts.services.discovery_hunter import run_hunter_for_lead
+from app.video_shorts.services.discovery_email_priority import refresh_enrichment_priorities
 
 
 logger = logging.getLogger(__name__)
@@ -28,29 +29,6 @@ DEFAULT_BATCH_SIZE = 5
 DEFAULT_DAILY_CAP = 40
 START_HOUR_PT = 8
 END_HOUR_PT = 20
-
-MEDICAL_CATEGORY_TERMS = (
-    "menopause",
-    "psychiatry",
-    "mental health",
-    "cardiology",
-    "heart health",
-    "endocrinology",
-    "diabetes",
-    "thyroid",
-    "geriatrics",
-    "longevity",
-    "obesity",
-    "glp-1",
-    "urology",
-    "men's health",
-    "gastroenterology",
-    "gut health",
-    "ob/gyn",
-    "pregnancy",
-)
-SECONDARY_CATEGORY_TERMS = ("coach", "coaching", "education", "relationships", "family", "parenting")
-
 
 def configured_daily_cap() -> int:
     try:
@@ -84,18 +62,6 @@ def _category_sql(alias: str = "d") -> str:
     return f"COALESCE(NULLIF({alias}.category, ''), 'Uncategorized')"
 
 
-def _priority_case(category_expression: str) -> str:
-    medical = " OR ".join(
-        f"lower({category_expression}) LIKE '%%{term.replace(chr(39), chr(39) * 2)}%%'"
-        for term in MEDICAL_CATEGORY_TERMS
-    )
-    secondary = " OR ".join(
-        f"lower({category_expression}) LIKE '%%{term.replace(chr(39), chr(39) * 2)}%%'"
-        for term in SECONDARY_CATEGORY_TERMS
-    )
-    return f"CASE WHEN ({medical}) THEN 0 WHEN ({secondary}) THEN 1 ELSE 2 END"
-
-
 def _used_today(conn, date_pt) -> int:
     ensure_backlog_enrichment_schema(conn)
     row = conn.execute(
@@ -108,9 +74,9 @@ def _used_today(conn, date_pt) -> int:
 def _claim_candidates(conn, *, run_id: str, limit: int) -> List[Dict[str, Any]]:
     if limit <= 0:
         return []
+    refresh_enrichment_priorities(conn)
     category_expression = _category_sql("d")
     blocked = "COALESCE(d.is_blocklisted, FALSE)"
-    priority = _priority_case(category_expression)
     job_assignment = ", email_enrichment_job_id = ?" if "email_enrichment_job_id" in table_columns(conn, "discovery_leads") else ""
     job_params = [run_id] if job_assignment else []
     rows = conn.execute(
@@ -122,12 +88,15 @@ def _claim_candidates(conn, *, run_id: str, limit: int) -> List[Dict[str, Any]]:
               AND COALESCE(d.creator_email, '') = ''
               AND d.enrichment_attempted_at IS NULL
               AND COALESCE(CAST(d.autopilot_lead_id AS VARCHAR), '') = ''
+              AND COALESCE(d.email_enrichment_excluded, false) = false
               AND NOT ({blocked})
               AND NOT EXISTS (
                   SELECT 1 FROM autopilot_leads al
                   WHERE al.youtube_channel_id = d.youtube_channel_id
               )
-            ORDER BY {priority}, d.last_discovered_at DESC NULLS LAST, d.id DESC
+            ORDER BY COALESCE(d.email_enrichment_priority, 2) ASC,
+                     CASE WHEN d.icp_fit IS TRUE THEN 0 ELSE 1 END,
+                     d.last_discovered_at DESC NULLS LAST, d.id DESC
             LIMIT ?
             FOR UPDATE SKIP LOCKED
         )
