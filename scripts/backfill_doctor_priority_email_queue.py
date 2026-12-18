@@ -374,7 +374,7 @@ def run(batch_size: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--status", action="store_true")
-    parser.add_argument("--batch-size", type=int, default=38)
+    parser.add_argument("--batch-size", type=int, default=15)
     args = parser.parse_args()
     app = create_app()
     with app.app_context():
