@@ -1,8 +1,39 @@
 from datetime import datetime, timezone
 import sqlite3
 
+from flask import Flask
+
 from app.video_shorts.routes import generation
 from app.video_shorts.services import outreach_email_send
+
+
+def test_deploy_pause_skips_seed_and_scheduled_claims(monkeypatch):
+    events = []
+
+    class FakeConnection:
+        def close(self):
+            events.append("closed")
+
+    monkeypatch.setattr(outreach_email_send, "get_db", lambda: FakeConnection())
+    monkeypatch.setattr(outreach_email_send, "acquire_outreach_sender_lock", lambda _conn: events.append("locked"))
+    monkeypatch.setattr(outreach_email_send, "release_outreach_sender_lock", lambda _conn: events.append("unlocked"))
+    monkeypatch.setattr(outreach_email_send, "outreach_sends_paused", lambda _conn: True)
+    monkeypatch.setattr(
+        outreach_email_send,
+        "process_daily_outreach_seed_emails",
+        lambda _conn: (_ for _ in ()).throw(AssertionError("seed send must not be claimed")),
+    )
+    monkeypatch.setattr(
+        outreach_email_send,
+        "claim_due_scheduled_outreach_email",
+        lambda _conn: (_ for _ in ()).throw(AssertionError("scheduled send must not be claimed")),
+    )
+
+    app = Flask(__name__)
+    with app.app_context():
+        assert outreach_email_send.process_due_scheduled_outreach_email() is False
+
+    assert events == ["locked", "unlocked", "closed"]
 
 
 def _utc_from_pt(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:

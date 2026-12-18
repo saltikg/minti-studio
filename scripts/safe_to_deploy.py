@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import argparse
 import re
 import sys
 from collections import deque
@@ -28,6 +29,8 @@ UPCOMING_PUBLISH_WINDOW = timedelta(minutes=20)
 ACCESS_LOG_TIME_RE = re.compile(r"\[(?P<ts>[^\]]+)\]")
 ACCESS_LOG_REQUEST_RE = re.compile(r'"(?:GET|POST|HEAD|OPTIONS)\s+(?P<target>\S+)')
 BOT_UA_RE = re.compile(r"(bot|crawl|spider|slurp|facebookexternalhit|preview|uptime|monitor|health)", re.I)
+OUTREACH_DEPLOY_PAUSE_STATE = "outreach_sender:deploy_pause"
+OUTREACH_SENDER_ADVISORY_LOCK = 746192442
 
 
 @dataclass
@@ -68,6 +71,50 @@ def _database_url() -> str:
 
 def _connect() -> Any:
     return _db_driver.connect(_database_url(), options="-c search_path=main,public")
+
+
+def set_outreach_sends_paused(paused: bool, *, actor: str = "deploy") -> None:
+    """Atomically transition the deploy pause after any active sender pass exits."""
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(%s)", [OUTREACH_SENDER_ADVISORY_LOCK])
+            if paused:
+                cur.execute(
+                    """
+                    INSERT INTO shorts_scheduler_state (
+                        name, last_tick_at, last_worker_id, updated_at
+                    ) VALUES (%s, CURRENT_TIMESTAMP, 'paused', CURRENT_TIMESTAMP)
+                    ON CONFLICT(name) DO UPDATE
+                    SET last_tick_at = excluded.last_tick_at,
+                        last_worker_id = 'paused',
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    [OUTREACH_DEPLOY_PAUSE_STATE],
+                )
+            else:
+                cur.execute(
+                    "DELETE FROM shorts_scheduler_state WHERE name = %s",
+                    [OUTREACH_DEPLOY_PAUSE_STATE],
+                )
+            conn.commit()
+            cur.execute("SELECT pg_advisory_unlock(%s)", [OUTREACH_SENDER_ADVISORY_LOCK])
+    finally:
+        conn.close()
+
+
+def outreach_sends_paused() -> bool:
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1 FROM shorts_scheduler_state
+                WHERE name = %s AND last_worker_id = 'paused'
+                LIMIT 1
+                """,
+                [OUTREACH_DEPLOY_PAUSE_STATE],
+            )
+            return bool(cur.fetchone())
 
 
 def _fetch_processing_jobs() -> list[ProcessingJob]:
@@ -376,5 +423,28 @@ def main() -> int:
     return 0
 
 
+def cli(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Check deploy safety or control the outreach deploy pause.")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--pause-sends", action="store_true")
+    action.add_argument("--resume-sends", action="store_true")
+    action.add_argument("--send-status", action="store_true")
+    args = parser.parse_args(argv)
+    if not (args.pause_sends or args.resume_sends or args.send_status):
+        return main()
+    _load_env_file()
+    if args.pause_sends:
+        set_outreach_sends_paused(True)
+        print("SENDS PAUSED")
+        return 0
+    if args.resume_sends:
+        set_outreach_sends_paused(False)
+        print("SENDS RESUMED")
+        return 0
+    paused = outreach_sends_paused()
+    print("SENDS PAUSED" if paused else "SENDS ACTIVE")
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli())

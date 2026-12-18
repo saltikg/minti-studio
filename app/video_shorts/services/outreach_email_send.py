@@ -22,6 +22,11 @@ from app.video_shorts.services.db import get_db, table_columns
 from app.video_shorts.services.email_verification import send_resend_email
 from app.video_shorts.services.lead_pipeline import record_lead_pipeline_event
 from app.video_shorts.services.outreach_followup_buckets import load_current_outreach_bucket
+from app.video_shorts.services.outreach_sender_control import (
+    acquire_outreach_sender_lock,
+    outreach_sends_paused,
+    release_outreach_sender_lock,
+)
 from app.video_shorts.services.outreach_email_templates import (
     S1_TEMPLATE_STANDARD,
     normalize_s1_template,
@@ -1869,7 +1874,13 @@ def process_daily_outreach_seed_emails(conn, *, now: datetime | None = None) -> 
 
 def process_due_scheduled_outreach_email() -> bool:
     conn = get_db()
+    sender_lock_acquired = False
     try:
+        acquire_outreach_sender_lock(conn)
+        sender_lock_acquired = True
+        if outreach_sends_paused(conn):
+            current_app.logger.debug("Outreach sends paused; skipping seed and scheduled email claims")
+            return False
         seed_processed = process_daily_outreach_seed_emails(conn)
         job = claim_due_scheduled_outreach_email(conn)
         if not job:
@@ -1944,4 +1955,9 @@ def process_due_scheduled_outreach_email() -> bool:
                 raise
             return True
     finally:
+        if sender_lock_acquired:
+            try:
+                release_outreach_sender_lock(conn)
+            except Exception:
+                current_app.logger.exception("Failed to release outreach sender advisory lock")
         conn.close()
