@@ -2660,15 +2660,19 @@ def _utc_day_start_naive() -> datetime:
 
 
 def _trakk_daily_usage(conn) -> Dict[str, Any]:
-    from app.video_shorts.services.discovery_email_enrichment import configured_auto_batch_size
+    from app.video_shorts.services.discovery_email_enrichment import (
+        DEFAULT_CYCLE_TRAKK_CAP,
+        configured_auto_batch_size,
+        configured_daily_trakk_cap,
+    )
     control_columns = table_columns(conn, "discovery_automation_control")
     lead_columns = table_columns(conn, "discovery_leads")
     enabled = False
-    cap = 50
-    cycle_cap = 5
+    cap = configured_daily_trakk_cap()
+    cycle_cap = configured_auto_batch_size(DEFAULT_CYCLE_TRAKK_CAP)
     if control_columns:
-        cap_sql = "max_trakk_per_day" if "max_trakk_per_day" in control_columns else "50"
-        cycle_cap_sql = "max_trakk_per_cycle" if "max_trakk_per_cycle" in control_columns else "5"
+        cap_sql = "max_trakk_per_day" if "max_trakk_per_day" in control_columns else str(cap)
+        cycle_cap_sql = "max_trakk_per_cycle" if "max_trakk_per_cycle" in control_columns else str(cycle_cap)
         row = conn.execute(
             f"""
             SELECT enabled, {cap_sql}, {cycle_cap_sql}
@@ -2679,13 +2683,13 @@ def _trakk_daily_usage(conn) -> Dict[str, Any]:
         ).fetchone()
         enabled = bool(row and row[0])
         try:
-            cap = max(0, int(row[1] if row and row[1] is not None else 50))
+            cap = configured_daily_trakk_cap(max(0, int(row[1] if row and row[1] is not None else cap)))
         except (TypeError, ValueError):
-            cap = 50
+            cap = configured_daily_trakk_cap()
         try:
-            cycle_cap = max(0, int(row[2] if row and row[2] is not None else 5))
+            cycle_cap = configured_auto_batch_size(max(0, int(row[2] if row and row[2] is not None else cycle_cap)))
         except (TypeError, ValueError):
-            cycle_cap = 5
+            cycle_cap = configured_auto_batch_size(DEFAULT_CYCLE_TRAKK_CAP)
     used = 0
     if "enrichment_attempted_at" in lead_columns:
         backlog_exclusion = (
@@ -2704,7 +2708,6 @@ def _trakk_daily_usage(conn) -> Dict[str, Any]:
             [_utc_day_start_naive()],
         ).fetchone()
         used = int((used_row[0] if used_row else 0) or 0)
-    cycle_cap = configured_auto_batch_size(cycle_cap)
     return {"enabled": enabled, "cap": cap, "cycle_cap": cycle_cap, "used": used, "remaining": max(0, cap - used)}
 
 
@@ -2721,8 +2724,8 @@ def _enqueue_auto_trakk_if_needed(results: List[Dict[str, Any]]) -> Dict[str, An
         "enabled": False,
         "candidate_count": candidate_count,
         "used_today": 0,
-        "daily_cap": 50,
-        "cycle_cap": 5,
+        "daily_cap": 150,
+        "cycle_cap": 38,
         "remaining_today": 0,
         "enqueued": False,
         "job_id": None,

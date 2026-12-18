@@ -11,10 +11,11 @@ from app.video_shorts.services.discovery_promote_queue import store_outreach_fir
 from app.video_shorts.services.discovery_hunter import run_hunter_for_lead
 
 
-DEFAULT_BATCH_SIZE = 5
-MAX_BATCH_SIZE = 20
+DEFAULT_CYCLE_TRAKK_CAP = 38
+DEFAULT_BATCH_SIZE = DEFAULT_CYCLE_TRAKK_CAP
+MAX_BATCH_SIZE = 150
 ENRICHMENT_TIMEOUT_SECONDS = 240
-DEFAULT_DAILY_TRAKK_CAP = 50
+DEFAULT_DAILY_TRAKK_CAP = 150
 logger = logging.getLogger(__name__)
 
 
@@ -27,7 +28,23 @@ def _coerce_batch_size(value: Any) -> int:
 
 
 def configured_auto_batch_size(default: int = DEFAULT_BATCH_SIZE) -> int:
-    return _coerce_batch_size(os.getenv("DISCOVERY_EMAIL_ENRICH_BATCH_SIZE", default))
+    configured = os.getenv("TRAKK_CYCLE_CAP")
+    if configured in (None, ""):
+        configured = os.getenv("DISCOVERY_EMAIL_ENRICH_BATCH_SIZE", default)
+    return _coerce_batch_size(configured)
+
+
+def configured_daily_trakk_cap(default: int = DEFAULT_DAILY_TRAKK_CAP) -> int:
+    try:
+        parsed = int(os.getenv("TRAKK_DAILY_CAP", default))
+    except (TypeError, ValueError):
+        parsed = default
+    return max(0, min(10000, parsed))
+
+
+def ensure_discovery_email_enrichment_schema(conn) -> None:
+    if "email_source_type" not in table_columns(conn, "discovery_leads"):
+        conn.execute("ALTER TABLE discovery_leads ADD COLUMN email_source_type VARCHAR")
 
 
 def _channel_url(channel_id: str, channel_url: str | None = None) -> str:
@@ -45,8 +62,9 @@ def _utc_day_start() -> datetime:
 def _auto_trakk_remaining(conn) -> tuple[bool, int, int, int]:
     control_columns = table_columns(conn, "discovery_automation_control")
     if not control_columns:
-        return False, DEFAULT_DAILY_TRAKK_CAP, 0, 0
-    max_trakk_per_day_sql = "max_trakk_per_day" if "max_trakk_per_day" in control_columns else str(DEFAULT_DAILY_TRAKK_CAP)
+        return False, configured_daily_trakk_cap(), 0, 0
+    default_daily_cap = configured_daily_trakk_cap()
+    max_trakk_per_day_sql = "max_trakk_per_day" if "max_trakk_per_day" in control_columns else str(default_daily_cap)
     row = conn.execute(
         f"""
         SELECT enabled, {max_trakk_per_day_sql}
@@ -56,7 +74,8 @@ def _auto_trakk_remaining(conn) -> tuple[bool, int, int, int]:
         """
     ).fetchone()
     enabled = bool(row and row[0])
-    daily_cap = max(0, int(row[1] if row and row[1] is not None else DEFAULT_DAILY_TRAKK_CAP))
+    persisted_cap = max(0, int(row[1] if row and row[1] is not None else default_daily_cap))
+    daily_cap = configured_daily_trakk_cap(persisted_cap)
     lead_columns = table_columns(conn, "discovery_leads")
     if "enrichment_attempted_at" not in lead_columns:
         return enabled, daily_cap, 0, daily_cap
@@ -117,10 +136,10 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
         status = 'icp_qualified'
         OR (
             status = 'email_failed'
-            AND {retry_count_sql} < 2
-            AND enrichment_attempted_at <= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+            AND {retry_count_sql} < 1
+            AND enrichment_attempted_at <= CURRENT_TIMESTAMP - INTERVAL '1 hour'
             AND lower(COALESCE(email_enrichment_error, '')) <> 'no_email_found'
-            AND lower(COALESCE(email_enrichment_error, '')) ~ '(timeout|timed out|http 50[0-9]|bad gateway|service unavailable|gateway timeout|connection)'
+            AND lower(COALESCE(email_enrichment_error, '')) ~ '(timeout|timed out|http 50[0-9]|bad gateway|service unavailable|gateway timeout|connection|status=failed|actor.*failed)'
         )
     """
     has_job_tracking = "email_enrichment_job_id" in table_columns(conn, "discovery_leads")
@@ -140,9 +159,9 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
                       FROM autopilot_leads al
                       WHERE al.youtube_channel_id = discovery_leads.youtube_channel_id
                   )
-                ORDER BY CASE WHEN status = 'email_failed' THEN 0 ELSE 1 END,
-                         enrichment_attempted_at ASC NULLS FIRST,
-                         last_discovered_at DESC NULLS LAST, id DESC
+                ORDER BY CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
+                         last_discovered_at DESC NULLS LAST,
+                         enrichment_attempted_at ASC NULLS FIRST, id DESC
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
             )
@@ -154,7 +173,7 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
                 {job_assignment}
             FROM candidates
             WHERE d.id = candidates.id
-            RETURNING d.id, d.youtube_channel_id, d.channel_url
+            RETURNING d.id, d.youtube_channel_id, d.channel_url, {retry_count_sql}
             """,
             [batch_size, *job_params],
         ).fetchall()
@@ -163,8 +182,8 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
             status = 'icp_qualified'
             OR (
                 status = 'email_failed'
-                AND COALESCE(email_enrichment_retry_count, 0) < 2
-                AND enrichment_attempted_at <= datetime('now', '-24 hours')
+                AND COALESCE(email_enrichment_retry_count, 0) < 1
+                AND enrichment_attempted_at <= CURRENT_TIMESTAMP - INTERVAL '1 hour'
                 AND lower(COALESCE(email_enrichment_error, '')) <> 'no_email_found'
                 AND (
                     lower(COALESCE(email_enrichment_error, '')) LIKE '%timeout%'
@@ -173,12 +192,14 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
                     OR lower(COALESCE(email_enrichment_error, '')) LIKE '%bad gateway%'
                     OR lower(COALESCE(email_enrichment_error, '')) LIKE '%service unavailable%'
                     OR lower(COALESCE(email_enrichment_error, '')) LIKE '%connection%'
+                    OR lower(COALESCE(email_enrichment_error, '')) LIKE '%status=failed%'
+                    OR lower(COALESCE(email_enrichment_error, '')) LIKE '%actor%failed%'
                 )
             )
         """ if has_retry_count else "status = 'icp_qualified'"
         rows = conn.execute(
             f"""
-            SELECT id, youtube_channel_id, channel_url
+            SELECT id, youtube_channel_id, channel_url, COALESCE(email_enrichment_retry_count, 0), status
             FROM discovery_leads
             WHERE ({retry_filter})
               AND COALESCE(creator_email, '') = ''
@@ -188,9 +209,9 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
                   FROM autopilot_leads al
                   WHERE al.youtube_channel_id = discovery_leads.youtube_channel_id
               )
-            ORDER BY CASE WHEN status = 'email_failed' THEN 0 ELSE 1 END,
-                     enrichment_attempted_at ASC,
-                     last_discovered_at DESC, id DESC
+            ORDER BY CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
+                     last_discovered_at DESC,
+                     enrichment_attempted_at ASC, id DESC
             LIMIT ?
             """,
             [batch_size],
@@ -216,6 +237,7 @@ def _claim_leads(conn, batch_size: int, *, auto: bool = False, job_id: str = "")
             "id": row[0],
             "youtube_channel_id": str(row[1] or ""),
             "channel_url": str(row[2] or ""),
+            "retry_count": int(row[3] or 0) + (1 if len(row) > 4 and row[4] == "email_failed" else 0),
         }
         for row in rows
     ]
@@ -228,6 +250,10 @@ def _result_key(result: Dict[str, Any]) -> str:
 def _short_error(value: Any) -> str:
     text = str(value or "").strip()
     return text[:500] if text else "no_email_found"
+
+
+def _should_fallback_to_hunter(failure: str, retry_count: int) -> bool:
+    return failure == "no_email_found" or int(retry_count or 0) >= 1
 
 
 def _mark_failed(conn, lead_id: Any, error: str) -> None:
@@ -246,6 +272,7 @@ def _mark_failed(conn, lead_id: Any, error: str) -> None:
 
 def _mark_enriched(conn, lead_id: Any, result: Dict[str, Any]) -> None:
     clear_job = ", email_enrichment_job_id = NULL" if "email_enrichment_job_id" in table_columns(conn, "discovery_leads") else ""
+    source_type_assignment = "email_source_type = NULLIF(?, '')," if "email_source_type" in table_columns(conn, "discovery_leads") else ""
     conn.execute(
         f"""
         UPDATE discovery_leads
@@ -260,6 +287,7 @@ def _mark_enriched(conn, lead_id: Any, result: Dict[str, Any]) -> None:
             is_generic_email = ?,
             email_source = 'trakk',
             email_source_url = NULLIF(?, ''),
+            {source_type_assignment}
             website = NULLIF(?, ''),
             phone = NULLIF(?, ''),
             lead_tier = NULLIF(?, ''),
@@ -279,6 +307,7 @@ def _mark_enriched(conn, lead_id: Any, result: Dict[str, Any]) -> None:
             str(result.get("email_role") or "").strip(),
             result.get("is_generic_email"),
             str(result.get("email_source_url") or "").strip(),
+            *([str(result.get("email_source_type") or "").strip()] if source_type_assignment else []),
             str(result.get("website") or "").strip(),
             str(result.get("phone") or "").strip(),
             str(result.get("lead_tier") or "").strip(),
@@ -296,6 +325,7 @@ def enrich_discovery_email_batch(payload: Dict[str, Any] | None = None) -> Dict[
 
     conn = get_db()
     try:
+        ensure_discovery_email_enrichment_schema(conn)
         claimed = _claim_leads(conn, batch_size, auto=auto, job_id=str(payload.get("job_id") or ""))
         conn.commit()
     except Exception:
@@ -332,6 +362,9 @@ def enrich_discovery_email_batch(payload: Dict[str, Any] | None = None) -> Dict[
             {"claimed_leads": len(claimed)},
         )
         return {"claimed": len(claimed), "enriched": 0, "failed": len(claimed), "out_of_credit": True, "auto": auto}
+    except Exception as exc:
+        logger.warning("trakk_actor_run_failed claimed=%s error=%s", len(claimed), _short_error(exc))
+        response = {"results": [], "errors": [{"message": _short_error(exc)}]}
     results = response.get("results") or []
     errors = response.get("errors") or []
     fallback_error = "; ".join(str(error.get("message") or error.get("error") or "") for error in errors if isinstance(error, dict))
@@ -355,7 +388,7 @@ def enrich_discovery_email_batch(payload: Dict[str, Any] | None = None) -> Dict[
                 else:
                     failure = _short_error(result.get("error") or fallback_error or "no_email_found")
                     _mark_failed(conn, lead["id"], failure)
-                    if failure == "no_email_found":
+                    if _should_fallback_to_hunter(failure, int(lead.get("retry_count") or 0)):
                         hunter_lead_ids.append(lead["id"])
                     failed += 1
                 conn.commit()

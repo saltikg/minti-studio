@@ -35,6 +35,8 @@ DEFAULT_DAILY_KEYWORD_PLAN_TARGET = 40
 AUTO_KEYWORDS_ENABLED_COLUMN = "discovery_auto_keywords_enabled"
 EMPTY_QUEUE_EMAIL_DATE_COLUMN = "last_empty_queue_email_date_pt"
 EMPTY_QUEUE_EMAIL_SUBJECT = "Discovery keyword queue is empty — add keywords"
+DEFAULT_TRAKK_CYCLE_CAP = 38
+DEFAULT_TRAKK_DAILY_CAP = 150
 
 
 def _utc_now() -> datetime:
@@ -128,8 +130,8 @@ def _row_to_control(row: Any) -> Dict[str, Any]:
             minimum=0,
             maximum=10000,
         ),
-        "max_trakk_per_cycle": _parse_int(row[8], 5, minimum=0, maximum=20),
-        "max_trakk_per_day": _parse_int(row[9] if len(row) > 14 else 50, 50, minimum=0, maximum=500),
+        "max_trakk_per_cycle": _parse_int(row[8], DEFAULT_TRAKK_CYCLE_CAP, minimum=0, maximum=150),
+        "max_trakk_per_day": _parse_int(row[9] if len(row) > 14 else DEFAULT_TRAKK_DAILY_CAP, DEFAULT_TRAKK_DAILY_CAP, minimum=0, maximum=10000),
         "next_run_at": row[10] if len(row) > 14 else row[9],
         "last_started_at": row[11] if len(row) > 14 else row[10],
         "last_finished_at": row[12] if len(row) > 14 else row[11],
@@ -145,7 +147,7 @@ def _select_control(conn) -> Dict[str, Any]:
     if not table_columns(conn, CONTROL_TABLE):
         return {}
     columns = table_columns(conn, CONTROL_TABLE)
-    max_trakk_per_day_sql = "max_trakk_per_day" if "max_trakk_per_day" in columns else "50"
+    max_trakk_per_day_sql = "max_trakk_per_day" if "max_trakk_per_day" in columns else str(DEFAULT_TRAKK_DAILY_CAP)
     auto_generated_at_sql = AUTO_GENERATE_COLUMN if AUTO_GENERATE_COLUMN in columns else "NULL"
     youtube_budget_sql = "youtube_daily_unit_budget" if "youtube_daily_unit_budget" in columns else str(DEFAULT_DISCOVERY_DAILY_YOUTUBE_UNIT_BUDGET)
     auto_keywords_enabled_sql = AUTO_KEYWORDS_ENABLED_COLUMN if AUTO_KEYWORDS_ENABLED_COLUMN in columns else "FALSE"
@@ -499,8 +501,8 @@ def update_discovery_automation_control(updates: Dict[str, Any]) -> Dict[str, An
             minimum=1,
             maximum=150,
         )
-        max_trakk = _parse_int(updates.get("max_trakk_per_cycle", current.get("max_trakk_per_cycle")), 5, minimum=0, maximum=20)
-        max_trakk_per_day = _parse_int(updates.get("max_trakk_per_day", current.get("max_trakk_per_day")), 50, minimum=0, maximum=500)
+        max_trakk = _parse_int(updates.get("max_trakk_per_cycle", current.get("max_trakk_per_cycle")), DEFAULT_TRAKK_CYCLE_CAP, minimum=0, maximum=150)
+        max_trakk_per_day = _parse_int(updates.get("max_trakk_per_day", current.get("max_trakk_per_day")), DEFAULT_TRAKK_DAILY_CAP, minimum=0, maximum=10000)
         columns = table_columns(conn, CONTROL_TABLE)
         auto_keywords_enabled = (
             bool(updates.get("discovery_auto_keywords_enabled"))

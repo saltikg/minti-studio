@@ -3,9 +3,13 @@ from __future__ import annotations
 import html
 import ipaddress
 import json
+import os
 import re
+import threading
+import time
 import unicodedata
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Iterable, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 from uuid import uuid4
@@ -25,6 +29,19 @@ HUNTER_USAGE_TABLE = "discovery_hunter_usage"
 HUNTER_TIMEOUT_SECONDS = 20
 HUNTER_RESULT_LIMIT = 10  # Domain Search charges at most one credit for ten results.
 HUNTER_MIN_CONFIDENCE = 80
+HUNTER_MAX_429_RETRIES = 3
+HUNTER_MIN_CALL_INTERVAL_SECONDS = max(0.0, float(os.getenv("HUNTER_MIN_CALL_INTERVAL_SECONDS", "1.1")))
+HUNTER_SKIPPED_DOMAINS = frozenset(DISCOVERY_WEBSITE_PLATFORM_DOMAINS) | frozenset(
+    {
+        "linkedin.com", "buymeacoffee.com", "ko-fi.com", "a.co", "amzn.to",
+        "pin.it", "bit.ly", "tinyurl.com", "linktr.ee", "beacons.ai",
+        "stan.store", "docs.google.com", "drive.google.com", "forms.google.com",
+        "youtube.com", "youtu.be", "instagram.com", "facebook.com", "tiktok.com",
+        "x.com", "twitter.com", "patreon.com",
+    }
+)
+_HUNTER_THROTTLE_LOCK = threading.Lock()
+_HUNTER_LAST_CALL_AT = 0.0
 GENERIC_LOCAL_PARTS = ("info", "hello", "contact")
 REJECTED_LOCAL_PART_PREFIXES = (
     "support", "noreply", "no-reply", "do-not-reply", "donotreply", "abuse", "privacy",
@@ -145,7 +162,7 @@ def _finish_hunter_usage(conn, usage_id: str, *, status: str, credits_used: floa
     )
 
 
-def is_platform_domain(hostname: str, blocked_domains: Iterable[str] = DISCOVERY_WEBSITE_PLATFORM_DOMAINS) -> bool:
+def is_platform_domain(hostname: str, blocked_domains: Iterable[str] = HUNTER_SKIPPED_DOMAINS) -> bool:
     host = _clean(hostname).lower().rstrip(".").lstrip(".")
     if not host or host == "localhost" or "." not in host:
         return True
@@ -271,17 +288,53 @@ def select_hunter_email(
     return ranked[0][3]
 
 
-def _call_hunter_domain_search(domain: str, *, session=requests) -> tuple[Dict[str, Any], float]:
-    response = session.get(
-        HUNTER_DOMAIN_SEARCH_URL,
-        params={"domain": domain, "limit": HUNTER_RESULT_LIMIT},
-        headers={"X-API-KEY": HUNTER_API_KEY, "Accept": "application/json"},
-        timeout=HUNTER_TIMEOUT_SECONDS,
-    )
-    credits_used = float(response.headers.get("X-Credits-Used") or 0)
-    response.raise_for_status()
-    payload = response.json()
-    return payload if isinstance(payload, dict) else {}, credits_used
+def _throttle_hunter_call(*, sleep=time.sleep) -> None:
+    global _HUNTER_LAST_CALL_AT
+    with _HUNTER_THROTTLE_LOCK:
+        now = time.monotonic()
+        wait_seconds = max(0.0, HUNTER_MIN_CALL_INTERVAL_SECONDS - (now - _HUNTER_LAST_CALL_AT))
+        if wait_seconds:
+            sleep(wait_seconds)
+        _HUNTER_LAST_CALL_AT = time.monotonic()
+
+
+def _retry_after_seconds(value: Any, *, now: Optional[datetime] = None) -> Optional[float]:
+    clean = _clean(value)
+    if not clean:
+        return None
+    try:
+        return max(0.0, float(clean))
+    except ValueError:
+        pass
+    try:
+        retry_at = parsedate_to_datetime(clean)
+        current = now or datetime.now(timezone.utc)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        return max(0.0, (retry_at - current).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _call_hunter_domain_search(domain: str, *, session=requests, sleep=time.sleep) -> tuple[Dict[str, Any], float]:
+    for attempt in range(HUNTER_MAX_429_RETRIES + 1):
+        _throttle_hunter_call(sleep=sleep)
+        response = session.get(
+            HUNTER_DOMAIN_SEARCH_URL,
+            params={"domain": domain, "limit": HUNTER_RESULT_LIMIT},
+            headers={"X-API-KEY": HUNTER_API_KEY, "Accept": "application/json"},
+            timeout=HUNTER_TIMEOUT_SECONDS,
+        )
+        credits_used = float(response.headers.get("X-Credits-Used") or 0)
+        if response.status_code != 429:
+            response.raise_for_status()
+            payload = response.json()
+            return payload if isinstance(payload, dict) else {}, credits_used
+        if attempt >= HUNTER_MAX_429_RETRIES:
+            response.raise_for_status()
+        retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+        sleep(retry_after if retry_after is not None else float(2 ** (attempt + 1)))
+    raise RuntimeError("Hunter retry loop ended unexpectedly.")
 
 
 def _mark_hunter_limit(conn, lead_id: Any) -> None:
