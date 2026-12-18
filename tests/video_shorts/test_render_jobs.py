@@ -275,6 +275,15 @@ def _insert_user(user_id: str, plan_id: str) -> None:
         conn.close()
 
 
+def _mark_user_signed_up(user_id: str) -> None:
+    conn = db_service.get_db()
+    try:
+        conn.execute("UPDATE shorts_users SET password_hash = 'test-password-hash' WHERE id = ?", [user_id])
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _insert_video(
     video_pk: int,
     source_video_id: str,
@@ -748,6 +757,9 @@ def test_discovery_render_waits_behind_customer_job(monkeypatch, tmp_path):
     customer_user = str(uuid4())
     _insert_user(discovery_user, "plan_100gb")
     _insert_user(customer_user, "plan_free")
+    _mark_user_signed_up(customer_user)
+    _insert_video(1, "discovery-video", discovery_user, brand_id="brand-1")
+    _insert_video(2, "customer-video", customer_user, brand_id="brand-1")
 
     discovery_payload = {
         **_payload(1, "discovery-video"),
@@ -867,6 +879,9 @@ def test_discovery_render_not_claimed_while_customer_processing(monkeypatch, tmp
     customer_user = str(uuid4())
     _insert_user(discovery_user, "plan_100gb")
     _insert_user(customer_user, "plan_free")
+    _mark_user_signed_up(customer_user)
+    _insert_video(1, "customer-processing", customer_user, brand_id="brand-1")
+    _insert_video(2, "discovery-waiting", discovery_user, brand_id="brand-1")
 
     customer_job = render_jobs.enqueue_render_job(
         user_id=customer_user,
@@ -890,6 +905,52 @@ def test_discovery_render_not_claimed_while_customer_processing(monkeypatch, tmp
     assert claimed_discovery is None
     assert queued_discovery["status"] == "queued"
     assert queued_discovery["attempts"] == 0
+
+
+def test_customer_media_blocks_discovery_media_but_not_enrichment(monkeypatch, tmp_path):
+    _configure_duckdb(monkeypatch, tmp_path, "customer_blocks_media_only.duckdb")
+    discovery_user = str(uuid4())
+    customer_user = str(uuid4())
+    _insert_user(discovery_user, "plan_100gb")
+    _insert_user(customer_user, "plan_free")
+
+    _mark_user_signed_up(customer_user)
+    customer = render_jobs.enqueue_worker_job(
+        user_id=customer_user,
+        job_type=render_jobs.JOB_TYPE_INGEST_YOUTUBE,
+        payload={"video_id": "customer-active"},
+        input_hash="customer-active",
+    )
+    claimed_customer = render_jobs.claim_next_job("customer-worker", job_type=render_jobs.JOB_TYPE_INGEST_YOUTUBE)
+    assert claimed_customer["id"] == customer["job"]["id"]
+
+    ingest = render_jobs.enqueue_worker_job(
+        user_id=discovery_user,
+        job_type=render_jobs.JOB_TYPE_INGEST_YOUTUBE,
+        payload={"video_id": "discovery-media", "job_origin": render_jobs.DISCOVERY_JOB_ORIGIN},
+        input_hash="discovery-media",
+    )
+    enrichment = render_jobs.enqueue_worker_job(
+        user_id="system",
+        job_type=render_jobs.JOB_TYPE_ENRICH_DISCOVERY_EMAILS,
+        payload={"batch_size": 5, "job_origin": render_jobs.DISCOVERY_JOB_ORIGIN},
+        input_hash="discovery-enrichment",
+    )
+
+    claimed_light = render_jobs.claim_next_job(
+        "discovery-worker",
+        job_type=render_jobs.JOB_TYPE_ENRICH_DISCOVERY_EMAILS,
+        discovery_only=True,
+    )
+    claimed_media = render_jobs.claim_next_job(
+        "discovery-worker",
+        job_type=render_jobs.JOB_TYPE_INGEST_YOUTUBE,
+        discovery_only=True,
+    )
+
+    assert claimed_light["id"] == enrichment["job"]["id"]
+    assert claimed_media is None
+    assert render_jobs.get_job(ingest["job"]["id"])["status"] == "queued"
 
 
 def test_claim_is_atomic_under_concurrency(monkeypatch, tmp_path):

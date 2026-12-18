@@ -11,6 +11,7 @@ from app.video_shorts.config import OPENAI_MODEL, _openai_client
 from app.video_shorts.services.db import get_db, table_columns
 from app.video_shorts.services.discovery_blocklist import discovery_lead_blocked_sql
 from app.video_shorts.services.outreach_email_templates import normalize_s1_template
+from app.video_shorts.services.render_jobs import customer_media_job_waiting
 from app.video_shorts.youtube_api import fetch_playlist_items_batch, get_channel_metadata
 
 
@@ -571,21 +572,7 @@ def _status_label(status: str, queue_position: Any, error: str) -> str:
 
 
 def customer_job_waiting(conn) -> bool:
-    origin_sql = (
-        "COALESCE(payload_json->>'job_origin', '')"
-        if getattr(conn, "backend_name", "") == "postgres"
-        else "COALESCE(json_extract_string(payload_json, '$.job_origin'), '')"
-    )
-    row = conn.execute(
-        f"""
-        SELECT 1
-        FROM shorts_render_jobs
-        WHERE status = 'queued'
-          AND {origin_sql} <> 'discovery_demo'
-        LIMIT 1
-        """
-    ).fetchone()
-    return bool(row)
+    return customer_media_job_waiting(conn)
 
 
 def claim_next_promote_request(conn) -> Optional[Dict[str, Any]]:

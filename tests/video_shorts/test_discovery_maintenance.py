@@ -6,8 +6,9 @@ import signal
 import shutil
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from app.video_shorts import worker
 from app.video_shorts.services import discovery_health, media_utils
@@ -178,3 +179,38 @@ def test_health_dry_run_reports_disk_and_queue_conditions(monkeypatch):
     assert by_key["discovery_health:disk_70"]["would_alert"] is True
     assert by_key["discovery_health:queue_stall"]["would_alert"] is True
     assert by_key["discovery_health:gate:disk"]["would_alert"] is False
+
+
+def test_customer_gate_alert_uses_active_jobs_and_includes_ids(monkeypatch):
+    now = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
+    disk = shutil._ntuple_diskusage(total=100, used=20, free=80)
+    monkeypatch.setattr(discovery_health.shutil, "disk_usage", lambda _path: disk)
+    monkeypatch.setattr(
+        discovery_health,
+        "_queue_snapshot",
+        lambda _now: {"queued_over_24h": 0, "oldest_queued_at": None, "processing": 0, "last_activity_at": None},
+    )
+    monkeypatch.setattr(discovery_health, "_generating_queue_stalls", lambda _now: [])
+    monkeypatch.setattr(discovery_health, "_load_alert_state", lambda _key: (None, {}))
+    monkeypatch.setattr(discovery_health, "get_db_readonly", lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(
+        discovery_health,
+        "customer_media_gate_snapshot",
+        lambda _conn: {
+            "blocked": True,
+            "job_ids": ["customer-job-1"],
+            "jobs": [{"id": "customer-job-1", "active_since": now - timedelta(hours=3)}],
+        },
+    )
+
+    result = discovery_health.evaluate_discovery_health(
+        gate_reason="customer job queued/processing: customer-job-1",
+        in_night_window=True,
+        dry_run=True,
+        now=now,
+    )
+
+    by_key = {item["alert_key"]: item for item in result["conditions"]}
+    condition = by_key["discovery_health:gate:customer_queue"]
+    assert condition["would_alert"] is True
+    assert condition["summary"]["blocking_job_ids"] == ["customer-job-1"]

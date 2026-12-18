@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.email_verification import send_resend_email
 from app.video_shorts.services.lead_pipeline import record_lead_pipeline_event
+from app.video_shorts.services.render_jobs import customer_media_gate_snapshot
 
 
 logger = logging.getLogger(__name__)
@@ -284,7 +285,7 @@ def _gate_category(reason: Optional[str]) -> Optional[str]:
         return "disk"
     if normalized.startswith("memavailable"):
         return "memory"
-    if normalized == "customer job queued/processing":
+    if normalized.startswith("customer job queued/processing"):
         return "customer_queue"
     return None
 
@@ -337,12 +338,28 @@ def evaluate_discovery_health(
     )
 
     current_category = _gate_category(gate_reason) if in_night_window else None
+    customer_gate = {"blocked": False, "job_ids": [], "jobs": []}
+    if in_night_window:
+        conn = get_db_readonly()
+        try:
+            customer_gate = customer_media_gate_snapshot(conn)
+        finally:
+            conn.close()
     for category in _GATE_CATEGORIES:
         alert_key = f"discovery_health:gate:{category}"
         _last_sent, previous = _load_alert_state(alert_key)
         active = category == current_category
-        blocked_since = _utc(previous.get("blocked_since")) if active and previous.get("active") else None
-        blocked_since = blocked_since or (now if active else None)
+        if category == "customer_queue":
+            active = bool(active and customer_gate["blocked"])
+            active_starts = [
+                _utc(job.get("active_since"))
+                for job in customer_gate["jobs"]
+                if _utc(job.get("active_since")) is not None
+            ]
+            blocked_since = min(active_starts) if active_starts else (now if active else None)
+        else:
+            blocked_since = _utc(previous.get("blocked_since")) if active and previous.get("active") else None
+            blocked_since = blocked_since or (now if active else None)
         blocked_hours = max(0.0, (now - blocked_since).total_seconds() / 3600.0) if blocked_since else 0.0
         summary = {
             "gate": category,
@@ -350,6 +367,7 @@ def evaluate_discovery_health(
             "night_window": bool(in_night_window),
             "blocked_since": blocked_since.isoformat() if blocked_since else None,
             "blocked_hours": round(blocked_hours, 2),
+            "blocking_job_ids": customer_gate["job_ids"] if category == "customer_queue" and active else [],
         }
         conditions.append(
             _emit_condition(

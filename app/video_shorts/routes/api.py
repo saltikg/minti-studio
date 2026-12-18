@@ -31,7 +31,7 @@ from app.video_shorts.services.db import (
 )
 from app.video_shorts.services.error_capture import CLIENT_ERROR_MAX_BODY_BYTES, capture_client_error, current_event_user_id
 from app.video_shorts.services.email_verification import send_autopilot_upgrade_request_email
-from app.video_shorts.services.render_jobs import JOB_TYPE_ENRICH_DISCOVERY_EMAILS, enqueue_preview_frame_job, enqueue_worker_job, get_job
+from app.video_shorts.services.render_jobs import DISCOVERY_JOB_ORIGIN, JOB_TYPE_ENRICH_DISCOVERY_EMAILS, enqueue_preview_frame_job, enqueue_worker_job, get_job
 from app.video_shorts.services.discovery_promote_queue import (
     enqueue_discovery_promote_request,
     ensure_discovery_promote_queue_schema,
@@ -2762,7 +2762,12 @@ def _enqueue_auto_trakk_if_needed(results: List[Dict[str, Any]]) -> Dict[str, An
     enqueue_result = enqueue_worker_job(
         user_id="system",
         job_type=JOB_TYPE_ENRICH_DISCOVERY_EMAILS,
-        payload={"batch_size": batch_size, "auto": True, "daily_cap": payload["daily_cap"]},
+        payload={
+            "batch_size": batch_size,
+            "auto": True,
+            "daily_cap": payload["daily_cap"],
+            "job_origin": DISCOVERY_JOB_ORIGIN,
+        },
         input_hash=f"discovery-auto-email-enrich:{uuid4()}",
         max_attempts=3,
         priority=25,

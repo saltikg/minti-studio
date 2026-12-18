@@ -7,6 +7,7 @@ import logging
 import os
 import socket
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional, Sequence
@@ -61,8 +62,21 @@ JOB_STATUS_CANCELLED = "cancelled"
 JOB_STATUS_DEFERRED = "deferred"
 ACTIVE_JOB_STATUSES = (JOB_STATUS_QUEUED, JOB_STATUS_PROCESSING, JOB_STATUS_DEFERRED)
 DEFAULT_MAX_ATTEMPTS = 3
+DISCOVERY_MEDIA_JOB_TYPES = (
+    JOB_TYPE_INGEST_YOUTUBE,
+    JOB_TYPE_NORMALIZE_UPLOAD,
+    JOB_TYPE_TRANSCRIBE_UPLOAD,
+    JOB_TYPE_RENDER_SHORT,
+    JOB_TYPE_PREVIEW_FRAME,
+    JOB_TYPE_PREPARE_COVER_CANDIDATES,
+    JOB_TYPE_GENERATE_COVER,
+    JOB_TYPE_AUTO_SUGGEST_RENDER,
+    JOB_TYPE_ADMIN_PROXY_TRANSCRIPT,
+)
 
 _duckdb_claim_lock = threading.Lock()
+_blank_origin_warning_lock = threading.Lock()
+_blank_origin_warning_at = 0.0
 logger = logging.getLogger(__name__)
 
 
@@ -429,17 +443,127 @@ def _discovery_job_clause(conn, alias: str = "") -> str:
     return f"{_payload_origin_sql(conn, alias)} = '{DISCOVERY_JOB_ORIGIN}'"
 
 
-def _customer_queued_exists_sql(conn) -> str:
-    discovery_clause = _discovery_job_clause(conn, "queued_jobs")
+def _real_customer_user_sql(conn, user_expr: str) -> str:
+    """Return a defensive SQL predicate for a real, signed-up customer."""
+    user_columns = table_columns(conn, "shorts_users")
+    account_signals = []
+    if "service_mode" in user_columns:
+        account_signals.append("COALESCE(su.service_mode, '') <> ''")
+    if "password_hash" in user_columns:
+        account_signals.append("COALESCE(su.password_hash, '') <> ''")
+    if "google_sub" in user_columns:
+        account_signals.append("COALESCE(su.google_sub, '') <> ''")
+    if "last_login_at" in user_columns:
+        account_signals.append("su.last_login_at IS NOT NULL")
+    if "subscription_status" in user_columns:
+        account_signals.append("LOWER(COALESCE(su.subscription_status, '')) = 'active'")
+    account_sql = " OR ".join(account_signals) or "FALSE"
+    role_guard = "LOWER(COALESCE(su.role, '')) <> 'admin'" if "role" in user_columns else "TRUE"
+    guest_guard = "COALESCE(su.is_guest, FALSE) = FALSE" if "is_guest" in user_columns else "TRUE"
+
+    lead_signal = "FALSE"
+    lead_columns = table_columns(conn, "autopilot_leads")
+    if {"user_id", "converted_at"}.issubset(lead_columns):
+        lead_signal = f"""
+            EXISTS (
+                SELECT 1 FROM autopilot_leads al
+                WHERE CAST(al.user_id AS VARCHAR) = CAST({user_expr} AS VARCHAR)
+                  AND al.converted_at IS NOT NULL
+            )
+        """.strip()
+    return f"""
+        (
+          EXISTS (
+              SELECT 1 FROM shorts_users su
+              WHERE CAST(su.id AS VARCHAR) = CAST({user_expr} AS VARCHAR)
+                AND {role_guard}
+                AND {guest_guard}
+                AND ({account_sql})
+          )
+          OR ({lead_signal})
+        )
+    """.strip()
+
+
+def _real_customer_media_exists_sql(conn) -> str:
+    media_types = ", ".join(f"'{value}'" for value in DISCOVERY_MEDIA_JOB_TYPES)
+    real_customer = _real_customer_user_sql(conn, "customer_jobs.user_id")
+    discovery_origin = _payload_origin_sql(conn, "customer_jobs")
     return f"""
         EXISTS (
             SELECT 1
-            FROM {JOBS_TABLE} queued_jobs
-            WHERE queued_jobs.status = ?
-              AND queued_jobs.type = '{JOB_TYPE_RENDER_SHORT}'
-              AND NOT ({discovery_clause})
+            FROM {JOBS_TABLE} customer_jobs
+            WHERE customer_jobs.status IN ('{JOB_STATUS_QUEUED}', '{JOB_STATUS_PROCESSING}')
+              AND customer_jobs.type IN ({media_types})
+              AND {discovery_origin} <> '{DISCOVERY_JOB_ORIGIN}'
+              AND ({real_customer})
         )
     """
+
+
+def customer_media_gate_snapshot(conn) -> Dict[str, Any]:
+    """Return real-customer media jobs that should pause discovery media."""
+    media_types = ", ".join("?" for _ in DISCOVERY_MEDIA_JOB_TYPES)
+    real_customer = _real_customer_user_sql(conn, "j.user_id")
+    discovery_origin = _payload_origin_sql(conn, "j")
+    rows = conn.execute(
+        f"""
+        SELECT CAST(j.id AS VARCHAR), j.created_at, j.started_at, j.status, j.type,
+               j.updated_at, COALESCE(j.attempts, 0)
+        FROM {JOBS_TABLE} j
+        WHERE j.status IN (?, ?)
+          AND j.type IN ({media_types})
+          AND {discovery_origin} <> '{DISCOVERY_JOB_ORIGIN}'
+          AND ({real_customer})
+        ORDER BY j.created_at ASC, j.id ASC
+        """,
+        [JOB_STATUS_QUEUED, JOB_STATUS_PROCESSING, *DISCOVERY_MEDIA_JOB_TYPES],
+    ).fetchall()
+    origin = _payload_origin_sql(conn, "j")
+    blank_rows = conn.execute(
+        f"""
+        SELECT CAST(j.id AS VARCHAR), j.type
+        FROM {JOBS_TABLE} j
+        WHERE j.status IN (?, ?)
+          AND j.type IN ({media_types})
+          AND {origin} = ''
+        ORDER BY j.created_at ASC
+        LIMIT 100
+        """,
+        [JOB_STATUS_QUEUED, JOB_STATUS_PROCESSING, *DISCOVERY_MEDIA_JOB_TYPES],
+    ).fetchall()
+    if blank_rows:
+        global _blank_origin_warning_at
+        now_monotonic = time.monotonic()
+        with _blank_origin_warning_lock:
+            if now_monotonic - _blank_origin_warning_at >= 600:
+                logger.warning(
+                    "Active media jobs have blank job_origin; classifying by account, not as customer: %s",
+                    ", ".join(f"{row[0]}:{row[1]}" for row in blank_rows),
+                )
+                _blank_origin_warning_at = now_monotonic
+    return {
+        "blocked": bool(rows),
+        "job_ids": [str(row[0]) for row in rows],
+        "jobs": [
+            {
+                "id": str(row[0]),
+                "created_at": row[1],
+                "started_at": row[2],
+                "status": str(row[3]),
+                "type": str(row[4]),
+                "updated_at": row[5],
+                "attempts": int(row[6] or 0),
+                "active_since": row[2] if int(row[6] or 0) > 1 and row[2] else row[1],
+            }
+            for row in rows
+        ],
+        "blank_origin_job_ids": [str(row[0]) for row in blank_rows],
+    }
+
+
+def customer_media_job_waiting(conn) -> bool:
+    return bool(customer_media_gate_snapshot(conn)["blocked"])
 
 
 def _mem_available_mb() -> int:
@@ -991,6 +1115,8 @@ def enqueue_preview_frame_job(
     duration_seconds: Any = None,
     clip_start_seconds: Any = None,
     clip_end_seconds: Any = None,
+    job_origin: Optional[str] = None,
+    parent_job_id: Optional[str] = None,
     priority: int = 90,
 ) -> Dict[str, Any]:
     """Resolve a preview source inside its tenant scope, then enqueue it idempotently."""
@@ -1047,6 +1173,8 @@ def enqueue_preview_frame_job(
             "duration_seconds": resolved_duration,
             "clip_start_seconds": clip_start_seconds,
             "clip_end_seconds": clip_end_seconds,
+            "job_origin": str(job_origin or "").strip() or None,
+            "parent_job_id": str(parent_job_id or "").strip() or None,
         },
         input_hash=input_hash,
         priority=priority,
@@ -1254,7 +1382,8 @@ def claim_next_job(
             auto_clause = _auto_job_clause(conn, "candidate")
             guest_clause = _guest_job_clause(conn, "candidate")
             customer_initiated_clause = _customer_initiated_job_clause(conn, "candidate")
-            customer_queued_exists = _customer_queued_exists_sql(conn)
+            customer_media_exists = _real_customer_media_exists_sql(conn)
+            discovery_media_types = ", ".join(f"'{value}'" for value in DISCOVERY_MEDIA_JOB_TYPES)
             fair_order = _fair_customer_order_sql(conn)
             billing_paused_clause = _autopilot_billing_paused_clause(conn, "candidate")
             origin_clause = ""
@@ -1272,7 +1401,8 @@ def claim_next_job(
                   {origin_clause}
                   AND NOT (
                     {discovery_clause}
-                    AND {customer_queued_exists}
+                    AND candidate.type IN ({discovery_media_types})
+                    AND {customer_media_exists}
                   )
                   AND NOT ({billing_paused_clause})
                 ORDER BY
@@ -1293,7 +1423,6 @@ def claim_next_job(
                 [
                     JOB_STATUS_QUEUED,
                     *params,
-                    JOB_STATUS_QUEUED,
                 ],
             ).fetchone()
             if not row:
@@ -1348,7 +1477,8 @@ def claim_next_job(
             auto_clause = _auto_job_clause(conn, "candidate")
             guest_clause = _guest_job_clause(conn, "candidate")
             customer_initiated_clause = _customer_initiated_job_clause(conn, "candidate")
-            customer_queued_exists = _customer_queued_exists_sql(conn)
+            customer_media_exists = _real_customer_media_exists_sql(conn)
+            discovery_media_types = ", ".join(f"'{value}'" for value in DISCOVERY_MEDIA_JOB_TYPES)
             fair_order = _fair_customer_order_sql(conn)
             billing_paused_clause = _autopilot_billing_paused_clause(conn, "candidate")
             origin_clause = ""
@@ -1366,7 +1496,8 @@ def claim_next_job(
                   {origin_clause}
                   AND NOT (
                     {discovery_clause}
-                    AND {customer_queued_exists}
+                    AND candidate.type IN ({discovery_media_types})
+                    AND {customer_media_exists}
                   )
                   AND NOT ({billing_paused_clause})
                 ORDER BY
@@ -1386,7 +1517,6 @@ def claim_next_job(
                 [
                     JOB_STATUS_QUEUED,
                     *params,
-                    JOB_STATUS_QUEUED,
                 ],
             ).fetchone()
             if not row:

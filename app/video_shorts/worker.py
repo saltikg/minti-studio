@@ -100,6 +100,7 @@ from app.video_shorts.services.render_jobs import (
     JOB_TYPE_RENDER_SHORT,
     JOB_TYPE_TRANSCRIBE_UPLOAD,
     claim_next_job,
+    customer_media_gate_snapshot,
     count_processing_jobs,
     enqueue_preview_frame_job,
     finalize_job_success,
@@ -121,7 +122,7 @@ from app.video_shorts.services.autopilot_email_enrichment import enrich_autopilo
 from app.video_shorts.services.discovery_email_enrichment import enrich_discovery_email_batch
 from app.video_shorts.services.discovery_automation import process_due_discovery_automation_cycle
 from app.video_shorts.services.discovery_backlog_enrichment import process_due_backlog_enrichment
-from app.video_shorts.services.discovery_promote_queue import customer_job_waiting, process_next_discovery_promote_request
+from app.video_shorts.services.discovery_promote_queue import process_next_discovery_promote_request
 from app.video_shorts.services.discovery_frame_review import process_next_discovery_frame_review
 from app.video_shorts.services.instagram_comment_webhook import process_instagram_comment_webhook_job
 from app.video_shorts.services.lead_pipeline import record_lead_pipeline_event_for_scope
@@ -749,13 +750,20 @@ def _log_idle_skip(reason: str) -> None:
         _last_idle_skip_log[reason] = now
 
 
-def discovery_idle_skip_reason(app, *, include_disk_gate: bool = False) -> Optional[str]:
-    conn = get_db()
-    try:
-        if customer_job_waiting(conn):
-            return "customer job queued/processing"
-    finally:
-        conn.close()
+def discovery_idle_skip_reason(
+    app,
+    *,
+    include_disk_gate: bool = False,
+    include_customer_media_gate: bool = True,
+) -> Optional[str]:
+    if include_customer_media_gate:
+        conn = get_db()
+        try:
+            gate = customer_media_gate_snapshot(conn)
+            if gate["blocked"]:
+                return "customer job queued/processing: " + ",".join(gate["job_ids"])
+        finally:
+            conn.close()
 
     mem_available = _mem_available_mb()
     if mem_available < int(DISCOVERY_IDLE_MEM_AVAILABLE_MB_MIN):
@@ -779,8 +787,17 @@ def discovery_idle_skip_reason(app, *, include_disk_gate: bool = False) -> Optio
     return None
 
 
-def _discovery_worker_should_wait(app, *, include_disk_gate: bool = False) -> bool:
-    reason = discovery_idle_skip_reason(app, include_disk_gate=include_disk_gate)
+def _discovery_worker_should_wait(
+    app,
+    *,
+    include_disk_gate: bool = False,
+    include_customer_media_gate: bool = True,
+) -> bool:
+    reason = discovery_idle_skip_reason(
+        app,
+        include_disk_gate=include_disk_gate,
+        include_customer_media_gate=include_customer_media_gate,
+    )
     if not reason:
         return False
     _log_idle_skip(reason)
@@ -1912,6 +1929,8 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             video_pk=video_pk,
             source_key=source_key,
             duration_seconds=effective_duration_seconds,
+            job_origin=job_origin,
+            parent_job_id=str(job.get("id") or "") or None,
         )
         brand_language_settings = {"spoken_language": "auto", "caption_language": "same"}
         direct_english_translation = False
@@ -2032,6 +2051,8 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             duration_seconds=effective_duration_seconds,
             clip_start_seconds=clip_start,
             clip_end_seconds=clip_end,
+            job_origin=job_origin,
+            parent_job_id=str(job.get("id") or "") or None,
         )
         result = {
             "stage": "ready",
@@ -2186,6 +2207,8 @@ def _execute_transcribe_upload_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
                 duration_seconds=duration_seconds,
                 clip_start_seconds=clip_start,
                 clip_end_seconds=clip_end,
+                job_origin=str(payload.get("job_origin") or "").strip() or None,
+                parent_job_id=str(job.get("id") or "") or None,
             )
         result = {
             "stage": "ready",
@@ -2251,6 +2274,8 @@ def _execute_normalize_upload_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
                     video_pk=video_pk,
                     source_key=preview_source_key,
                     duration_seconds=duration_seconds,
+                    job_origin=str(payload.get("job_origin") or "").strip() or None,
+                    parent_job_id=str(job.get("id") or "") or None,
                 )
             except Exception as preview_exc:
                 app.logger.warning(
@@ -2520,7 +2545,8 @@ def _enqueue_cover_candidate_precompute(job: Dict[str, Any], result: Dict[str, A
             "generated_video_id": int(generated_id),
             "video_pk": int(payload["video_pk"]),
             "brand_id": brand_id,
-            "job_origin": render_jobs.AUTO_RENDER_JOB_ORIGIN,
+            "job_origin": str(payload.get("job_origin") or "").strip() or render_jobs.AUTO_RENDER_JOB_ORIGIN,
+            "parent_job_id": str(job.get("id") or "").strip() or None,
         },
         input_hash=f"cover-candidates:{job.get('id')}:{generated_id}",
         max_attempts=2,
@@ -3284,19 +3310,35 @@ def run_worker_loop() -> None:
                 except Exception:
                     app.logger.exception("YouTube publish reconcile polling failed")
             if mode in {"all", "discovery"}:
+                if mode == "discovery" and _discovery_worker_should_wait(
+                    app,
+                    include_customer_media_gate=False,
+                ):
+                    continue
                 try:
                     if process_due_backlog_enrichment():
                         processed_any = True
                 except Exception:
                     app.logger.exception("Discovery backlog email enrichment polling failed")
-                if mode == "discovery" and _discovery_worker_should_wait(app):
-                    continue
                 try:
                     if process_due_discovery_automation_cycle():
                         processed_any = True
                 except Exception:
                     app.logger.exception("Discovery automation polling failed")
-                if mode == "discovery" and _discovery_worker_should_wait(app):
+                if mode == "discovery":
+                    for light_job_type in (
+                        JOB_TYPE_ENRICH_DISCOVERY_EMAILS,
+                        JOB_TYPE_ENRICH_AUTOPILOT_DISCOVERY_EMAILS,
+                    ):
+                        if process_next_job(
+                            app,
+                            worker_id,
+                            job_type=light_job_type,
+                            discovery_only=True,
+                        ):
+                            processed_any = True
+                media_gate_blocked = mode == "discovery" and _discovery_worker_should_wait(app)
+                if media_gate_blocked:
                     continue
                 try:
                     while process_next_discovery_promote_request():
@@ -3313,7 +3355,11 @@ def run_worker_loop() -> None:
                     worker_id,
                     customer_only=(mode == "customer"),
                     discovery_only=(mode == "discovery"),
-                    exclude_job_types=(JOB_TYPE_PUBLISH_SHORT,),
+                    exclude_job_types=(
+                        JOB_TYPE_PUBLISH_SHORT,
+                        JOB_TYPE_ENRICH_DISCOVERY_EMAILS,
+                        JOB_TYPE_ENRICH_AUTOPILOT_DISCOVERY_EMAILS,
+                    ) if mode == "discovery" else (JOB_TYPE_PUBLISH_SHORT,),
                 ):
                     processed_any = True
                 else:
