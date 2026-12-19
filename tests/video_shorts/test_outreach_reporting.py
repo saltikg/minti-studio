@@ -116,7 +116,9 @@ def test_shared_account_filter_keeps_known_exclusions():
     assert "99, 171, 194" in sql
     assert "+test@" in sql
     assert "shorts_brands" in outreach_reporting.outreach_user_filter_sql("u")
-    assert "LIKE 'test%'" in outreach_reporting.outreach_user_filter_sql("u")
+    assert "substr(lower(trim(COALESCE(report_brand.name, ''))), 1, 4) = 'test'" in (
+        outreach_reporting.outreach_user_filter_sql("u")
+    )
 
 
 def test_daily_report_warns_for_low_keyword_supply_and_two_zero_days():

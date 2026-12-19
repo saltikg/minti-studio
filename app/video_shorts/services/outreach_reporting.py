@@ -63,7 +63,7 @@ def outreach_user_filter_sql(alias: str = "u") -> str:
         f"({account_filter}) AND NOT EXISTS ("
         "SELECT 1 FROM shorts_brands report_brand "
         f"WHERE CAST(report_brand.owner_user_id AS VARCHAR) = CAST({alias}.id AS VARCHAR) "
-        "AND lower(trim(COALESCE(report_brand.name, ''))) LIKE 'test%'"
+        "AND substr(lower(trim(COALESCE(report_brand.name, ''))), 1, 4) = 'test'"
         ")"
     )
 
