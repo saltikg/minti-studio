@@ -143,15 +143,21 @@ def refresh_enrichment_priorities(conn) -> dict[str, int]:
         label = "excluded" if tier == TIER_EXCLUDED else f"tier_{tier}"
         counts[label] += 1
         excluded = tier == TIER_EXCLUDED
-        marker = BLOCKED_ENRICHMENT_ERROR if excluded else None
-        updates.append([tier, excluded, marker, marker, BLOCKED_ENRICHMENT_ERROR, row[0]])
+        updates.append([
+            tier,
+            excluded,
+            excluded,
+            BLOCKED_ENRICHMENT_ERROR,
+            BLOCKED_ENRICHMENT_ERROR,
+            row[0],
+        ])
     if updates:
         conn.executemany(
             """
             UPDATE discovery_leads
             SET email_enrichment_priority=?, email_enrichment_excluded=?,
                 email_enrichment_error=CASE
-                    WHEN ? IS NOT NULL THEN ?
+                    WHEN CAST(? AS BOOLEAN) THEN ?
                     WHEN email_enrichment_error=? THEN NULL
                     ELSE email_enrichment_error
                 END
