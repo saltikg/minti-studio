@@ -229,14 +229,17 @@ def test_apply_service_mode_database_guard_prevents_duplicate_email(monkeypatch,
     first = auth.apply_service_mode(
         "user-1", "autopilot", onboarding_autopilot_lead_id="lead-1",
         only_if_not_active=True, youtube_already_connected=True,
+        initiated_by_admin=True, activation_source="admin_service_mode",
     )
     second = auth.apply_service_mode(
         "user-1", "autopilot", onboarding_autopilot_lead_id="lead-1",
         only_if_not_active=True, youtube_already_connected=True,
+        initiated_by_admin=True, activation_source="admin_service_mode",
     )
     assert first["activation_applied"] is True
     assert second["activation_applied"] is False
     assert len(admin_emails) == len(customer_emails) == 1
+    assert admin_emails[0]["source"] == "admin_service_mode"
     assert customer_emails[0]["youtube_connected"] is True
     with duckdb.connect(path) as conn:
         chosen_at, converted_at, pricing_offer = conn.execute(
@@ -359,7 +362,16 @@ def test_normal_user_service_mode_choice_is_unchanged(monkeypatch):
         "execute": lambda *_args, **_kwargs: type("Result", (), {"fetchone": lambda _self: None})(),
         "close": lambda _self: None,
     })())
-    monkeypatch.setattr(auth, "apply_service_mode", lambda *_args, **_kwargs: {"ok": True})
+    fixed_activation = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        auth,
+        "apply_service_mode",
+        lambda *_args, **_kwargs: {
+            "ok": True,
+            "activation_applied": True,
+            "service_mode_chosen_at": fixed_activation.isoformat(),
+        },
+    )
 
     with app.test_request_context(
         "/onboarding/service-mode",
@@ -367,4 +379,9 @@ def test_normal_user_service_mode_choice_is_unchanged(monkeypatch):
         json={"service_mode": "autopilot"},
     ):
         response = auth.save_service_mode_choice()
-    assert response == {"ok": True, "autopilot_started": True}
+    assert response == {
+        "ok": True,
+        "activation_applied": True,
+        "service_mode_chosen_at": fixed_activation.isoformat(),
+        "autopilot_started": True,
+    }

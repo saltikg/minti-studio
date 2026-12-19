@@ -56,6 +56,18 @@ def outreach_account_filter_sql(
     return " AND ".join(clauses)
 
 
+def outreach_user_filter_sql(alias: str = "u") -> str:
+    """Exclude internal/test users, including users attached to TEST brands."""
+    account_filter = outreach_account_filter_sql(alias, email_column="email", name_column="name")
+    return (
+        f"({account_filter}) AND NOT EXISTS ("
+        "SELECT 1 FROM shorts_brands report_brand "
+        f"WHERE CAST(report_brand.owner_user_id AS VARCHAR) = CAST({alias}.id AS VARCHAR) "
+        "AND lower(trim(COALESCE(report_brand.name, ''))) LIKE 'test%'"
+        ")"
+    )
+
+
 def _metadata_text_sql(conn, field_name: str, alias: str = "ue") -> str:
     if getattr(conn, "backend_name", "") == "postgres":
         return f"NULLIF({alias}.metadata->>'{field_name}', '')"
@@ -148,9 +160,11 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
         "first_emails_sent": _empty_counts(days),
         "followups_sent": _empty_counts(days),
         "unique_link_clicks": _empty_counts(days),
-        "signups_all": _empty_counts(days),
-        "signups_outreach": _empty_counts(days),
         "magic_link_activated": _empty_counts(days),
+        "yes_clicked": _empty_counts(days),
+        "autopilot_started": _empty_counts(days),
+        "youtube_connected": _empty_counts(days),
+        "password_set": _empty_counts(days),
     }
     conn = get_db_readonly()
     try:
@@ -290,62 +304,105 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
                     {"channel_name": str(row[2] or "Unknown"), "category": str(row[3] or "Uncategorized")},
                 )
 
-        user_filter = outreach_account_filter_sql(
-            "u", email_column="email", name_column="name"
-        )
-        signup_rows = conn.execute(
-            f"""
-            SELECT CAST(ue.user_id AS VARCHAR), ue.created_at, ue.metadata
-            FROM user_events ue
-            JOIN shorts_users u ON CAST(u.id AS VARCHAR) = CAST(ue.user_id AS VARCHAR)
-            WHERE ue.event_name = 'signup'
-              AND ue.created_at >= ? AND ue.created_at < ?
-              AND lower(COALESCE(u.role, '')) <> 'admin'
-              AND {user_filter}
-            ORDER BY ue.created_at ASC
-            """,
-            [start_utc, end_utc],
-        ).fetchall()
-        seen_signups: set[str] = set()
-        attribution_start = datetime(2026, 11, 15, tzinfo=PT).astimezone(timezone.utc)
-        for row in signup_rows:
-            user_id = str(row[0])
-            if user_id in seen_signups:
-                continue
-            seen_signups.add(user_id)
-            day_key = _date_key(row[1])
-            if day_key not in counts["signups_all"]:
-                continue
-            counts["signups_all"][day_key] += 1
-            metadata = _json_dict(row[2])
-            landing = str(metadata.get("landing_path") or "").lower()
-            source = str(metadata.get("utm_source") or "").lower()
-            created_at = _as_utc(row[1])
-            if created_at and created_at >= attribution_start and (source == "outreach" or landing.startswith("/w/")):
-                counts["signups_outreach"][day_key] += 1
+        user_filter = outreach_user_filter_sql("u")
 
         activation_rows = conn.execute(
             f"""
-            SELECT CAST(ue.user_id AS VARCHAR), ue.created_at
+            SELECT COALESCE(
+                     (SELECT CAST(al.id AS VARCHAR)
+                      FROM autopilot_leads al
+                      WHERE CAST(al.user_id AS VARCHAR) = CAST(ue.user_id AS VARCHAR)
+                      ORDER BY al.created_at DESC NULLS LAST, al.id DESC
+                      LIMIT 1),
+                     CAST(ue.user_id AS VARCHAR)
+                   ) AS lead_key,
+                   ue.created_at
             FROM user_events ue
             JOIN shorts_users u ON CAST(u.id AS VARCHAR) = CAST(ue.user_id AS VARCHAR)
             WHERE ue.event_name = 'magic_link_activated'
               AND ue.created_at >= ? AND ue.created_at < ?
               AND lower(COALESCE(u.role, '')) <> 'admin'
+              AND {clean_click}
               AND {user_filter}
             ORDER BY ue.created_at ASC
             """,
             [start_utc, end_utc],
         ).fetchall()
-        seen_activations: set[str] = set()
+        seen_activations: set[tuple[str, str]] = set()
         for row in activation_rows:
-            user_id = str(row[0])
-            if user_id in seen_activations:
-                continue
-            seen_activations.add(user_id)
             day_key = _date_key(row[1])
+            activation_key = (str(row[0]), day_key)
+            if activation_key in seen_activations:
+                continue
+            seen_activations.add(activation_key)
             if day_key in counts["magic_link_activated"]:
                 counts["magic_link_activated"][day_key] += 1
+
+        yes_rows = conn.execute(
+            f"""
+            SELECT COALESCE(NULLIF(CAST(sl.autopilot_lead_id AS VARCHAR), ''),
+                            lower(NULLIF(sl.recipient_email, '')), CAST(sl.id AS VARCHAR)) AS lead_key,
+                   ue.created_at
+            FROM user_events ue
+            JOIN short_share_links sl
+              ON ({share_id} IS NOT NULL AND {share_id} = CAST(sl.id AS VARCHAR))
+              OR ({share_id} IS NULL AND {token} = sl.token)
+            WHERE ue.event_name = 'share_yes_intent'
+              AND ue.created_at >= ? AND ue.created_at < ?
+              AND {clean_click}
+              AND {share_filter}
+            ORDER BY ue.created_at ASC
+            """,
+            [start_utc, end_utc],
+        ).fetchall()
+        seen_yes: set[tuple[str, str]] = set()
+        for row in yes_rows:
+            day_key = _date_key(row[1])
+            yes_key = (str(row[0]), day_key)
+            if day_key in counts["yes_clicked"] and yes_key not in seen_yes:
+                seen_yes.add(yes_key)
+                counts["yes_clicked"][day_key] += 1
+
+        autopilot_rows = conn.execute(
+            f"""
+            SELECT CAST(u.id AS VARCHAR), u.service_mode_chosen_at
+            FROM shorts_users u
+            WHERE lower(COALESCE(u.service_mode, '')) = 'autopilot'
+              AND u.service_mode_chosen_at >= ? AND u.service_mode_chosen_at < ?
+              AND lower(COALESCE(u.role, '')) <> 'admin'
+              AND {user_filter}
+            """,
+            [start_utc, end_utc],
+        ).fetchall()
+        _count_timestamps(autopilot_rows, counts["autopilot_started"], index=1)
+
+        platform = _metadata_text_sql(conn, "platform")
+        event_rows = conn.execute(
+            f"""
+            SELECT CAST(ue.user_id AS VARCHAR), ue.event_name, ue.created_at
+            FROM user_events ue
+            JOIN shorts_users u ON CAST(u.id AS VARCHAR) = CAST(ue.user_id AS VARCHAR)
+            WHERE ue.event_name IN ('channel_connected', 'password_set')
+              AND ue.created_at >= ? AND ue.created_at < ?
+              AND lower(COALESCE(u.role, '')) <> 'admin'
+              AND {clean_click}
+              AND {user_filter}
+              AND (
+                ue.event_name <> 'channel_connected'
+                OR lower(COALESCE(NULLIF(ue.platform, ''), {platform}, '')) = 'youtube'
+              )
+            ORDER BY ue.created_at ASC
+            """,
+            [start_utc, end_utc],
+        ).fetchall()
+        seen_user_events: set[tuple[str, str, str]] = set()
+        for row in event_rows:
+            day_key = _date_key(row[2])
+            metric = "youtube_connected" if str(row[1]) == "channel_connected" else "password_set"
+            event_key = (str(row[0]), metric, day_key)
+            if day_key in counts[metric] and event_key not in seen_user_events:
+                seen_user_events.add(event_key)
+                counts[metric][day_key] += 1
 
         discovery_blocked = discovery_lead_blocked_sql("dl")
         ready_pool = int(
@@ -476,10 +533,12 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
         ("Demos ready (watch pages created)", "demos_ready"),
         ("First emails sent", "first_emails_sent"),
         ("Follow-up emails sent", "followups_sent"),
-        ("Unique link clicks", "unique_link_clicks"),
-        ("Signups — all", "signups_all"),
-        ("Signups — from outreach", "signups_outreach"),
+        ("Email link clicks (unique)", "unique_link_clicks"),
         ("Magic link activated", "magic_link_activated"),
+        ("Yes clicked", "yes_clicked"),
+        ("Autopilot started", "autopilot_started"),
+        ("YouTube connected", "youtube_connected"),
+        ("Password set", "password_set"),
     ]
     return {
         "generated_at": now_utc.isoformat(),

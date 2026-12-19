@@ -580,6 +580,9 @@ def apply_service_mode(
                 user_email=user_email or "(missing)",
                 monthly_shorts=service_tier or 15,
                 chosen_at=chosen_at_label,
+                source=clean_activation_source or (
+                    "admin_service_mode" if initiated_by_admin else "first_login_modal"
+                ),
             )
         except Exception:
             logger.exception("Autopilot customer admin notification failed for user_id=%s", clean_user_id)
@@ -2705,6 +2708,11 @@ def reset_password():
                 [generate_password_hash(password), row[0]],
             )
             conn.commit()
+            track_event(
+                row[0],
+                "password_set",
+                metadata={"source": "reset", "is_internal": bool(is_internal_request())},
+            )
             flash("Your password has been reset. You can sign in.", "success")
             _remember_auth_email(email)
             return redirect(url_for("video_shorts_bp.login"))

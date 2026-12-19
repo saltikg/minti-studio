@@ -520,7 +520,7 @@
   <nav class="navbar vs-topnav px-3">
     <a class="navbar-brand vs-navbar-brand vs-app-brand fw-semibold" href="{% if guest_mode %}{% if session.get('free_tool_lang') == 'tr' %}/tr/araclar/youtube-shorts{% else %}/tools/youtube-to-shorts{% endif %}{% else %}{{ url_for('video_shorts_bp.channels_page') }}{% endif %}">
       <span class="vs-app-logo-dot" aria-hidden="true">●</span>
-      <span>MintiStudio</span>
+      <span>Minti Studio</span>
     </a>
     <div class="d-flex flex-wrap align-items-center gap-2 vs-topnav-actions">
       {% if guest_mode %}

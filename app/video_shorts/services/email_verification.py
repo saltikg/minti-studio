@@ -136,12 +136,12 @@ def _resend_payload(
     subject: str,
     html: str,
     text: str,
-    from_display_name: str = "MintiStudio",
+    from_display_name: str = "Minti Studio",
     from_email: str = "",
     reply_to_email: str = "",
 ) -> dict[str, object]:
     _api_key, mail_from, reply_to = _resolve_mail_settings()
-    resolved_from_name = (from_display_name or "").strip() or "MintiStudio"
+    resolved_from_name = (from_display_name or "").strip() or "Minti Studio"
     resolved_from_email = (from_email or "").strip() or mail_from
     payload: dict[str, object] = {
         "from": formataddr((resolved_from_name, resolved_from_email)),
@@ -162,14 +162,14 @@ def send_resend_email(
     subject: str,
     html: str,
     text: str,
-    from_display_name: str = "MintiStudio",
+    from_display_name: str = "Minti Studio",
     from_email: str = "",
     reply_to_email: str = "",
     error_message: str = "Verification email could not be sent.",
 ) -> dict[str, object]:
     api_key, mail_from, reply_to = _resolve_mail_settings()
     resolved_reply_to = (reply_to_email or "").strip() or reply_to
-    resolved_from_name = (from_display_name or "").strip() or "MintiStudio"
+    resolved_from_name = (from_display_name or "").strip() or "Minti Studio"
     resolved_from_email = (from_email or "").strip() or mail_from
     payload = _resend_payload(
         to_email=to_email,
@@ -227,11 +227,11 @@ def send_resend_email(
 def send_verification_email(*, to_email: str, verify_token: str, recipient_name: str = "") -> None:
     verify_url = build_verification_url(verify_token)
     greeting = recipient_name.strip() or "there"
-    subject = "Verify your MintiStudio email"
+    subject = "Verify your Minti Studio email"
     html = f"""
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
       <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
         <p style="margin:0 0 12px;">Hi {greeting},</p>
         <p style="margin:0 0 16px;">Please verify your email address to finish creating your account.</p>
         <p style="margin:0 0 20px;">
@@ -244,7 +244,7 @@ def send_verification_email(*, to_email: str, verify_token: str, recipient_name:
     """.strip()
     text = (
         f"Hi {greeting},\n\n"
-        "Please verify your email address to finish creating your MintiStudio account.\n\n"
+        "Please verify your email address to finish creating your Minti Studio account.\n\n"
         f"Verify email: {verify_url}\n\n"
         "This link expires in 24 hours.\n\n"
         "If you did not create this account, you can ignore this email."
@@ -274,10 +274,10 @@ def send_password_reset_email(
 ) -> None:
     reset_url = build_password_reset_url(reset_token)
     greeting = recipient_name.strip() or "there"
-    subject = "Set your MintiStudio password" if setup_password else "Reset your MintiStudio password"
+    subject = "Set your Minti Studio password" if setup_password else "Reset your Minti Studio password"
     action_label = "Set password" if setup_password else "Reset password"
     intro = (
-        "Your MintiStudio account is ready. Set a password so you can sign in anytime."
+        "Your Minti Studio account is ready. Set a password so you can sign in anytime."
         if setup_password
         else "We received a request to reset your password."
     )
@@ -289,7 +289,7 @@ def send_password_reset_email(
     html = f"""
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
       <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
         <p style="margin:0 0 12px;">Hi {greeting},</p>
         <p style="margin:0 0 16px;">{intro}</p>
         <p style="margin:0 0 20px;">
@@ -436,7 +436,7 @@ def send_new_member_admin_email(
     html_body = f"""
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
       <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
         <p style="margin:0 0 16px;">A new member account was activated.</p>
         <ul style="padding-left:18px;margin:0;">
           <li>Email: {escaped_user_email}</li>
@@ -478,7 +478,7 @@ def send_autopilot_customer_admin_email(
     html_body = f"""
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
       <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
         <p style="margin:0 0 16px;">A user chose the autopilot onboarding path.</p>
         <ul style="padding-left:18px;margin:0;">
           <li>Email: {escaped_user_email}</li>
@@ -538,7 +538,7 @@ def send_autopilot_customer_confirmation_email(
         html_body = f"""
         <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
           <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-            <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+            <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
             <p style="margin:0 0 12px;">Merhaba {escaped_greeting},</p>
             <p style="margin:0 0 16px;">Minti Autopilot için hazırsınız! İlk Shorts videolarınızı hazırlıyoruz; izlemeye hazır olduklarında 1–2 gün içinde size e-posta göndereceğiz.</p>
             <p style="margin:0 0 16px;">Bu arada siz uzun videolarınızı üretmeye devam edin — gerisini biz halledeceğiz.</p>
@@ -628,7 +628,7 @@ def send_autopilot_upgrade_request_email(
     html_body = f"""
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
       <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
         <p style="margin:0 0 16px;">An autopilot customer requested a tier change.</p>
         <ul style="padding-left:18px;margin:0;">
           <li>Email: {escaped_email}</li>
@@ -668,7 +668,7 @@ def send_autopilot_billing_reminder_email(
     html_body = f"""
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;">
       <div style="padding:24px;border:1px solid #dbe4f0;border-radius:16px;background:#ffffff;">
-        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">MintiStudio</div>
+        <div style="font-size:24px;font-weight:700;margin-bottom:12px;">Minti Studio</div>
         <p style="margin:0 0 12px;">Hi {greeting},</p>
         <p style="margin:0 0 16px;">Your free Autopilot period ends on {safe_trial_end}. Add a card now to keep Short creation and publishing running without interruption.</p>
         <p style="margin:0 0 20px;"><a href="{safe_url}" style="display:inline-block;padding:12px 18px;border-radius:999px;background:#5df0d2;color:#07161d;text-decoration:none;font-weight:700;">Add billing details</a></p>

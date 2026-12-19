@@ -45,21 +45,28 @@ def test_render_outreach_report_has_html_and_plain_text():
     assert "<td" in rendered["html"]
 
 
-def test_render_outreach_report_labels_magic_link_activations():
+def test_render_outreach_report_labels_real_funnel_steps():
     report = _report()
-    report["rows"].append(
-        {
-            "label": "Magic link activated",
-            "key": "magic_link_activated",
-            "values": [0, 0, 0, 0, 0, 0, 1],
-            "total": 1,
-        }
-    )
+    for label, key in (
+        ("Email link clicks (unique)", "unique_link_clicks"),
+        ("Magic link activated", "magic_link_activated"),
+        ("Yes clicked", "yes_clicked"),
+        ("Autopilot started", "autopilot_started"),
+        ("YouTube connected", "youtube_connected"),
+        ("Password set", "password_set"),
+    ):
+        report["rows"].append(
+            {"label": label, "key": key, "values": [0, 0, 0, 0, 0, 0, 1], "total": 1}
+        )
 
     rendered = outreach_reporting.render_outreach_report(report)
 
     assert "Magic link activated | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1" in rendered["text"]
-    assert "Magic link activated" in rendered["html"]
+    assert "Email link clicks (unique)" in rendered["html"]
+    assert "Yes clicked" in rendered["html"]
+    assert "Autopilot started" in rendered["html"]
+    assert "YouTube connected" in rendered["html"]
+    assert "Password set" in rendered["html"]
 
 
 def test_render_outreach_report_shows_none_when_no_clicks():
@@ -108,6 +115,8 @@ def test_shared_account_filter_keeps_known_exclusions():
     assert "mintistudio.com" in sql
     assert "99, 171, 194" in sql
     assert "+test@" in sql
+    assert "shorts_brands" in outreach_reporting.outreach_user_filter_sql("u")
+    assert "LIKE 'test%'" in outreach_reporting.outreach_user_filter_sql("u")
 
 
 def test_daily_report_warns_for_low_keyword_supply_and_two_zero_days():
