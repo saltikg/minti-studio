@@ -18198,7 +18198,9 @@ def public_short_watch_continue(token: str):
     if not row or _share_link_is_expired(row):
         return _render_expired_share_link(normalized_token)
 
-    current_user = getattr(g, "vs_current_user", None)
+    from app.video_shorts.routes.auth import _current_user, redeem_onboarding_magic_link
+
+    current_user = getattr(g, "vs_current_user", None) or _current_user()
     if (
         current_user
         and str(current_user.get("id") or "").strip() == str(row.get("owner_user_id") or "").strip()
@@ -18218,8 +18220,6 @@ def public_short_watch_continue(token: str):
         language=normalize_outreach_language(row.get("language"), default="EN"),
         trial_days=row.get("trial_days"),
     )
-    from app.video_shorts.routes.auth import redeem_onboarding_magic_link
-
     return redeem_onboarding_magic_link(str(minted["token"]))
 
 

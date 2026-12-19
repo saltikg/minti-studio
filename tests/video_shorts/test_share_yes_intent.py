@@ -307,6 +307,24 @@ def test_second_watch_click_with_existing_lead_session_goes_to_feed(monkeypatch,
     assert response.location.endswith("/lead-feed")
 
 
+def test_second_watch_click_resolves_existing_user_from_session(monkeypatch, app):
+    app.add_url_rule("/lead-feed", "video_shorts_bp.lead_feed_page", lambda: "")
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+    monkeypatch.setattr(auth, "_current_user", lambda: {"id": "user-1", "role": "member"})
+    monkeypatch.setattr(
+        generation,
+        "mint_onboarding_magic_link",
+        lambda **_kwargs: pytest.fail("existing session minted another magic link"),
+    )
+
+    with app.test_request_context("/w/test-token/continue?intent=autopilot"):
+        response = generation.public_short_watch_continue("test-token")
+
+    assert response.status_code == 302
+    assert response.location.endswith("/lead-feed")
+
+
 def test_second_watch_click_in_new_browser_mints_and_redeems_fresh_link(monkeypatch, app):
     minted = []
     monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
