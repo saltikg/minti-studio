@@ -823,6 +823,7 @@
                 {% if link.requested %}
                   <div class="admin-share-links-feed-detail">
                     <span class="admin-share-links-pill is-yes">Yes</span>
+                    {% if link.is_internal_test %}<span class="admin-share-links-pill is-no">TEST</span>{% endif %}
                     {% if link.requested_at_pst %}
                       <span>{{ link.requested_at_pst }}</span>
                     {% endif %}

@@ -22045,6 +22045,10 @@ def _load_admin_share_links(
     cta_expr = _user_event_metadata_text_sql(conn, "cta")
     device_expr = _user_event_metadata_text_sql(conn, "device_type")
     clean_share_event_sql = share_watch_clean_event_sql(conn)
+    admin_visible_share_event_sql = (
+        f"({clean_share_event_sql} OR (ue.event_name = 'share_yes_intent' "
+        f"AND NOT ({_user_event_metadata_bool_sql(conn, 'is_bot')})))"
+    )
     view_bucket_expr = _share_watch_view_bucket_sql(conn)
     feed_share_link_expr = _user_event_metadata_text_sql(conn, "share_link_id")
     share_token_expr = _user_event_metadata_text_sql(conn, "token")
@@ -22262,7 +22266,8 @@ def _load_admin_share_links(
         latest_yes_intent AS {cte_materialized_sql}(
             SELECT
               sl.id AS share_link_id,
-              MAX(ue.created_at) AS yes_intent_at
+              MAX(ue.created_at) AS yes_intent_at,
+              MAX(CASE WHEN {_user_event_metadata_bool_sql(conn, 'is_internal')} THEN 1 ELSE 0 END) AS yes_is_internal
             FROM short_share_links sl
             JOIN clean_share_events ue
               ON {clean_event_join_sql}
@@ -22292,7 +22297,7 @@ def _load_admin_share_links(
                 'share_video_loaded',
                 'share_video_error'
               )
-              AND {clean_share_event_sql}
+              AND {admin_visible_share_event_sql}
         ),
         clean_view_sessions AS {cte_materialized_sql}(
             SELECT
@@ -22630,7 +22635,8 @@ def _load_admin_share_links(
           sr.outreach_sending_mailbox,
           sr.outreach_subject_id,
           sr.outreach_variant_ids,
-          sr.s1_template
+          sr.s1_template,
+          COALESCE(lyi.yes_is_internal, 0) AS yes_is_internal
         FROM share_rows sr
         LEFT JOIN latest_share_cta lsc
           ON lsc.share_link_id = sr.id
@@ -22701,12 +22707,15 @@ def _load_admin_share_links(
                 or ""
             ),
             "s1_template": normalize_s1_template(row[64]),
+            "is_internal_test": bool(row[65]),
         }
         for row in all_rows
     ]
-    funnel_facts = [row for row in source_facts if not row["replied"]]
+    funnel_facts = [row for row in source_facts if not row["replied"] and not row["is_internal_test"]]
     funnel_summary, funnel_side_metrics = _build_admin_share_links_funnel(funnel_facts)
-    outreach_source_comparison = _build_outreach_email_source_comparison(source_facts)
+    outreach_source_comparison = _build_outreach_email_source_comparison(
+        [row for row in source_facts if not row["is_internal_test"]]
+    )
 
     funnel_flag_index = {
         "sent": 52,
@@ -22827,6 +22836,7 @@ def _load_admin_share_links(
                 "requested": bool(yes_intent_at),
                 "requested_at": yes_intent_at,
                 "requested_at_pst": _format_datetime_pst(yes_intent_at),
+                "is_internal_test": bool(row[65]),
                 "followup_sent": followup_sent,
                 "followup_sent_at": followup_sent_at,
                 "followup_sent_at_pst": _format_datetime_pst(followup_sent_at),
@@ -30334,6 +30344,10 @@ def _resolve_customer_notification_payload(scope: Dict[str, str], video_pk: int)
             "SELECT niche_id FROM shorts_brands WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR) LIMIT 1",
             [scope["brand_id"]],
         ).fetchone()
+        credential_row = conn.execute(
+            "SELECT password_hash, google_sub FROM shorts_users WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR) LIMIT 1",
+            [scope["owner_user_id"]],
+        ).fetchone()
     finally:
         conn.close()
     if not short_items:
@@ -30353,6 +30367,11 @@ def _resolve_customer_notification_payload(scope: Dict[str, str], video_pk: int)
         "short_titles": short_items,
         "youtube_connected": bool(connection and not connection.get("reauth_required")),
         "has_niche": bool(niche_row and niche_row[0]),
+        "is_new_user": not bool(
+            credential_row and (
+                str(credential_row[0] or "").strip() or str(credential_row[1] or "").strip()
+            )
+        ),
         "last_notified_at": last_notified_at,
     }
 
@@ -30379,6 +30398,7 @@ def admin_operation_notify_customer(brand_id: str, video_pk: int):
     click_token = generate_click_token() if request.method == "POST" else "preview"
     my_videos_url = build_dashboard_url()
     tracking_url = f"{my_videos_url.rsplit('/', 1)[0]}/n/{click_token}"
+    connect_url = f"{tracking_url}?connect_youtube=1"
     base_url = str(current_app.config.get("BASE_URL") or request.url_root).rstrip("/")
     niche_url = (
         f"{base_url}{url_for('video_shorts_bp.customer_niche_page')}"
@@ -30389,6 +30409,7 @@ def admin_operation_notify_customer(brand_id: str, video_pk: int):
         first_name=payload["first_name"], video_title=payload["video_title"],
         short_titles=payload["short_titles"], youtube_connected=payload["youtube_connected"],
         tracking_url=tracking_url, personal_note=personal_note, niche_url=niche_url,
+        is_new_user=bool(payload.get("is_new_user")), connect_url=connect_url,
     )
     last_notified_label = format_pt_date(payload.get("last_notified_at"))
     if request.method == "GET":
@@ -30398,6 +30419,7 @@ def admin_operation_notify_customer(brand_id: str, video_pk: int):
             short_count=len(payload["short_titles"]),
             youtube_connected=payload["youtube_connected"], subject=email["subject"],
             preview_html=email["html"], last_notified_label=last_notified_label,
+            email_version=("New user email — one-click sign-in" if payload.get("is_new_user") else "Existing customer email"),
         )
     if payload.get("last_notified_at") and data.get("confirm_resend") is not True:
         return jsonify(ok=False, requires_confirmation=True, notified_label=last_notified_label,
@@ -30436,12 +30458,32 @@ def admin_operation_notify_customer(brand_id: str, video_pk: int):
 
 @video_shorts_bp.route("/n/<token>", methods=["GET"])
 def customer_notification_click(token: str):
-    target = url_for("video_shorts_bp.my_videos_page")
     clean_token = str(token or "").strip()
     if not clean_token:
-        return redirect(target)
+        return _render_customer_notification_expired(clean_token)
     conn = get_db()
+    row = None
     try:
+        row = conn.execute(
+            """
+            SELECT n.owner_user_id, n.brand_id, n.video_pk, n.recipient, n.sent_at,
+                   u.password_hash, u.google_sub
+            FROM autopilot_customer_video_notifications n
+            JOIN shorts_users u ON CAST(u.id AS VARCHAR) = CAST(n.owner_user_id AS VARCHAR)
+            WHERE n.click_token = ?
+              AND NULLIF(trim(coalesce(n.error, '')), '') IS NULL
+            ORDER BY n.sent_at DESC
+            LIMIT 1
+            """,
+            [clean_token],
+        ).fetchone()
+        if not row:
+            return _render_customer_notification_expired(clean_token)
+        sent_at = row[4]
+        if sent_at and getattr(sent_at, "tzinfo", None) is None:
+            sent_at = sent_at.replace(tzinfo=timezone.utc)
+        if not sent_at or sent_at < datetime.now(timezone.utc) - timedelta(days=30):
+            return _render_customer_notification_expired(clean_token)
         conn.execute(
             """
             UPDATE autopilot_customer_video_notifications
@@ -30458,7 +30500,72 @@ def customer_notification_click(token: str):
         current_app.logger.exception("Customer notification click tracking failed")
     finally:
         conn.close()
-    return redirect(target)
+    if not row:
+        return _render_customer_notification_expired(clean_token)
+    owner_user_id, brand_id, _video_pk, recipient, _sent_at, password_hash, google_sub = row
+    connect_youtube = str(request.args.get("connect_youtube") or "").strip() == "1"
+    target_args = {"notification": clean_token}
+    if connect_youtube:
+        target_args["connect_youtube"] = "1"
+    current_user = getattr(g, "vs_current_user", None) or {}
+    if str(current_user.get("id") or "").strip() == str(owner_user_id or "").strip():
+        session["vs_brand_id"] = str(brand_id)
+        return redirect(url_for("video_shorts_bp.my_videos_page", **target_args))
+    if str(password_hash or "").strip() or str(google_sub or "").strip():
+        return redirect(url_for("video_shorts_bp.my_videos_page", **target_args))
+    minted = mint_onboarding_magic_link(
+        recipient_email=str(recipient or "").strip().lower(),
+        recipient_name="",
+    )
+    return redirect(f'{minted["url"]}?{urlencode({"landing": "my_videos", **target_args})}')
+
+
+def _render_customer_notification_expired(token: str, *, email_sent: bool = False):
+    return render_template(
+        "short_share_expired.html",
+        refresh_url=url_for("video_shorts_bp.customer_notification_refresh_access", token=token),
+        email_sent=email_sent,
+    ), 410
+
+
+@video_shorts_bp.route("/n/<token>/refresh-access", methods=["POST"])
+def customer_notification_refresh_access(token: str):
+    clean_token = str(token or "").strip()
+    allowed, _ = check_rate_limits(
+        "customer-notification-refresh", [clean_token, request.remote_addr or ""],
+        [RateLimitRule(limit=3, window_seconds=3600)],
+    )
+    if allowed and clean_token:
+        conn = get_db_readonly()
+        try:
+            row = conn.execute(
+                """
+                SELECT n.recipient
+                FROM autopilot_customer_video_notifications n
+                JOIN shorts_users u ON CAST(u.id AS VARCHAR) = CAST(n.owner_user_id AS VARCHAR)
+                JOIN youtube_videos v ON v.id = n.video_pk
+                  AND CAST(v.owner_user_id AS VARCHAR) = CAST(n.owner_user_id AS VARCHAR)
+                  AND v.brand_id IS NOT DISTINCT FROM n.brand_id
+                WHERE n.click_token = ?
+                  AND NULLIF(trim(coalesce(n.error, '')), '') IS NULL
+                ORDER BY n.sent_at DESC LIMIT 1
+                """,
+                [clean_token],
+            ).fetchone()
+        finally:
+            conn.close()
+        if row and str(row[0] or "").strip():
+            minted = mint_onboarding_magic_link(recipient_email=str(row[0]).strip().lower())
+            access_url = f'{minted["url"]}?{urlencode({"landing": "my_videos", "notification": clean_token})}'
+            send_resend_email(
+                to_email=str(row[0]).strip().lower(),
+                subject="Your Minti Studio sign-in link",
+                text=f"Here is your fresh Minti Studio sign-in link:\n\n{access_url}\n\nThis link can be used once.",
+                html=("<p>Here is your fresh Minti Studio sign-in link:</p>"
+                      f'<p><a href="{escape(access_url)}">Continue to your Shorts →</a></p>'
+                      "<p>This link can be used once.</p>"),
+            )
+    return _render_customer_notification_expired(clean_token, email_sent=True)
 
 
 @video_shorts_bp.route("/admin/operation/customer/<brand_id>/ingest", methods=["POST"])

@@ -2839,6 +2839,8 @@ def redeem_onboarding_magic_link(token: str):
     requested_intent = _normalize_service_intent(request.args.get("intent"))
     autopilot_requested = requested_intent == "autopilot"
     requested_landing = str(request.args.get("landing") or "").strip().lower()
+    requested_notification = str(request.args.get("notification") or "").strip()
+    requested_connect_youtube = str(request.args.get("connect_youtube") or "").strip() == "1"
     token_hash = hash_onboarding_magic_token(normalized_token)
     conn = get_db()
     needs_password_setup = False
@@ -3018,7 +3020,12 @@ def redeem_onboarding_magic_link(token: str):
         return render_template("vs_lead_magic_link_unavailable.html"), 410
     if autopilot_requested and requested_landing != "my_videos":
         return redirect(url_for("video_shorts_bp.social_connect"))
-    return redirect(url_for("video_shorts_bp.my_videos_page"))
+    my_videos_args = {}
+    if requested_notification:
+        my_videos_args["notification"] = requested_notification
+    if requested_connect_youtube:
+        my_videos_args["connect_youtube"] = "1"
+    return redirect(url_for("video_shorts_bp.my_videos_page", **my_videos_args))
 
 
 @video_shorts_bp.route("/profile", methods=["GET", "POST"])

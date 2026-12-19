@@ -109,8 +109,7 @@ def test_mocked_smtp_through_real_handler_renders_both_variants(app, monkeypatch
     assert message["To"].addresses[0].addr_spec == "customer@example.com"
     assert str(message["Message-ID"]).endswith("@mintistudio.com>")
     assert str(message["Subject"]) == "2 new Shorts are ready"
-    assert "Watch your Shorts" in html_body
-    assert "See your Shorts" not in html_body
+    assert "See your Shorts" in html_body
     assert "admin" not in html_body.lower()
     expected = "1 are already live" if connected else "Watch them and download"
     assert expected in html_body
@@ -223,7 +222,7 @@ def test_email_content_and_note_limit():
     assert email["subject"] == "2 new Shorts are ready"
     assert "Nice work." in email["html"]
     assert "— The Minti Studio team" in email["text"]
-    assert "Watch your Shorts" in email["html"]
+    assert "See your Shorts" in email["html"]
     assert "/video_shorts/n/test-token" in email["html"]
     assert "First" not in email["html"]
     assert "Second" not in email["html"]
@@ -250,6 +249,35 @@ def test_email_adds_niche_link_only_when_supplied():
     assert "https://mintistudio.com/video_shorts/niche" in with_niche["html"]
 
 
+def test_new_user_email_has_exact_subject_and_one_click_copy():
+    email = notifications.build_customer_shorts_email(
+        first_name="Joyce", video_title="A source video", short_titles=["One", "Two"],
+        youtube_connected=False, tracking_url="https://mintistudio.com/video_shorts/n/new-token",
+        is_new_user=True, personal_note="Welcome aboard.",
+    )
+    assert email["subject"] == "Your Shorts are ready"
+    assert 'Your video "A source video" is now 2 Shorts, and your Minti Studio account is ready.' in email["text"]
+    assert "One click signs you in. No password needed." in email["text"]
+    assert "• Watch and download your Shorts" in email["text"]
+    assert "• Connect YouTube, and we'll post them for you" in email["text"]
+    assert "Next time, sign in with Google or set a password from your account." in email["text"]
+    assert "See your Shorts" in email["html"]
+    assert "Welcome aboard." in email["html"]
+
+
+def test_existing_disconnected_email_has_connect_button_and_niche_copy():
+    email = notifications.build_customer_shorts_email(
+        first_name="Matt", video_title="Source", short_titles=["One"],
+        youtube_connected=False, tracking_url="https://mintistudio.com/video_shorts/n/token",
+        connect_url="https://mintistudio.com/video_shorts/n/token?connect_youtube=1",
+        niche_url="https://mintistudio.com/video_shorts/niche",
+    )
+    assert ">See your Shorts<" in email["html"]
+    assert ">Connect YouTube<" in email["html"]
+    assert "Once connected, you'll also see each week where your channel stands in your niche" in email["text"]
+    assert "See what's working in your niche this week" in email["text"]
+
+
 def test_email_video_title_removes_pipe_suffix_and_truncates_at_word_boundary():
     assert notifications.shorten_video_title_for_email(
         "5 Haftada 14 Kilo Verdi! Gerçek Bir Değişim Hikayesi | Prof. Dr. Osman Karakaya"
@@ -269,12 +297,21 @@ def test_notification_click_records_first_click_and_count_then_redirects(app, mo
             self.commits = 0
 
         def execute(self, sql, params=None):
+            if "SELECT n.owner_user_id" in sql:
+                self.row = (
+                    "owner-1", "brand-1", 22, "customer@example.com",
+                    datetime.now(timezone.utc), "password-hash", None,
+                ) if params == ["known-token"] else None
+                return self
             assert "first_clicked_at = COALESCE" in sql
             assert "click_count = COALESCE" in sql
             if params == ["known-token"]:
                 self.first_clicked_at = self.first_clicked_at or "2026-11-05T12:00:00Z"
                 self.click_count += 1
             return self
+
+        def fetchone(self):
+            return getattr(self, "row", None)
 
         def commit(self):
             self.commits += 1
@@ -290,11 +327,75 @@ def test_notification_click_records_first_click_and_count_then_redirects(app, mo
     client = app.test_client()
     for token in ("known-token", "known-token", "unknown-token"):
         response = client.get(f"/video_shorts/n/{token}")
-        assert response.status_code == 302
-        assert response.headers["Location"].endswith("/video_shorts/my-videos")
+        if token == "unknown-token":
+            assert response.status_code == 410
+        else:
+            assert response.status_code == 302
+            assert "/video_shorts/my-videos?notification=known-token" in response.headers["Location"]
     assert conn.first_clicked_at == "2026-11-05T12:00:00Z"
     assert conn.click_count == 2
-    assert conn.commits == 3
+    assert conn.commits == 2
+
+
+@pytest.mark.parametrize("password_hash,google_sub", [("hash", None), (None, "google-123")])
+def test_credentialed_customer_notification_uses_normal_login_path(app, monkeypatch, password_hash, google_sub):
+    class Connection:
+        def execute(self, sql, params=None):
+            self.row = (
+                "owner-1", "brand-1", 22, "customer@example.com",
+                datetime.now(timezone.utc), password_hash, google_sub,
+            ) if "SELECT n.owner_user_id" in sql else None
+            return self
+        def fetchone(self): return self.row
+        def commit(self): return None
+        def rollback(self): return None
+        def close(self): return None
+    monkeypatch.setattr(generation, "get_db", Connection)
+    response = app.test_client().get("/video_shorts/n/credential-token")
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/video_shorts/my-videos?notification=credential-token")
+
+
+def test_new_customer_notification_mints_one_time_onboarding_link(app, monkeypatch):
+    class Connection:
+        def execute(self, sql, params=None):
+            self.row = (
+                "owner-1", "brand-1", 22, "new@example.com",
+                datetime.now(timezone.utc), None, None,
+            ) if "SELECT n.owner_user_id" in sql else None
+            return self
+        def fetchone(self): return self.row
+        def commit(self): return None
+        def rollback(self): return None
+        def close(self): return None
+    monkeypatch.setattr(generation, "get_db", Connection)
+    monkeypatch.setattr(generation, "mint_onboarding_magic_link", lambda **kwargs: {
+        "url": "https://mintistudio.com/video_shorts/onboard/fresh-token"
+    })
+    response = app.test_client().get("/video_shorts/n/new-token?connect_youtube=1")
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    assert "/video_shorts/onboard/fresh-token?" in location
+    assert "landing=my_videos" in location
+    assert "notification=new-token" in location
+    assert "connect_youtube=1" in location
+
+
+def test_notify_preview_labels_new_user_version(app, monkeypatch):
+    monkeypatch.setattr(generation, "_require_customer_notification_scope", lambda *_args: {
+        "owner_user_id": "owner-1", "brand_id": "brand-1", "acting_admin_id": "admin-1"
+    })
+    monkeypatch.setattr(generation, "_resolve_customer_notification_payload", lambda *_args: {
+        "recipient": "new@example.com", "first_name": "Joyce", "video_title": "Source",
+        "short_titles": [{"title": "Ready Short", "state": "unscheduled"}], "youtube_connected": False,
+        "last_notified_at": None, "is_new_user": True, "has_niche": False,
+    })
+    with app.test_request_context("/notify", method="GET"):
+        g.vs_current_user = {"id": "admin-1", "role": "admin"}
+        response = generation.admin_operation_notify_customer("brand-1", 22)
+    payload = response.get_json()
+    assert payload["email_version"] == "New user email — one-click sign-in"
+    assert payload["subject"] == "Your Shorts are ready"
 
 
 def test_click_tokens_are_random_and_contain_no_recipient_data():

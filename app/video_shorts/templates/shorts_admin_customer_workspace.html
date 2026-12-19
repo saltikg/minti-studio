@@ -183,6 +183,7 @@
           <div class="col-lg-5">
             <label class="form-label" for="customerNotifyRecipient">Recipient</label>
             <input class="form-control" id="customerNotifyRecipient" type="email" readonly>
+            <div class="small text-info mt-2" id="customerNotifyVersion"></div>
             <label class="form-label mt-3" for="customerNotifyNote">Personal note <span class="text-muted">(optional)</span></label>
             <textarea class="form-control" id="customerNotifyNote" maxlength="300" rows="6" placeholder="Add a short personal note..."></textarea>
             <div class="d-flex justify-content-between mt-1"><small class="text-muted">Shown above the signature</small><small class="text-muted"><span id="customerNotifyNoteCount">0</span>/300</small></div>
@@ -239,6 +240,7 @@
   }
   const modalElement = document.getElementById('customerNotifyModal');
   const recipient = document.getElementById('customerNotifyRecipient');
+  const version = document.getElementById('customerNotifyVersion');
   const note = document.getElementById('customerNotifyNote');
   const noteCount = document.getElementById('customerNotifyNoteCount');
   const preview = document.getElementById('customerNotifyPreview');
@@ -266,6 +268,7 @@
       note.value = '';
       noteCount.textContent = '0';
       recipient.value = 'Loading…';
+      version.textContent = '';
       preview.srcdoc = '<p style="font-family:Arial;padding:24px">Loading preview…</p>';
       send.disabled = true;
       modal.show();
@@ -275,6 +278,7 @@
         if (!response.ok || !payload?.ok) throw new Error(payload?.message || 'The preview could not be loaded.');
         activePayload = payload;
         recipient.value = payload.recipient;
+        version.textContent = payload.email_version || '';
         preview.srcdoc = payload.preview_html;
         send.disabled = false;
       } catch (requestError) {

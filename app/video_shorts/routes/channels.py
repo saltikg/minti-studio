@@ -391,7 +391,7 @@ def _short_counts_by_video(conn, user_id, brand_id):
     return {int(row[0]): [int(row[1] or 0), int(row[2] or 0)] for row in rows}
 
 
-def _load_recent_short_cards(conn, user_id: str, brand_id: str | None, user_tz: str, *, limit: int, offset: int = 0) -> tuple[list[dict], bool]:
+def _load_recent_short_cards(conn, user_id: str, brand_id: str | None, user_tz: str, *, limit: int, offset: int = 0, focus_video_pk: int | None = None) -> tuple[list[dict], bool]:
     if not brand_id:
         return [], False
     try:
@@ -402,7 +402,10 @@ def _load_recent_short_cards(conn, user_id: str, brand_id: str | None, user_tz: 
         safe_offset = max(0, int(offset or 0))
     except Exception:
         safe_offset = 0
-    rows = _visible_short_rows(conn, user_id, brand_id)[
+    all_rows = _visible_short_rows(conn, user_id, brand_id)
+    if focus_video_pk:
+        all_rows.sort(key=lambda row: 0 if row[10] is not None and int(row[10]) == focus_video_pk else 1)
+    rows = all_rows[
         safe_offset:safe_offset + safe_limit + 1
     ]
     clip_names = [str(row[0] or "").strip() for row in rows if row[0]]
@@ -869,9 +872,36 @@ def my_videos_page():
     if not current_user:
         return redirect(url_for("video_shorts_bp.login", next=request.url))
 
+    brand_id = current_brand_id()
+    focus_video_pk = None
+    notification = str(request.args.get("notification") or "").strip()
+    if notification:
+        conn = get_db_readonly()
+        try:
+            binding = conn.execute(
+                """
+                SELECT CAST(n.brand_id AS VARCHAR), n.video_pk
+                FROM autopilot_customer_video_notifications n
+                JOIN youtube_videos v ON v.id = n.video_pk
+                  AND CAST(v.owner_user_id AS VARCHAR) = CAST(n.owner_user_id AS VARCHAR)
+                  AND v.brand_id IS NOT DISTINCT FROM n.brand_id
+                  AND v.deleted_at IS NULL
+                WHERE n.click_token = ?
+                  AND CAST(n.owner_user_id AS VARCHAR) = CAST(? AS VARCHAR)
+                  AND NULLIF(trim(coalesce(n.error, '')), '') IS NULL
+                ORDER BY n.sent_at DESC LIMIT 1
+                """, [notification, current_user["id"]],
+            ).fetchone()
+        finally:
+            conn.close()
+        if binding:
+            brand_id = str(binding[0])
+            session["vs_brand_id"] = brand_id
+            focus_video_pk = int(binding[1])
     return render_my_videos_page_for_user(
         current_user=current_user,
-        brand_id=current_brand_id(),
+        brand_id=brand_id,
+        extra_context={"focus_video_pk": focus_video_pk},
     )
 
 
@@ -940,6 +970,7 @@ def render_my_videos_page_for_user(
 ):
     user_tz = current_user.get("time_zone") or DEFAULT_TIME_ZONE
     search_query = (request.args.get("q") or "").strip()
+    focus_video_pk = (extra_context or {}).get("focus_video_pk")
 
     conn = get_db_readonly()
     params = [current_user["id"]]
@@ -1062,6 +1093,8 @@ def render_my_videos_page_for_user(
         """,
         params,
     ).fetchall()
+    if focus_video_pk:
+        rows.sort(key=lambda row: 0 if int(row[0]) == int(focus_video_pk) else 1)
 
     is_autopilot = str(current_user.get("service_mode") or "").strip().lower() == "autopilot"
     is_pending_autopilot_lead = (
@@ -1504,6 +1537,10 @@ def my_videos_recent_shorts():
         offset = max(0, int(request.args.get("offset") or 0))
     except Exception:
         offset = 0
+    try:
+        focus_video_pk = int(request.args.get("focus_video") or 0) or None
+    except Exception:
+        focus_video_pk = None
     conn = get_db_readonly()
     try:
         shorts, has_more = _load_recent_short_cards(
@@ -1513,6 +1550,7 @@ def my_videos_recent_shorts():
             user_tz,
             limit=RECENT_SHORTS_PAGE_SIZE,
             offset=offset,
+            focus_video_pk=focus_video_pk,
         )
     finally:
         conn.close()

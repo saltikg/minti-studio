@@ -1336,7 +1336,7 @@
 	    class="mv-recent-shorts"
 	    aria-labelledby="mv-recent-shorts-heading"
 	    data-recent-shorts
-	    data-shorts-endpoint="{{ url_for('video_shorts_bp.my_videos_recent_shorts') }}"
+	    data-shorts-endpoint="{{ url_for('video_shorts_bp.my_videos_recent_shorts', focus_video=focus_video_pk) }}"
 	    data-shorts-next-offset="{{ recent_shorts|length }}"
 	    data-shorts-has-more="{{ 'true' if recent_shorts_has_more else 'false' }}"
 	  >
@@ -1526,6 +1526,13 @@
 	  const autopilotActivationEndpoint = {{ url_for('video_shorts_bp.save_service_mode_choice')|tojson }};
 	  let firstPlayedShortIndex = null;
 	  const recentShortsSection = document.querySelector('[data-recent-shorts]');
+	  if (new URLSearchParams(window.location.search).get('connect_youtube') === '1') {
+	    const connectStep = document.querySelector('[data-connect-youtube]');
+	    if (connectStep) {
+	      connectStep.scrollIntoView({ behavior: 'smooth', block: 'center' });
+	      connectStep.focus({ preventScroll: true });
+	    }
+	  }
 	  const shortsStrip = recentShortsSection?.querySelector('[data-shorts-strip]');
 	  const shortsPrevButton = recentShortsSection?.querySelector('[data-shorts-nav="prev"]');
 	  const shortsNextButton = recentShortsSection?.querySelector('[data-shorts-nav="next"]');
