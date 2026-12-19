@@ -130,14 +130,12 @@ def test_connect_flow_templates_extend_existing_base_templates():
         assert (template_dir / base_name).is_file()
 
 
-def test_pending_lead_templates_show_connect_banner_and_suppress_activation_ui():
+def test_my_videos_removes_large_connect_banner_and_keeps_existing_service_mode_ui():
     template_dir = Path(__file__).resolve().parents[2] / "app" / "video_shorts" / "templates"
     my_videos = (template_dir / "my_videos.html").read_text()
     base = (template_dir / "vs_base.html").read_text()
-    assert "Ready for us to post these?" in my_videos
-    assert "Once connected, you'll also see each week where your channel stands in your niche" in my_videos
-    assert "data-connect-youtube" in my_videos
-    assert "show_youtube_connect_banner" in my_videos
+    assert "Ready for us to post these?" not in my_videos
+    assert "show_youtube_connect_banner" not in my_videos
     assert "not (vs_service_mode and vs_service_mode.show_connect_banner)" in my_videos
     assert "vs_service_mode.show_connect_banner" in base
     assert "Connect YouTube" in base

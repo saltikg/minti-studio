@@ -559,6 +559,11 @@
         <a href="{{ url_for('video_shorts_bp.profile') }}" class="btn btn-sm vs-btn-outline">
           <i class="bi bi-person-circle me-1"></i>Profile
         </a>
+        {% if vs_password_setup_available %}
+          <a href="{{ url_for('video_shorts_bp.my_videos_page', setup_password='1') }}"
+             class="btn btn-sm btn-link text-decoration-none"
+             data-open-password-modal data-password-source="header_link">Set password</a>
+        {% endif %}
         <a href="{{ url_for('video_shorts_bp.logout') }}" class="btn btn-sm vs-btn-solid">
           <i class="bi bi-box-arrow-right me-1"></i>Logout
         </a>

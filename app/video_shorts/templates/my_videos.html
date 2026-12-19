@@ -59,35 +59,32 @@
     color: rgba(226, 232, 240, 0.88);
     font-size: 0.92rem;
   }
-  .mv-connect-youtube-banner {
-    padding: 18px 20px;
-    border: 1px solid rgba(45, 212, 191, 0.32);
-    border-radius: 16px;
-    background: linear-gradient(135deg, rgba(45, 212, 191, 0.13), rgba(14, 165, 233, 0.08));
-    color: #f8fafc;
+  .mv-password-modal[hidden] { display: none; }
+  .mv-password-modal { position: fixed; inset: 0; z-index: 1080; display: grid; place-items: center; padding: 18px; }
+  .mv-password-modal-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.32); }
+  .mv-password-modal-panel {
+    position: relative; width: min(360px, 100%); padding: 22px; border-radius: 16px;
+    border: 1px solid rgba(148, 163, 184, 0.35); background: #fff; color: #172033;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
   }
-  .mv-connect-youtube-banner p { margin: 0; color: rgba(226, 232, 240, 0.92); }
-  .mv-connect-youtube-trust { margin-top: 7px; color: rgba(226, 232, 240, 0.7); font-size: 0.84rem; }
-  .mv-welcome-card {
-    position: relative;
-    padding: 20px;
-    border: 1px solid rgba(94, 234, 212, 0.32);
-    border-radius: 16px;
-    background: rgba(15, 23, 42, 0.92);
-    color: #f8fafc;
+  .mv-password-modal-close { position: absolute; top: 8px; right: 10px; border: 0; background: transparent; color: #64748b; font-size: 1.35rem; }
+  .mv-password-modal-panel h2 { margin: 0 28px 6px 0; font-size: 1.25rem; }
+  .mv-password-modal-panel p { margin: 0 0 16px; color: #526174; font-size: 0.93rem; }
+  .mv-password-input-wrap { position: relative; }
+  .mv-password-input-wrap input { padding-right: 42px; }
+  .mv-password-eye { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); border: 0; background: transparent; color: #526174; padding: 5px; }
+  .mv-password-error { min-height: 1.25em; margin-top: 5px; color: #b42318; font-size: 0.82rem; }
+  .mv-password-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: #64748b; font-size: 0.82rem; }
+  .mv-password-divider::before, .mv-password-divider::after { content: ''; height: 1px; flex: 1; background: #e2e8f0; }
+  .mv-google-button { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; border: 1px solid #cbd5e1; background: #fff; color: #243247; }
+  .mv-google-g { font-weight: 700; color: #4285f4; font-size: 1.05rem; }
+  .mv-password-skip { display: block; margin: 12px auto 0; border: 0; background: transparent; color: #526174; text-decoration: underline; }
+  .mv-password-toast { position: fixed; z-index: 1090; right: 20px; bottom: 20px; padding: 10px 14px; border-radius: 10px; background: #172033; color: #fff; box-shadow: 0 12px 30px rgba(15,23,42,.24); }
+  .mv-password-toast[hidden] { display: none; }
+  @media (max-width: 575.98px) {
+    .mv-password-modal { align-items: end; padding: 0; }
+    .mv-password-modal-panel { width: 100%; border-radius: 18px 18px 0 0; padding: 24px 20px max(24px, env(safe-area-inset-bottom)); }
   }
-  .mv-welcome-card h2 { margin: 0 32px 6px 0; font-size: 1.2rem; }
-  .mv-welcome-card p { margin: 0 0 14px; color: rgba(226, 232, 240, 0.82); }
-  .mv-welcome-dismiss {
-    position: absolute; top: 10px; right: 12px; border: 0; background: transparent;
-    color: rgba(226, 232, 240, 0.7); font-size: 1.45rem; line-height: 1; padding: 4px;
-  }
-  .mv-welcome-password-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .mv-welcome-password-wrap { display: flex; min-width: min(100%, 290px); }
-  .mv-welcome-password-wrap input { min-width: 0; border-radius: 8px 0 0 8px; }
-  .mv-welcome-password-toggle { border-radius: 0 8px 8px 0; white-space: nowrap; }
-  .mv-welcome-or { margin: 12px 0 8px; color: rgba(226, 232, 240, 0.64); font-size: 0.86rem; }
-  .mv-welcome-status { min-height: 1.4em; margin-top: 10px; font-size: 0.9rem; }
   .mv-hero--autopilot {
     padding-top: 20px;
     padding-bottom: 20px;
@@ -1283,34 +1280,30 @@
   data-counts-endpoint="{{ my_videos_counts_url }}"
   data-ingest-endpoint="{{ my_videos_ingest_url }}"
 >
-  {% if show_welcome_card %}
-    <section class="mv-welcome-card" data-welcome-card data-password-url="{{ welcome_password_url }}">
-      <button type="button" class="mv-welcome-dismiss" aria-label="Dismiss welcome card" data-welcome-dismiss>×</button>
-      <h2>Welcome to Minti Studio!</h2>
-      <p>Set a password so you can come back anytime.</p>
-      <form data-welcome-password-form>
-        <div class="mv-welcome-password-row">
-          <div class="mv-welcome-password-wrap">
-            <input class="form-control" type="password" name="password" autocomplete="new-password" minlength="8" required aria-label="New password">
-            <button type="button" class="btn btn-outline-light mv-welcome-password-toggle" data-password-toggle>Show</button>
+  {% if password_modal_available %}
+    <div class="mv-password-modal" data-password-modal
+         data-auto-open="{{ 'true' if password_modal_auto_open else 'false' }}"
+         data-password-url="{{ welcome_password_url }}" hidden>
+      <div class="mv-password-modal-backdrop" data-password-modal-close></div>
+      <section class="mv-password-modal-panel" role="dialog" aria-modal="true" aria-labelledby="mv-password-title">
+        <button type="button" class="mv-password-modal-close" aria-label="Close" data-password-modal-close>×</button>
+        <h2 id="mv-password-title">{% if password_modal_first_name %}Welcome, {{ password_modal_first_name }}{% else %}Welcome{% endif %}</h2>
+        <p>Create a password to come back to your Shorts anytime.</p>
+        <form data-password-modal-form>
+          <div class="mv-password-input-wrap">
+            <input class="form-control" type="password" name="password" autocomplete="new-password" required aria-label="Create password">
+            <button type="button" class="mv-password-eye" aria-label="Show password" data-password-toggle><i class="bi bi-eye"></i></button>
           </div>
-          <button type="submit" class="btn vs-btn vs-btn-primary">Save</button>
-        </div>
-      </form>
-      <div class="mv-welcome-or">Or</div>
-      <a class="btn btn-outline-light" href="{{ welcome_google_url }}" data-welcome-google>Continue with Google</a>
-      <div class="mv-welcome-status" role="status" aria-live="polite" data-welcome-status></div>
-    </section>
+          <div class="mv-password-error" role="alert" data-password-error>{{ password_modal_error }}</div>
+          <button type="submit" class="btn vs-btn vs-btn-primary w-100">Create password</button>
+        </form>
+        <div class="mv-password-divider">or</div>
+        <a class="btn mv-google-button" href="{{ welcome_google_url }}" data-password-google><span class="mv-google-g" aria-hidden="true">G</span>Continue with Google</a>
+        <button type="button" class="mv-password-skip" data-password-modal-skip>Skip for now</button>
+      </section>
+    </div>
   {% endif %}
-  {% if show_youtube_connect_banner %}
-    <section class="mv-connect-youtube-banner d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3" data-lead-connect-youtube-banner>
-      <div>
-        <p><strong>Ready for us to post these?</strong> Connect YouTube and we'll publish your Shorts for you.</p>
-        <div class="mv-connect-youtube-trust">Once connected, you'll also see each week where your channel stands in your niche and which Shorts perform best.</div>
-      </div>
-      <a class="btn vs-btn vs-btn-primary flex-shrink-0" href="{{ youtube_connect_url }}" data-connect-youtube>Connect YouTube</a>
-    </section>
-  {% endif %}
+  <div class="mv-password-toast" role="status" data-password-toast hidden>Password saved</div>
   <section class="mv-hero{% if show_autopilot_framing %} mv-hero--autopilot{% endif %}">
     {% if show_autopilot_framing %}
       <div class="mv-autopilot-title-row">
@@ -1564,60 +1557,79 @@
   const conversionModal = conversionModalEl && window.bootstrap ? new bootstrap.Modal(conversionModalEl) : null;
 	  const autopilotActivationEndpoint = {{ url_for('video_shorts_bp.save_service_mode_choice')|tojson }};
 	  const nextStepEventEndpoint = {{ my_videos_next_step_event_url|tojson }};
-	  const recordNextStepEvent = (eventName) => fetch(nextStepEventEndpoint, {
+	  const recordNextStepEvent = (eventName, source = 'my_videos') => fetch(nextStepEventEndpoint, {
 	    method: 'POST',
 	    credentials: 'same-origin',
 	    keepalive: true,
 	    headers: {'Content-Type': 'application/json'},
-	    body: JSON.stringify({event_name: eventName}),
+	    body: JSON.stringify({event_name: eventName, source}),
 	  }).catch(() => {});
-	  const welcomeCard = document.querySelector('[data-welcome-card]');
-	  if (welcomeCard) {
-	    recordNextStepEvent('welcome_card_view');
-	    const welcomeForm = welcomeCard.querySelector('[data-welcome-password-form]');
-	    const passwordInput = welcomeForm?.querySelector('input[name="password"]');
-	    const passwordToggle = welcomeCard.querySelector('[data-password-toggle]');
-	    const welcomeStatus = welcomeCard.querySelector('[data-welcome-status]');
-	    passwordToggle?.addEventListener('click', () => {
+	  const passwordModal = document.querySelector('[data-password-modal]');
+	  const passwordToast = document.querySelector('[data-password-toast]');
+	  let passwordModalSource = 'modal';
+	  const showPasswordToast = () => {
+	    if (!passwordToast) return;
+	    passwordToast.hidden = false;
+	    window.setTimeout(() => { passwordToast.hidden = true; }, 2400);
+	  };
+	  const closePasswordModal = (recordSkip = false) => {
+	    if (!passwordModal || passwordModal.hidden) return;
+	    passwordModal.hidden = true;
+	    document.body.style.overflow = '';
+	    if (recordSkip) recordNextStepEvent('password_modal_skip', passwordModalSource);
+	  };
+	  const openPasswordModal = (source = 'modal') => {
+	    if (!passwordModal) return;
+	    passwordModalSource = source === 'header_link' ? 'header_link' : 'modal';
+	    passwordModal.hidden = false;
+	    document.body.style.overflow = 'hidden';
+	    passwordModal.querySelector('input[name="password"]')?.focus();
+	    recordNextStepEvent('password_modal_view', passwordModalSource);
+	  };
+	  if (passwordModal) {
+	    const passwordForm = passwordModal.querySelector('[data-password-modal-form]');
+	    const passwordInput = passwordForm?.querySelector('input[name="password"]');
+	    const passwordError = passwordModal.querySelector('[data-password-error]');
+	    passwordModal.querySelector('[data-password-toggle]')?.addEventListener('click', (event) => {
 	      const showing = passwordInput.type === 'text';
 	      passwordInput.type = showing ? 'password' : 'text';
-	      passwordToggle.textContent = showing ? 'Show' : 'Hide';
+	      event.currentTarget.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+	      event.currentTarget.innerHTML = `<i class="bi ${showing ? 'bi-eye' : 'bi-eye-slash'}"></i>`;
 	    });
-	    welcomeCard.querySelector('[data-welcome-dismiss]')?.addEventListener('click', () => {
-	      welcomeCard.remove();
-	      recordNextStepEvent('welcome_card_dismiss');
+	    passwordModal.querySelectorAll('[data-password-modal-close]').forEach((button) => {
+	      button.addEventListener('click', () => closePasswordModal(true));
 	    });
-	    welcomeForm?.addEventListener('submit', async (event) => {
+	    passwordModal.querySelector('[data-password-modal-skip]')?.addEventListener('click', () => closePasswordModal(true));
+	    passwordForm?.addEventListener('submit', async (event) => {
 	      event.preventDefault();
-	      const submit = welcomeForm.querySelector('button[type="submit"]');
+	      const submit = passwordForm.querySelector('button[type="submit"]');
 	      submit.disabled = true;
-	      welcomeStatus.className = 'mv-welcome-status text-muted';
-	      welcomeStatus.textContent = 'Saving…';
+	      passwordError.textContent = '';
 	      try {
-	        const response = await fetch(welcomeCard.dataset.passwordUrl, {
+	        const response = await fetch(passwordModal.dataset.passwordUrl, {
 	          method: 'POST', credentials: 'same-origin',
 	          headers: {'Content-Type': 'application/json'},
-	          body: JSON.stringify({password: passwordInput.value}),
+	          body: JSON.stringify({password: passwordInput.value, source: passwordModalSource}),
 	        });
 	        const payload = await response.json().catch(() => ({}));
 	        if (!response.ok || !payload.ok) throw new Error(payload.message || 'Password could not be saved.');
-	        welcomeStatus.className = 'mv-welcome-status text-success';
-	        welcomeStatus.textContent = 'Password saved.';
-	        window.setTimeout(() => welcomeCard.remove(), 700);
+	        closePasswordModal(false);
+	        document.querySelectorAll('[data-open-password-modal]').forEach((link) => link.remove());
+	        showPasswordToast();
 	      } catch (saveError) {
-	        welcomeStatus.className = 'mv-welcome-status text-danger';
-	        welcomeStatus.textContent = saveError.message || 'Password could not be saved.';
+	        passwordError.textContent = saveError.message || 'Password could not be saved.';
 	        submit.disabled = false;
 	      }
 	    });
-	  }
-	  const youtubeBanner = document.querySelector('[data-lead-connect-youtube-banner]');
-	  if (youtubeBanner) {
-	    recordNextStepEvent('yt_banner_view');
-	    youtubeBanner.querySelector('[data-connect-youtube]')?.addEventListener('click', () => {
-	      recordNextStepEvent('yt_banner_click');
+	    document.querySelectorAll('[data-open-password-modal]').forEach((link) => {
+	      link.addEventListener('click', (event) => { event.preventDefault(); openPasswordModal('header_link'); });
 	    });
+	    document.addEventListener('keydown', (event) => {
+	      if (event.key === 'Escape' && !passwordModal.hidden) closePasswordModal(true);
+	    });
+	    if (passwordModal.dataset.autoOpen === 'true') window.setTimeout(() => openPasswordModal('modal'), 1000);
 	  }
+	  if ({{ 'true' if password_saved else 'false' }}) showPasswordToast();
 	  let firstPlayedShortIndex = null;
 	  const recentShortsSection = document.querySelector('[data-recent-shorts]');
 	  if (new URLSearchParams(window.location.search).get('connect_youtube') === '1') {

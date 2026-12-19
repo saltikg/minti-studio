@@ -16867,6 +16867,9 @@ def generate_short(video_pk):
             facebook_connected = _validate_facebook_page_connection(facebook_info)
     else:
         instagram_connected = False
+    schedule_connect_prompt_enabled = bool(
+        not guest_mode and not editor_context["is_admin_operation"]
+    )
     published_created_clip_count = len(
         [
             r
@@ -17168,6 +17171,12 @@ def generate_short(video_pk):
         tiktok_connected=tiktok_connected,
         tiktok_enabled=tiktok_enabled(),
         facebook_connected=facebook_connected,
+        schedule_connect_prompt_enabled=schedule_connect_prompt_enabled,
+        schedule_connect_url=url_for(
+            "video_shorts_bp.youtube_authorize",
+            next=request.full_path,
+        ),
+        schedule_connect_event_url=url_for("video_shorts_bp.my_videos_next_step_event"),
         user_time_zone_label=user_tz_label,
         user_time_zone=user_tz,
         timezone_options=TIMEZONE_OPTIONS,

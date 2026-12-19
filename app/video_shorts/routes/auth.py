@@ -246,7 +246,9 @@ def _current_user():
           guest_ip_hash,
           COALESCE(guest_render_count, 0),
           COALESCE(guest_video_count, 0),
-          pricing_offer
+          pricing_offer,
+          COALESCE(NULLIF(password_hash, ''), '') <> '' AS has_password,
+          COALESCE(NULLIF(google_sub, ''), '') <> '' AS has_google_login
         FROM shorts_users
         WHERE id = ?
         """
@@ -291,6 +293,8 @@ def _current_user():
         "guest_render_count": int(guest_values[3] or 0),
         "guest_video_count": int(guest_values[4] or 0),
         "pricing_offer": str(row[19] or "").strip().lower() if len(row) > 19 else "",
+        "has_password": bool(row[20]) if len(row) > 20 else False,
+        "has_google_login": bool(row[21]) if len(row) > 21 else False,
     }
     return g.vs_current_user
 
@@ -2722,6 +2726,9 @@ def set_welcome_card_password():
         return jsonify(ok=False, message="Too many attempts. Please try again later."), 429
     payload = request.get_json(silent=True) or {}
     password = str(payload.get("password") or "")
+    source = str(payload.get("source") or "modal").strip().lower()
+    if source not in {"modal", "header_link"}:
+        source = "modal"
     conn = get_db()
     try:
         ensure_storage_user_schema(conn)
@@ -2753,7 +2760,13 @@ def set_welcome_card_password():
         return jsonify(ok=False, message="Password could not be saved."), 500
     finally:
         conn.close()
-    track_event(user["id"], "password_set", metadata={"source": "welcome_card"})
+    track_event(
+        user["id"],
+        "password_set",
+        metadata={"source": source, "is_internal": bool(is_internal_request())},
+    )
+    user["has_password"] = True
+    g.vs_current_user = user
     return jsonify(ok=True, message="Password saved.")
 
 
@@ -2761,6 +2774,9 @@ def set_welcome_card_password():
 def logout():
     session.pop("vs_user_id", None)
     session.pop("vs_brand_id", None)
+    session.pop("vs_magic_link_session", None)
+    session.pop("vs_password_modal_seen", None)
+    session.pop("vs_password_modal_error", None)
     flash("You have been signed out.", "info")
     return redirect(url_for("video_shorts_bp.login"))
 
@@ -3030,6 +3046,8 @@ def redeem_onboarding_magic_link(token: str):
             pass
 
     _establish_authenticated_session(user_id=user_id, brand_id=brand_id)
+    session["vs_magic_link_session"] = True
+    session.pop("vs_password_modal_seen", None)
     existing_events_conn = get_db_readonly()
     try:
         existing_event_names = {
@@ -3191,6 +3209,12 @@ def inject_current_user():
     current_user = _current_user()
     return {
         "vs_current_user": current_user,
+        "vs_password_setup_available": bool(
+            current_user
+            and not _is_guest_user(current_user)
+            and not current_user.get("has_password")
+            and not current_user.get("has_google_login")
+        ),
         "vs_current_brand": _current_brand(),
         "vs_brands": getattr(g, "vs_brands", []),
         "vs_google_oauth_available": _google_oauth_enabled(),
@@ -3302,8 +3326,8 @@ def google_login():
     session["google_login_clip"] = _normalize_guest_resume_clip(request.args.get("clip"))
     link_source = str(request.args.get("link") or "").strip().lower()
     current_user = _current_user()
-    if link_source == "welcome_card" and current_user and not _is_guest_user(current_user):
-        session["google_link_source"] = "welcome_card"
+    if link_source in {"welcome_card", "password_modal"} and current_user and not _is_guest_user(current_user):
+        session["google_link_source"] = link_source
         session["google_link_user_id"] = str(current_user.get("id") or "")
         session["google_link_email"] = _normalize_auth_email(
             current_user.get("email") or current_user.get("username") or ""
@@ -3454,14 +3478,16 @@ def google_oauth_callback():
     google_link_user_id = str(session.pop("google_link_user_id", "") or "").strip()
     google_link_email = _normalize_auth_email(session.pop("google_link_email", "") or "")
     google_link_brand_id = str(session.pop("google_link_brand_id", "") or "").strip()
-    if google_link_source == "welcome_card":
+    if google_link_source in {"welcome_card", "password_modal"}:
+        link_event_source = "modal" if google_link_source == "password_modal" else "welcome_card"
+        link_return_url = url_for("video_shorts_bp.my_videos_page", setup_password="1")
         current_user = _current_user()
         if not current_user or str(current_user.get("id") or "").strip() != google_link_user_id:
-            flash("Your sign-in session changed. Please try linking Google again.", "danger")
-            return redirect(url_for("video_shorts_bp.my_videos_page"))
+            session["vs_password_modal_error"] = "Your sign-in session changed. Please try linking Google again."
+            return redirect(link_return_url)
         if _normalize_auth_email(email) != google_link_email:
-            flash("That Google account uses a different email. Choose the Google account that matches your Minti Studio email.", "danger")
-            return redirect(url_for("video_shorts_bp.my_videos_page"))
+            session["vs_password_modal_error"] = "That Google account uses a different email. Choose the Google account that matches your Minti Studio email."
+            return redirect(link_return_url)
         conn = get_db()
         try:
             ensure_storage_user_schema(conn)
@@ -3471,8 +3497,8 @@ def google_oauth_callback():
                 [google_sub, google_link_user_id],
             ).fetchone()
             if conflict:
-                flash("That Google account is already linked to another Minti Studio account.", "danger")
-                return redirect(url_for("video_shorts_bp.my_videos_page"))
+                session["vs_password_modal_error"] = "That Google account is already linked to another Minti Studio account."
+                return redirect(link_return_url)
             updated = conn.execute(
                 """
                 UPDATE shorts_users
@@ -3488,21 +3514,24 @@ def google_oauth_callback():
             )
             if getattr(updated, "rowcount", 1) == 0:
                 conn.rollback()
-                flash("Google could not be linked to this account.", "danger")
-                return redirect(url_for("video_shorts_bp.my_videos_page"))
+                session["vs_password_modal_error"] = "Google could not be linked to this account."
+                return redirect(link_return_url)
             conn.commit()
         except Exception:
             conn.rollback()
-            current_app.logger.exception("Welcome-card Google link failed user_id=%s", google_link_user_id)
-            flash("Google could not be linked to this account.", "danger")
-            return redirect(url_for("video_shorts_bp.my_videos_page"))
+            current_app.logger.exception("Password-modal Google link failed user_id=%s", google_link_user_id)
+            session["vs_password_modal_error"] = "Google could not be linked to this account."
+            return redirect(link_return_url)
         finally:
             conn.close()
         _establish_authenticated_session(user_id=google_link_user_id, brand_id=google_link_brand_id or None)
-        track_event(google_link_user_id, "google_linked", metadata={"source": "welcome_card"})
+        track_event(
+            google_link_user_id,
+            "google_linked",
+            metadata={"source": link_event_source, "is_internal": bool(is_internal_request())},
+        )
         record_successful_login(google_link_user_id, "google")
-        flash("Google linked. You can use it to sign in next time.", "success")
-        return redirect(url_for("video_shorts_bp.my_videos_page"))
+        return redirect(url_for("video_shorts_bp.my_videos_page", password_saved="google"))
 
     guest_user_id, guest_brand_id = _current_guest_session_ids()
     conn = get_db()

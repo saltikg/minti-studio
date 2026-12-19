@@ -54,6 +54,7 @@
 {% set has_clips = total_clip_count > 0 %}
 {% set top_state_ready_for_selection = has_transcript and not has_clips %}
 {% set top_state_working = has_transcript and has_clips %}
+{% set schedule_connect_prompt_active = schedule_connect_prompt_enabled and not (youtube_connected or instagram_connected or facebook_connected) %}
 
 {% macro format_stat(value) %}
   {% if value is none %}
@@ -87,6 +88,30 @@
     gap: 10px 14px;
     flex-wrap: wrap;
     padding: 4px 0 2px;
+  }
+  .schedule-connect-popover {
+    position: fixed;
+    z-index: 1090;
+    width: min(310px, calc(100vw - 24px));
+    padding: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 12px;
+    background: #1b1d20;
+    color: #fff;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
+  }
+  .schedule-connect-popover[hidden] {
+    display: none;
+  }
+  .schedule-connect-popover-copy {
+    margin-bottom: 12px;
+    font-size: 0.92rem;
+    font-weight: 650;
+  }
+  .schedule-connect-popover-hint {
+    margin-top: 9px;
+    color: rgba(255, 255, 255, 0.62);
+    font-size: 0.78rem;
   }
   .editor-header-title {
     min-width: 0;
@@ -7406,7 +7431,7 @@
                   data-youtube-connected="{{ '1' if youtube_connected else '0' }}"
                   data-instagram-connected="{{ '1' if instagram_connected else '0' }}"
                   data-facebook-connected="{{ '1' if facebook_connected else '0' }}"
-                  {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) %}
+                  {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}
                     disabled title="Connect a publishing platform first"
                   {% elif not guest_mode and v2_schedule_all_ns.count == 0 %}
                     disabled title="No created clips to schedule yet — use Create clips first."
@@ -7734,7 +7759,7 @@
                   data-youtube-connected="{{ '1' if youtube_connected else '0' }}"
                   data-instagram-connected="{{ '1' if instagram_connected else '0' }}"
                   data-facebook-connected="{{ '1' if facebook_connected else '0' }}"
-                  {% if not (youtube_connected or instagram_connected or facebook_connected) %}
+                  {% if not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}
                     disabled title="Connect a publishing platform first"
                   {% elif schedule_all_ns.count == 0 %}
                     disabled title="No created clips to schedule yet — use Create clips first."
@@ -8456,9 +8481,9 @@
                                 data-facebook-publish-at="{{ row.facebook_publish_at or '' }}"
                                 data-original-layout="{{ '1' if row.is_original_layout else '' }}"
                                 data-button-label="{% if row.publish_status == 'scheduled' %}Update schedule{% elif row.publish_status == 'uploaded' %}Update upload{% else %}Schedule & publish{% endif %}"
-                                title="{% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) %}No publishing platform connected{% else %}Schedule{% endif %}"
+                                title="{% if schedule_connect_prompt_active %}Connect YouTube to schedule{% elif not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) %}No publishing platform connected{% else %}Schedule{% endif %}"
                                 aria-label="Schedule"
-                                {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) %}disabled{% endif %}>
+                                {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}disabled{% endif %}>
                                 <i class="bi bi-youtube"></i>
                                 Schedule
                               </button>
@@ -8475,7 +8500,7 @@
                                 Publish now (public)
                               </button>
                               {% endif %}
-                              {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) %}
+                              {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}
                                 <div class="small text-warning mt-2">
                                   Connect a publishing platform in
                                   <a class="text-decoration-none" href="{{ url_for('video_shorts_bp.social_connect') }}">Connections</a>
@@ -9230,6 +9255,19 @@
     </div>
   </div>
 </div>
+{% if schedule_connect_prompt_enabled %}
+<div
+  class="schedule-connect-popover"
+  id="schedule-connect-popover"
+  role="dialog"
+  aria-live="polite"
+  aria-label="Connect YouTube to schedule"
+  hidden>
+  <div class="schedule-connect-popover-copy">Connect YouTube to schedule this Short</div>
+  <a class="btn btn-primary btn-sm" id="schedule-connect-action" href="{{ schedule_connect_url }}">Connect YouTube</a>
+  <div class="schedule-connect-popover-hint">Or download it and post it yourself.</div>
+</div>
+{% endif %}
 <div class="modal fade" id="scheduleAllClipsModal" tabindex="-1" aria-labelledby="scheduleAllClipsModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content bg-dark text-white border border-secondary-subtle">
@@ -18982,6 +19020,65 @@ const connectedPublishPlatforms = {
   instagram: {{ instagram_connected | tojson }},
   facebook: {{ facebook_connected | tojson }},
 };
+const scheduleConnectPromptEnabled = {{ schedule_connect_prompt_enabled | tojson }};
+const scheduleConnectEventUrl = {{ (schedule_connect_event_url or '') | tojson }};
+const hasConnectedPublishPlatform = Object.values(connectedPublishPlatforms).some(Boolean);
+
+const trackScheduleConnectEvent = (eventName) => {
+  if (!scheduleConnectEventUrl) return;
+  fetch(scheduleConnectEventUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event_name: eventName, source: "generate" }),
+    credentials: "same-origin",
+    keepalive: true,
+  }).catch(() => {});
+};
+
+const closeScheduleConnectPrompt = () => {
+  const prompt = document.getElementById("schedule-connect-popover");
+  if (prompt) prompt.hidden = true;
+};
+
+const openScheduleConnectPrompt = (button) => {
+  const prompt = document.getElementById("schedule-connect-popover");
+  if (!prompt || !button) return;
+  prompt.hidden = false;
+  const rect = button.getBoundingClientRect();
+  const promptRect = prompt.getBoundingClientRect();
+  const left = Math.min(
+    Math.max(12, rect.left),
+    Math.max(12, window.innerWidth - promptRect.width - 12),
+  );
+  const below = rect.bottom + 8;
+  const top = below + promptRect.height <= window.innerHeight - 12
+    ? below
+    : Math.max(12, rect.top - promptRect.height - 8);
+  prompt.style.left = `${left}px`;
+  prompt.style.top = `${top}px`;
+  trackScheduleConnectEvent("schedule_connect_prompt_view");
+};
+
+if (scheduleConnectPromptEnabled && !hasConnectedPublishPlatform) {
+  document.addEventListener("click", (event) => {
+    const scheduleButton = event.target.closest?.("#clip-schedule-all-btn, .send-to-youtube-btn");
+    if (scheduleButton && !scheduleButton.disabled) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      openScheduleConnectPrompt(scheduleButton);
+      return;
+    }
+    if (!event.target.closest?.("#schedule-connect-popover")) {
+      closeScheduleConnectPrompt();
+    }
+  }, true);
+  document.getElementById("schedule-connect-action")?.addEventListener("click", () => {
+    trackScheduleConnectEvent("schedule_connect_click");
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeScheduleConnectPrompt();
+  });
+}
 
 const scheduleAllElements = () => ({
   button: document.getElementById("clip-schedule-all-btn"),
@@ -19329,9 +19426,13 @@ const updateScheduleAllButtonState = () => {
     button.dataset.facebookConnected === "1";
   const eligibleCount = getScheduleAllEligibleClips().length;
   const createdCount = getScheduleAllCreatedCount();
-  button.disabled = scheduleAllState.running || !hasConnectedPlatform || createdCount === 0;
+  button.disabled = scheduleAllState.running ||
+    (!hasConnectedPlatform && !scheduleConnectPromptEnabled) ||
+    createdCount === 0;
   if (!hasConnectedPlatform) {
-    button.title = "Connect a publishing platform first";
+    button.title = scheduleConnectPromptEnabled
+      ? "Connect YouTube to schedule"
+      : "Connect a publishing platform first";
   } else if (!createdCount) {
     button.title = "No created clips to schedule yet — use Create clips first.";
   } else if (!eligibleCount) {

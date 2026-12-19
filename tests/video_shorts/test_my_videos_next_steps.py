@@ -54,13 +54,14 @@ def test_welcome_password_save_uses_reset_validation_and_logs_event(app, monkeyp
     monkeypatch.setattr(auth, "ensure_auth_user_schema", lambda _conn: None)
     monkeypatch.setattr(auth, "check_rate_limits", lambda *_args, **_kwargs: (True, 0))
     monkeypatch.setattr(auth, "track_event", lambda *args, **kwargs: events.append((args, kwargs)))
+    monkeypatch.setattr(auth, "is_internal_request", lambda: True)
 
-    with app.test_request_context("/video_shorts/my-videos/welcome/password", method="POST", json={"password": "Strong phrase 42!"}):
+    with app.test_request_context("/video_shorts/my-videos/welcome/password", method="POST", json={"password": "Strong phrase 42!", "source": "modal"}):
         response = auth.set_welcome_card_password()
     assert response.get_json() == {"ok": True, "message": "Password saved."}
     assert conn.committed
     assert check_password_hash(conn.saved_hash, "Strong phrase 42!")
-    assert events == [(('user-1', 'password_set'), {'metadata': {'source': 'welcome_card'}})]
+    assert events == [(('user-1', 'password_set'), {'metadata': {'source': 'modal', 'is_internal': True}})]
 
 
 def test_welcome_password_rejects_same_weak_password_as_reset(app, monkeypatch):
@@ -79,28 +80,29 @@ def test_welcome_password_rejects_same_weak_password_as_reset(app, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "password,google,connected,expected",
+    "password,google,magic,seen,expected",
     [
-        (False, False, False, (True, True)),
-        (True, False, False, (False, True)),
-        (False, True, False, (False, True)),
-        (False, False, True, (True, False)),
+        (False, False, True, False, (True, True)),
+        (False, False, True, True, (True, False)),
+        (False, False, False, False, (True, False)),
+        (True, False, True, False, (False, False)),
+        (False, True, True, False, (False, False)),
     ],
 )
-def test_next_step_visibility(password, google, connected, expected):
-    assert channels._my_videos_next_step_visibility(
-        is_autopilot=True,
-        is_pending_autopilot_lead=False,
+def test_password_modal_visibility(password, google, magic, seen, expected):
+    assert channels._password_modal_visibility(
         has_password=password,
         has_google_login=google,
-        youtube_connected=connected,
+        is_direct_customer_view=True,
+        magic_link_session=magic,
+        seen_this_session=seen,
     ) == expected
-    assert channels._my_videos_next_step_visibility(
-        is_autopilot=False,
-        is_pending_autopilot_lead=False,
+    assert channels._password_modal_visibility(
         has_password=False,
         has_google_login=False,
-        youtube_connected=False,
+        is_direct_customer_view=False,
+        magic_link_session=True,
+        seen_this_session=False,
     ) == (False, False)
 
 
@@ -108,12 +110,13 @@ def test_next_step_visibility(password, google, connected, expected):
 def test_next_step_events_are_recorded_server_side(app, monkeypatch, event_name):
     recorded = []
     monkeypatch.setattr(channels, "is_obvious_bot_request", lambda: False)
+    monkeypatch.setattr(channels, "is_internal_request", lambda: True)
     monkeypatch.setattr(channels, "track_event", lambda *args, **kwargs: recorded.append((args, kwargs)))
     with app.test_request_context("/", method="POST", json={"event_name": event_name}):
         g.vs_current_user = {"id": "user-1"}
         response = channels.my_videos_next_step_event()
     assert response == ("", 204)
-    assert recorded == [(("user-1", event_name), {"metadata": {"source": "my_videos"}})]
+    assert recorded == [(("user-1", event_name), {"metadata": {"source": "my_videos", "is_internal": True}})]
 
 
 class _GoogleConnection:
@@ -163,19 +166,20 @@ def test_google_welcome_link_attaches_to_same_user(app, monkeypatch):
     monkeypatch.setattr(auth, "get_db", lambda: conn)
     monkeypatch.setattr(auth, "track_event", lambda *args, **kwargs: events.append((args, kwargs)))
     monkeypatch.setattr(auth, "record_successful_login", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(auth, "is_internal_request", lambda: True)
     client = app.test_client()
     with client.session_transaction() as session:
         session.update(
             google_oauth_state="state-1", google_oauth_code_verifier="verifier",
-            google_link_source="welcome_card", google_link_user_id="user-1",
+            google_link_source="password_modal", google_link_user_id="user-1",
             google_link_email="new@example.com", google_link_brand_id="brand-1",
         )
     response = client.get("/video_shorts/login/google/callback?state=state-1&code=code")
     assert response.status_code == 302
-    assert response.headers["Location"].endswith("/video_shorts/my-videos")
+    assert "password_saved=google" in response.headers["Location"]
     assert conn.updated_user_id == "user-1"
     assert conn.committed
-    assert events == [(('user-1', 'google_linked'), {'metadata': {'source': 'welcome_card'}})]
+    assert events == [(('user-1', 'google_linked'), {'metadata': {'source': 'modal', 'is_internal': True}})]
     with client.session_transaction() as session:
         assert session["vs_user_id"] == "user-1"
         assert session["vs_brand_id"] == "brand-1"
@@ -189,11 +193,22 @@ def test_google_welcome_link_refuses_mismatched_email(app, monkeypatch):
     with client.session_transaction() as session:
         session.update(
             google_oauth_state="state-1", google_oauth_code_verifier="verifier",
-            google_link_source="welcome_card", google_link_user_id="user-1",
+            google_link_source="password_modal", google_link_user_id="user-1",
             google_link_email="new@example.com", google_link_brand_id="brand-1",
         )
     response = client.get("/video_shorts/login/google/callback?state=state-1&code=code")
     assert response.status_code == 302
+    assert "setup_password=1" in response.headers["Location"]
     with client.session_transaction() as session:
-        assert any("different email" in message for _category, message in session.get("_flashes", []))
+        assert "different email" in session["vs_password_modal_error"]
+
+
+def test_my_videos_template_uses_small_modal_not_large_cards():
+    source = open("app/video_shorts/templates/my_videos.html", encoding="utf-8").read()
+    assert "Welcome to Minti Studio!" not in source
+    assert "Ready for us to post these?" not in source
+    assert "Create a password to come back to your Shorts anytime." in source
+    assert "mv-password-modal-panel" in source
+    assert "align-items: end" in source
+    assert "window.setTimeout(() => openPasswordModal('modal'), 1000)" in source
 
