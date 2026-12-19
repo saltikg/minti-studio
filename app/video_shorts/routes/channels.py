@@ -653,6 +653,11 @@ def _normalize_lead_feed_item_index(value):
     return numeric if numeric >= 0 else None
 
 
+def _normalize_lead_feed_source(value) -> str:
+    normalized = str(value or "").strip().lower()
+    return normalized if normalized in {"sticky_bar", "card"} else ""
+
+
 def _load_ready_lead_feed_rows(conn, *, user_id: str, brand_id: str, share_link_id: str = ""):
     normalized_share_link_id = str(share_link_id or "").strip()
     share_source_join = ""
@@ -822,6 +827,10 @@ def lead_feed_event():
     device_type = _normalize_lead_feed_device_type(payload.get("device_type"))
     if device_type:
         metadata["device_type"] = device_type
+
+    source = _normalize_lead_feed_source(payload.get("source"))
+    if source:
+        metadata["source"] = source
 
     item_type = _normalize_lead_feed_item_type(payload.get("item_type"))
     item_index = _normalize_lead_feed_item_index(payload.get("item_index"))

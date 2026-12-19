@@ -17895,6 +17895,18 @@ def _render_expired_share_link(token: str, *, email_sent: bool = False):
     )
 
 
+def _watch_source_title(value: Any, *, max_length: int = 60) -> str:
+    title = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not title:
+        return "your video"
+    letters = [character for character in title if character.isalpha()]
+    if letters and title == title.upper():
+        title = title.title()
+    if len(title) <= max_length:
+        return title
+    return f"{title[: max(1, max_length - 1)].rstrip()}…"
+
+
 def _render_public_short_watch_page(token: str):
     normalized_token = str(token or "").strip()
     if not normalized_token:
@@ -17941,6 +17953,7 @@ def _render_public_short_watch_page(token: str):
     return render_template(
         "short_share_watch.html",
         clip_title=clip_title,
+        source_video_title=_watch_source_title(row.get("source_video_title")),
         playback_url=f"{playback_url}#t=1",
         poster_url=poster_url,
         event_url=None if preview_mode else url_for("public_short_watch_event_alias", token=normalized_token),
@@ -18348,6 +18361,9 @@ def _handle_public_short_watch_event(token: str):
         recipient_email = str(row.get("recipient_email") or "").strip().lower()
         if recipient_email:
             metadata["recipient_email"] = recipient_email
+        source = str(payload.get("source") or "").strip().lower()
+        if source in {"sticky_bar", "card"}:
+            metadata["source"] = source
         should_record = not recipient_declined and not yes_intent_exists and not is_actual_admin and not is_bot
         if should_record:
             recorded = track_event(

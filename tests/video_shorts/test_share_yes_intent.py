@@ -51,6 +51,7 @@ def _run_yes_request(
     internal=False,
     actual_admin=False,
     user_agent="Browser",
+    source="",
 ):
     monkeypatch.setattr(generation, "check_rate_limits", lambda *_args, **_kwargs: (True, None))
     monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection(yes_exists=yes_exists))
@@ -60,10 +61,13 @@ def _run_yes_request(
     monkeypatch.setattr(generation, "_user_event_metadata_text_sql", lambda *_args: "'423'")
     monkeypatch.setattr(generation, "_is_share_watch_internal_request", lambda: internal)
     monkeypatch.setattr(generation, "is_actual_admin_request", lambda: actual_admin)
+    request_json = {"type": "yes_intent", "device_type": "desktop"}
+    if source:
+        request_json["source"] = source
     with app.test_request_context(
         "/w/test-token/event",
         method="POST",
-        json={"type": "yes_intent", "device_type": "desktop"},
+        json=request_json,
         headers={"User-Agent": user_agent},
     ):
         return generation._handle_public_short_watch_event("test-token")
@@ -89,6 +93,33 @@ def test_first_yes_sends_once_and_cancels_followups(monkeypatch, app):
     assert recorded[0][1]["metadata"]["is_internal"] is False
     assert cancelled == ["423"]
     assert len(emailed) == 1
+
+
+def test_sticky_bar_yes_records_source(monkeypatch, app):
+    recorded = []
+    monkeypatch.setattr(generation, "track_event", lambda *args, **kwargs: recorded.append((args, kwargs)) or True)
+    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: 0)
+    monkeypatch.setattr(generation, "_send_share_yes_intent_admin_email", lambda *_args, **_kwargs: None)
+
+    response = _run_yes_request(monkeypatch, app, source="sticky_bar")
+
+    assert response.get_json()["confirmed"] is True
+    assert recorded[0][1]["metadata"]["source"] == "sticky_bar"
+
+
+@pytest.mark.parametrize(
+    ("raw_title", "expected"),
+    [
+        ("A normal Video Title", "A normal Video Title"),
+        ("DO YOU REALLY NEED EXTRACTIONS FOR BRACES?", "Do You Really Need Extractions For Braces?"),
+        (
+            "THIS IS A VERY LONG SOURCE VIDEO TITLE THAT MUST BE SHORTENED FOR THE WATCH PAGE",
+            "This Is A Very Long Source Video Title That Must Be Shorten…",
+        ),
+    ],
+)
+def test_watch_source_title_formatting(raw_title, expected):
+    assert generation._watch_source_title(raw_title) == expected
 
 
 def test_view_uses_server_side_token_attribution(monkeypatch, app):
@@ -308,6 +339,7 @@ def test_admin_watch_preview_does_not_mint_lead_magic_link(monkeypatch, app):
 
     assert context["admin_preview"] is True
     assert context["onboarding_url"] == "/w/test-token/continue?intent=autopilot"
+    assert context["source_video_title"] == "Test Demo Video"
 
 
 def test_actual_admin_magic_link_redemption_is_blocked_before_db_write(monkeypatch, app):

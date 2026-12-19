@@ -305,12 +305,6 @@
         <span>mintistudio.com</span>
       </a>
       {% set shorts_onboarding_url = onboarding_url %}
-      {% set total_shorts_count = (additional_shorts_count or 0) + 1 %}
-      {% if onboarding_url and total_shorts_count > 1 %}
-        <div class="watch-more-context">
-          This is your first Short — {{ total_shorts_count - 1 }} more inside.
-        </div>
-      {% endif %}
       <div class="watch-video-wrap">
         <video id="shared-short-video" controls playsinline preload="metadata"{% if poster_url %} poster="{{ poster_url }}"{% endif %}>
           <source src="{{ playback_url }}" type="video/mp4">
@@ -321,11 +315,8 @@
         </button>
       </div>
       {% if onboarding_url %}
-        <section class="watch-value-block" aria-label="Why Shorts matter">
-          <h1 class="watch-value-title">This is how new viewers find you</h1>
-          <p class="watch-value-copy">
-            Shorts bring in viewers who'd never find your long videos — we make and post them for you.
-          </p>
+        <section class="watch-value-block" aria-label="Your Short source">
+          <h1 class="watch-value-title">We made this Short from your video &quot;{{ source_video_title }}&quot;</h1>
         </section>
         <div class="watch-prompt-banner" id="watch-prompt-banner" aria-hidden="false">
           <div class="watch-cta-stack">
@@ -334,14 +325,10 @@
               data-share-cta="lead_feed"
               class="watch-cta-primary"
               rel="noreferrer">
-              {% if total_shorts_count > 1 %}
-                See all {{ total_shorts_count }} Shorts →
-              {% else %}
-                See all your Shorts →
-              {% endif %}
+              See all your Shorts →
             </a>
             <div class="watch-cta-note">
-              Done for you — first month free
+              Done for you · First month free · No card
             </div>
           </div>
         </div>
