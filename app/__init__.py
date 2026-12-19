@@ -129,6 +129,18 @@ def create_app():
 
         return public_short_watch_event(token)
 
+    @app.get("/w/<token>/continue")
+    def public_short_watch_continue_alias(token):
+        from app.video_shorts.routes.generation import public_short_watch_continue
+
+        return public_short_watch_continue(token)
+
+    @app.post("/w/<token>/refresh-access")
+    def public_short_watch_refresh_access_alias(token):
+        from app.video_shorts.routes.generation import public_short_watch_refresh_access
+
+        return public_short_watch_refresh_access(token)
+
     @app.route("/email/unsubscribe/<token>", methods=["GET", "POST"])
     def public_email_unsubscribe_alias(token):
         from app.video_shorts.routes.email_sequence import public_email_unsubscribe

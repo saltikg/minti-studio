@@ -88,6 +88,38 @@ def _resolved_current_user(current_user: Optional[Mapping[str, Any]]) -> Optiona
     return value if isinstance(value, Mapping) else None
 
 
+def is_actual_admin_request(current_user: Optional[Mapping[str, Any]] = None) -> bool:
+    """Return true only for an authenticated user whose stored role is admin."""
+    if not has_request_context():
+        return False
+    user = _resolved_current_user(current_user)
+    if user is not None:
+        return str(user.get("role") or "").strip().lower() == "admin"
+
+    user_id = _clean_value(session.get("vs_user_id"), max_length=80)
+    if not user_id:
+        return False
+    conn = None
+    try:
+        conn = get_db_readonly()
+        row = conn.execute(
+            """
+            SELECT role
+            FROM shorts_users
+            WHERE CAST(id AS VARCHAR) = ?
+            LIMIT 1
+            """,
+            [user_id],
+        ).fetchone()
+    except Exception:
+        current_app.logger.warning("Unable to resolve actual admin user", exc_info=True)
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+    return bool(row and str(row[0] or "").strip().lower() == "admin")
+
+
 def is_internal_request(current_user: Optional[Mapping[str, Any]] = None) -> bool:
     if not has_request_context():
         return False

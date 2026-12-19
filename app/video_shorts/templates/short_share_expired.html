@@ -1,0 +1,19 @@
+{% extends "vs_auth_base.html" %}
+
+{% block auth_content %}
+  <div class="card border-0">
+    <div class="card-body p-4 p-md-5">
+      <div class="vs-app-brand d-inline-flex align-items-center gap-2 mb-3">
+        <span class="fw-semibold">Minti Studio</span>
+      </div>
+      <h1 class="card-title h3 mb-3">This link has expired</h1>
+      {% if email_sent %}
+        <p class="mb-0">If this link belongs to you, a fresh sign-in link is on its way.</p>
+      {% else %}
+        <form method="post" action="{{ refresh_url }}">
+          <button type="submit" class="btn btn-primary">Email me a fresh sign-in link</button>
+        </form>
+      {% endif %}
+    </div>
+  </div>
+{% endblock %}

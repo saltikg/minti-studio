@@ -220,7 +220,11 @@ from app.video_shorts.services.db import (
     table_columns,
 )
 from app.video_shorts.services.auth_protection import RateLimitRule, check_rate_limits
-from app.video_shorts.services.free_tool_analytics import is_internal_request, track_free_tool_event
+from app.video_shorts.services.free_tool_analytics import (
+    is_actual_admin_request,
+    is_internal_request,
+    track_free_tool_event,
+)
 from app.video_shorts.services.email_verification import send_resend_email
 from app.video_shorts.services.background_preferences import (
     load_background_preference,
@@ -17210,6 +17214,9 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
 
     if _short_share_links_ready(conn):
         ready_short_sql = ready_generated_short_predicate("gv", "render_asset")
+        share_created_at_sql = (
+            "sl.created_at" if "created_at" in table_columns(conn, "short_share_links") else "anchor_gv.created_at"
+        )
         row = conn.execute(
             f"""
             SELECT
@@ -17227,7 +17234,8 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
               sl.autopilot_lead_id,
               gv.brand_id,
               'recipient' AS token_source,
-              gv.source_video_id
+              gv.source_video_id,
+              {share_created_at_sql}
             FROM short_share_links sl
             JOIN shorts_generated_videos anchor_gv
               ON CAST(anchor_gv.id AS BIGINT) = CAST(sl.generated_video_id AS BIGINT)
@@ -17272,6 +17280,7 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
                 "brand_id": str(row[12] or "").strip(),
                 "token_source": str(row[13] or "recipient").strip() or "recipient",
                 "source_video_id": str(row[14] or "").strip(),
+                "created_at": row[15],
             }
 
     generated_columns = table_columns(conn, "shorts_generated_videos")
@@ -17286,7 +17295,8 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
           gv.generated_title,
           yv.title,
           COALESCE(NULLIF(CAST(gv.user_id AS VARCHAR), ''), CAST(b.owner_user_id AS VARCHAR)) AS owner_user_id,
-          gv.source_video_id
+          gv.source_video_id,
+          anchor_gv.created_at
         FROM shorts_generated_videos anchor_gv
         JOIN shorts_generated_videos gv
           ON CAST(gv.user_id AS VARCHAR) = CAST(anchor_gv.user_id AS VARCHAR)
@@ -17321,6 +17331,7 @@ def _load_shared_short_row(conn, token: str) -> dict[str, Any] | None:
         "source_video_title": str(row[3] or row[2] or "").strip(),
         "owner_user_id": str(row[4] or "").strip(),
         "source_video_id": str(row[5] or "").strip(),
+        "created_at": row[6],
         "share_link_id": None,
         "recipient_name": "",
         "recipient_email": "",
@@ -17850,6 +17861,31 @@ def admin_operation_create_lead_share_link(video_pk: int):
     )
 
 
+SHARE_LINK_VALID_DAYS = 30
+
+
+def _share_link_is_expired(shared_short: dict[str, Any]) -> bool:
+    created_at = shared_short.get("created_at")
+    if not created_at:
+        return True
+    if isinstance(created_at, str):
+        try:
+            created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        except ValueError:
+            return True
+    if getattr(created_at, "tzinfo", None) is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return created_at < datetime.now(timezone.utc) - timedelta(days=SHARE_LINK_VALID_DAYS)
+
+
+def _render_expired_share_link(token: str, *, email_sent: bool = False):
+    return render_template(
+        "short_share_expired.html",
+        refresh_url=url_for("public_short_watch_refresh_access_alias", token=token),
+        email_sent=email_sent,
+    )
+
+
 def _render_public_short_watch_page(token: str):
     normalized_token = str(token or "").strip()
     if not normalized_token:
@@ -17865,8 +17901,8 @@ def _render_public_short_watch_page(token: str):
     finally:
         conn.close()
 
-    if not row:
-        abort(404)
+    if not row or _share_link_is_expired(row):
+        return _render_expired_share_link(normalized_token)
 
     clip_title = row["clip_title"]
     clip_filename = row["clip_filename"]
@@ -17878,8 +17914,8 @@ def _render_public_short_watch_page(token: str):
         return render_template("short_share_unavailable.html", clip_title=clip_title), 404
 
     poster_url = _short_poster_public_url(clip_filename, share_token=normalized_token) or None
-    onboarding_url = ""
-    admin_preview = is_internal_request()
+    onboarding_url = url_for("public_short_watch_continue_alias", token=normalized_token, intent="autopilot")
+    admin_preview = is_actual_admin_request()
     resolved_language = normalize_outreach_language(row.get("language"), default="EN")
     recipient_email = str(row.get("recipient_email") or "").strip().lower()
     reply_subject_parts = ["Yes - send me my Shorts"]
@@ -17893,23 +17929,6 @@ def _render_public_short_watch_page(token: str):
         f"mailto:{OUTREACH_ZOHO_FROM_EMAIL}?"
         f"{urlencode({'subject': ' | '.join(reply_subject_parts), 'body': 'yes'})}"
     )
-    if recipient_email and not admin_preview:
-        try:
-            minted = mint_onboarding_magic_link(
-                recipient_email=recipient_email,
-                recipient_name=str(row.get("recipient_name") or "").strip(),
-                share_link_id=int(row["share_link_id"]) if row.get("share_link_id") else None,
-                share_link_token=str(row.get("token") or "").strip(),
-                language=resolved_language,
-                trial_days=row.get("trial_days"),
-            )
-            onboarding_url = str(minted.get("url") or "").strip()
-        except Exception:
-            current_app.logger.exception(
-                "Failed to mint onboarding magic link for share token=%s share_link_id=%s",
-                normalized_token,
-                row.get("share_link_id"),
-            )
     return render_template(
         "short_share_watch.html",
         clip_title=clip_title,
@@ -18167,6 +18186,80 @@ def _cancel_share_yes_intent_followups(share_link_id: str) -> int:
 @video_shorts_bp.route("/w/<token>")
 def public_short_watch_page(token: str):
     return _render_public_short_watch_page(token)
+
+
+def public_short_watch_continue(token: str):
+    normalized_token = str(token or "").strip()
+    conn = get_db_readonly()
+    try:
+        row = _load_shared_short_row(conn, normalized_token)
+    finally:
+        conn.close()
+    if not row or _share_link_is_expired(row):
+        return _render_expired_share_link(normalized_token)
+
+    current_user = getattr(g, "vs_current_user", None)
+    if (
+        current_user
+        and str(current_user.get("id") or "").strip() == str(row.get("owner_user_id") or "").strip()
+    ):
+        if row.get("brand_id"):
+            session["vs_brand_id"] = str(row["brand_id"])
+        return redirect(url_for("video_shorts_bp.lead_feed_page"))
+
+    recipient_email = str(row.get("recipient_email") or "").strip().lower()
+    if not recipient_email:
+        return _render_expired_share_link(normalized_token)
+    minted = mint_onboarding_magic_link(
+        recipient_email=recipient_email,
+        recipient_name=str(row.get("recipient_name") or "").strip(),
+        share_link_id=int(row["share_link_id"]) if row.get("share_link_id") else None,
+        share_link_token=str(row.get("token") or "").strip(),
+        language=normalize_outreach_language(row.get("language"), default="EN"),
+        trial_days=row.get("trial_days"),
+    )
+    from app.video_shorts.routes.auth import redeem_onboarding_magic_link
+
+    return redeem_onboarding_magic_link(str(minted["token"]))
+
+
+def public_short_watch_refresh_access(token: str):
+    normalized_token = str(token or "").strip()
+    key_parts = [normalized_token, request.headers.get("X-Forwarded-For", ""), request.remote_addr or ""]
+    allowed, _retry_after = check_rate_limits(
+        "share-refresh-access",
+        key_parts,
+        [RateLimitRule(limit=3, window_seconds=3600)],
+    )
+    if not allowed:
+        return _render_expired_share_link(normalized_token, email_sent=True)
+
+    conn = get_db_readonly()
+    try:
+        row = _load_shared_short_row(conn, normalized_token)
+    finally:
+        conn.close()
+    if row and row.get("recipient_email"):
+        minted = mint_onboarding_magic_link(
+            recipient_email=str(row["recipient_email"]).strip().lower(),
+            recipient_name=str(row.get("recipient_name") or "").strip(),
+            share_link_id=int(row["share_link_id"]) if row.get("share_link_id") else None,
+            share_link_token=str(row.get("token") or "").strip(),
+            language=normalize_outreach_language(row.get("language"), default="EN"),
+            trial_days=row.get("trial_days"),
+        )
+        access_url = f'{str(minted["url"])}?intent=autopilot'
+        send_resend_email(
+            to_email=str(row["recipient_email"]).strip().lower(),
+            subject="Your Minti Studio sign-in link",
+            text=f"Here is your fresh Minti Studio sign-in link:\n\n{access_url}\n\nThis link can be used once.",
+            html=(
+                "<p>Here is your fresh Minti Studio sign-in link:</p>"
+                f'<p><a href="{escape(access_url)}">Continue to your Shorts →</a></p>'
+                "<p>This link can be used once.</p>"
+            ),
+        )
+    return _render_expired_share_link(normalized_token, email_sent=True)
 
 
 def _handle_public_short_watch_event(token: str):

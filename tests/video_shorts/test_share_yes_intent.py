@@ -4,6 +4,7 @@ import pytest
 from flask import Flask
 
 from app.video_shorts.routes import auth, channels, generation
+from app.video_shorts.services import free_tool_analytics
 
 
 SHARED_SHORT = {
@@ -17,6 +18,7 @@ SHARED_SHORT = {
     "autopilot_lead_id": "lead-1",
     "clip_title": "Test Short",
     "source_video_title": "Test Demo Video",
+    "created_at": datetime.now(timezone.utc),
 }
 
 
@@ -242,7 +244,18 @@ def test_admin_watch_preview_does_not_mint_lead_magic_link(monkeypatch, app):
     monkeypatch.setattr(generation, "_count_additional_lead_shorts", lambda *_args, **_kwargs: 2)
     monkeypatch.setattr(generation, "_short_public_url", lambda *_args, **_kwargs: "/clip.mp4")
     monkeypatch.setattr(generation, "_short_poster_public_url", lambda *_args, **_kwargs: "")
-    monkeypatch.setattr(generation, "is_internal_request", lambda: True)
+    app.add_url_rule(
+        "/w/<token>/continue",
+        "public_short_watch_continue_alias",
+        lambda token: "",
+    )
+    app.add_url_rule(
+        "/w/<token>/refresh-access",
+        "public_short_watch_refresh_access_alias",
+        lambda token: "",
+        methods=["POST"],
+    )
+    monkeypatch.setattr(generation, "is_actual_admin_request", lambda: True)
     monkeypatch.setattr(
         generation,
         "mint_onboarding_magic_link",
@@ -254,11 +267,11 @@ def test_admin_watch_preview_does_not_mint_lead_magic_link(monkeypatch, app):
         context = generation._render_public_short_watch_page("test-token")
 
     assert context["admin_preview"] is True
-    assert context["onboarding_url"] is None
+    assert context["onboarding_url"] == "/w/test-token/continue?intent=autopilot"
 
 
-def test_internal_magic_link_redemption_is_blocked_before_db_write(monkeypatch, app):
-    monkeypatch.setattr(auth, "is_internal_request", lambda: True)
+def test_actual_admin_magic_link_redemption_is_blocked_before_db_write(monkeypatch, app):
+    monkeypatch.setattr(auth, "is_actual_admin_request", lambda: True)
     monkeypatch.setattr(auth, "get_db", lambda: pytest.fail("internal preview opened write connection"))
 
     with app.test_request_context("/onboard/secret?intent=autopilot"):
@@ -266,6 +279,97 @@ def test_internal_magic_link_redemption_is_blocked_before_db_write(monkeypatch, 
             auth.redeem_onboarding_magic_link("secret")
 
     assert getattr(exc_info.value, "code", None) == 403
+
+
+def test_alias_member_is_not_blocked_as_admin(monkeypatch, app):
+    with app.test_request_context("/onboard/secret?intent=autopilot"):
+        assert free_tool_analytics.is_actual_admin_request(
+            {"role": "member", "email": "gokhansaltik+lead1@gmail.com"}
+        ) is False
+        assert free_tool_analytics.is_actual_admin_request(
+            {"role": "admin", "email": "admin@example.com"}
+        ) is True
+
+
+def test_second_watch_click_with_existing_lead_session_goes_to_feed(monkeypatch, app):
+    app.add_url_rule("/lead-feed", "video_shorts_bp.lead_feed_page", lambda: "")
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+
+    with app.test_request_context("/w/test-token/continue?intent=autopilot"):
+        from flask import g, session
+
+        g.vs_current_user = {"id": "user-1", "role": "member"}
+        response = generation.public_short_watch_continue("test-token")
+        assert session.get("vs_brand_id") is None
+
+    assert response.status_code == 302
+    assert response.location.endswith("/lead-feed")
+
+
+def test_second_watch_click_in_new_browser_mints_and_redeems_fresh_link(monkeypatch, app):
+    minted = []
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+    monkeypatch.setattr(
+        generation,
+        "mint_onboarding_magic_link",
+        lambda **kwargs: minted.append(kwargs) or {"token": "fresh-token"},
+    )
+    monkeypatch.setattr(auth, "redeem_onboarding_magic_link", lambda token: ("redeemed", token))
+
+    with app.test_request_context("/w/test-token/continue?intent=autopilot"):
+        response = generation.public_short_watch_continue("test-token")
+
+    assert response == ("redeemed", "fresh-token")
+    assert minted[0]["share_link_id"] == 423
+
+
+def test_expired_watch_link_uses_friendly_page(monkeypatch, app):
+    app.add_url_rule(
+        "/w/<token>/refresh-access",
+        "public_short_watch_refresh_access_alias",
+        lambda token: "",
+        methods=["POST"],
+    )
+    expired = dict(SHARED_SHORT, created_at=datetime(2020, 1, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: expired)
+    monkeypatch.setattr(generation, "render_template", lambda template, **context: (template, context))
+
+    with app.test_request_context("/w/test-token"):
+        template, context = generation._render_public_short_watch_page("test-token")
+
+    assert template == "short_share_expired.html"
+    assert context["email_sent"] is False
+
+
+def test_expired_watch_link_button_emails_fresh_one_time_link(monkeypatch, app):
+    app.add_url_rule(
+        "/w/<token>/refresh-access",
+        "public_short_watch_refresh_access_alias",
+        lambda token: "",
+        methods=["POST"],
+    )
+    sent = []
+    monkeypatch.setattr(generation, "check_rate_limits", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+    monkeypatch.setattr(
+        generation,
+        "mint_onboarding_magic_link",
+        lambda **_kwargs: {"url": "https://mintistudio.com/onboard/fresh-token"},
+    )
+    monkeypatch.setattr(generation, "send_resend_email", lambda **kwargs: sent.append(kwargs) or {})
+    monkeypatch.setattr(generation, "render_template", lambda template, **context: (template, context))
+
+    with app.test_request_context("/w/test-token/refresh-access", method="POST"):
+        template, context = generation.public_short_watch_refresh_access("test-token")
+
+    assert template == "short_share_expired.html"
+    assert context["email_sent"] is True
+    assert sent[0]["to_email"] == "lead@example.com"
+    assert "fresh-token?intent=autopilot" in sent[0]["text"]
 
 
 def test_internal_lead_feed_events_are_tagged_internal(monkeypatch, app):

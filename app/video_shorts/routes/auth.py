@@ -41,7 +41,7 @@ from app.video_shorts.services.db import (
     get_db_readonly,
     table_columns,
 )
-from app.video_shorts.services.free_tool_analytics import is_internal_request
+from app.video_shorts.services.free_tool_analytics import is_actual_admin_request, is_internal_request
 from app.video_shorts.services.client_ga4 import (
     client_ga4_events_enabled,
     pop_client_ga4_events,
@@ -2832,8 +2832,8 @@ def redeem_onboarding_magic_link(token: str):
     normalized_token = str(token or "").strip()
     if not normalized_token:
         return _render_onboarding_magic_link_status_page(status="invalid", status_code=400)
-    if is_internal_request():
-        current_app.logger.info("Blocked onboarding magic-link redemption during admin/internal preview")
+    if is_actual_admin_request():
+        current_app.logger.info("Blocked onboarding magic-link redemption during an actual admin preview")
         abort(403)
 
     requested_intent = _normalize_service_intent(request.args.get("intent"))

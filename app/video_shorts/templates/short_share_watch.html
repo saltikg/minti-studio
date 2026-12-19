@@ -304,11 +304,8 @@
         <span class="watch-brand-mark">M</span>
         <span>mintistudio.com</span>
       </a>
-      {% if onboarding_url %}
-        {% set separator = '&' if '?' in onboarding_url else '?' %}
-        {% set shorts_onboarding_url = onboarding_url ~ separator ~ 'intent=autopilot' %}
-        {% set total_shorts_count = (additional_shorts_count or 0) + 1 %}
-      {% endif %}
+      {% set shorts_onboarding_url = onboarding_url %}
+      {% set total_shorts_count = (additional_shorts_count or 0) + 1 %}
       {% if onboarding_url and total_shorts_count > 1 %}
         <div class="watch-more-context">
           This is your first Short — {{ total_shorts_count - 1 }} more inside.

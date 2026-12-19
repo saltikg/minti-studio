@@ -31,7 +31,11 @@ from app.video_shorts.services.render_jobs import cancel_job, clear_done_job_cac
 from app.video_shorts.services.storage import get_media_storage
 from app.video_shorts.services.user_events import track_event
 from app.video_shorts.services.short_visibility import ready_generated_short_predicate
-from app.video_shorts.services.free_tool_analytics import is_internal_request, is_obvious_bot_request
+from app.video_shorts.services.free_tool_analytics import (
+    is_actual_admin_request,
+    is_internal_request,
+    is_obvious_bot_request,
+)
 from app.video_shorts.services.user_preferences import load_user_bool_preference, save_user_bool_preference
 from app.video_shorts.services.youtube_oauth import resolve_stored_token_owner_brand
 from app.video_shorts.youtube_api import extract_video_id
@@ -761,7 +765,7 @@ def lead_feed_page():
         ),
         lead_feed_tracking=tracking_context,
         yes_intent_confirmed=yes_intent_confirmed,
-        admin_preview=is_internal_request(current_user),
+        admin_preview=is_actual_admin_request(current_user),
         autopilot_plan=get_autopilot_plans(DEFAULT_AUTOPILOT_OFFER)[0],
     )
 
