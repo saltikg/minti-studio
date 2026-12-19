@@ -61,29 +61,31 @@
   }
   .mv-password-modal[hidden] { display: none; }
   .mv-password-modal { position: fixed; inset: 0; z-index: 1080; display: grid; place-items: center; padding: 18px; }
-  .mv-password-modal-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.32); }
+  .mv-password-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; }
   .mv-password-modal-panel {
-    position: relative; width: min(360px, 100%); padding: 22px; border-radius: 16px;
-    border: 1px solid rgba(148, 163, 184, 0.35); background: #fff; color: #172033;
-    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+    position: relative;
+    width: min(360px, 100%);
   }
-  .mv-password-modal-close { position: absolute; top: 8px; right: 10px; border: 0; background: transparent; color: #64748b; font-size: 1.35rem; }
-  .mv-password-modal-panel h2 { margin: 0 28px 6px 0; font-size: 1.25rem; }
-  .mv-password-modal-panel p { margin: 0 0 16px; color: #526174; font-size: 0.93rem; }
+  .mv-password-modal-panel .vs-modal-header { padding: 18px 20px 12px; }
+  .mv-password-modal-panel .vs-modal-body { padding: 6px 20px 20px; }
+  .mv-password-modal-panel .vs-modal-meta { margin: 0 0 16px; font-size: 0.93rem; }
   .mv-password-input-wrap { position: relative; }
-  .mv-password-input-wrap input { padding-right: 42px; }
-  .mv-password-eye { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); border: 0; background: transparent; color: #526174; padding: 5px; }
-  .mv-password-error { min-height: 1.25em; margin-top: 5px; color: #b42318; font-size: 0.82rem; }
-  .mv-password-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: #64748b; font-size: 0.82rem; }
-  .mv-password-divider::before, .mv-password-divider::after { content: ''; height: 1px; flex: 1; background: #e2e8f0; }
-  .mv-google-button { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; border: 1px solid #cbd5e1; background: #fff; color: #243247; }
-  .mv-google-g { font-weight: 700; color: #4285f4; font-size: 1.05rem; }
-  .mv-password-skip { display: block; margin: 12px auto 0; border: 0; background: transparent; color: #526174; text-decoration: underline; }
+  .mv-password-input-wrap .vs-input { padding-right: 42px; }
+  .mv-password-eye { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); border: 0; background: transparent; color: var(--text-2); padding: 5px; }
+  .mv-password-eye:hover { color: var(--text-1); }
+  .mv-password-error { min-height: 1.25em; margin-top: 5px; color: #fca5a5; font-size: 0.82rem; }
+  .mv-password-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--text-2); font-size: 0.82rem; }
+  .mv-password-divider::before, .mv-password-divider::after { content: ''; height: 1px; flex: 1; background: var(--border); }
+  .mv-google-button { justify-content: center; width: 100%; min-height: 43px; background: transparent; border-color: rgba(255, 255, 255, 0.28); color: var(--text-1); }
+  .mv-google-button:hover { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.42); color: #fff; }
+  .mv-google-logo { width: 18px; height: 18px; flex: 0 0 18px; }
+  .mv-password-skip { display: block; margin: 12px auto 0; border: 0; background: transparent; color: var(--text-2); text-decoration: none; }
+  .mv-password-skip:hover { color: var(--text-1); text-decoration: underline; text-underline-offset: 3px; }
   .mv-password-toast { position: fixed; z-index: 1090; right: 20px; bottom: 20px; padding: 10px 14px; border-radius: 10px; background: #172033; color: #fff; box-shadow: 0 12px 30px rgba(15,23,42,.24); }
   .mv-password-toast[hidden] { display: none; }
   @media (max-width: 575.98px) {
     .mv-password-modal { align-items: end; padding: 0; }
-    .mv-password-modal-panel { width: 100%; border-radius: 18px 18px 0 0; padding: 24px 20px max(24px, env(safe-area-inset-bottom)); }
+    .mv-password-modal-panel { width: 100%; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom); }
   }
   .mv-hero--autopilot {
     padding-top: 20px;
@@ -1284,22 +1286,34 @@
     <div class="mv-password-modal" data-password-modal
          data-auto-open="{{ 'true' if password_modal_auto_open else 'false' }}"
          data-password-url="{{ welcome_password_url }}" hidden>
-      <div class="mv-password-modal-backdrop" data-password-modal-close></div>
-      <section class="mv-password-modal-panel" role="dialog" aria-modal="true" aria-labelledby="mv-password-title">
-        <button type="button" class="mv-password-modal-close" aria-label="Close" data-password-modal-close>×</button>
-        <h2 id="mv-password-title">{% if password_modal_first_name %}Welcome, {{ password_modal_first_name }}{% else %}Welcome{% endif %}</h2>
-        <p>Create a password to come back to your Shorts anytime.</p>
-        <form data-password-modal-form>
-          <div class="mv-password-input-wrap">
-            <input class="form-control" type="password" name="password" autocomplete="new-password" required aria-label="Create password">
-            <button type="button" class="mv-password-eye" aria-label="Show password" data-password-toggle><i class="bi bi-eye"></i></button>
-          </div>
-          <div class="mv-password-error" role="alert" data-password-error>{{ password_modal_error }}</div>
-          <button type="submit" class="btn vs-btn vs-btn-primary w-100">Create password</button>
-        </form>
-        <div class="mv-password-divider">or</div>
-        <a class="btn mv-google-button" href="{{ welcome_google_url }}" data-password-google><span class="mv-google-g" aria-hidden="true">G</span>Continue with Google</a>
-        <button type="button" class="mv-password-skip" data-password-modal-skip>Skip for now</button>
+      <div class="modal-backdrop fade show mv-password-modal-backdrop" data-password-modal-close></div>
+      <section class="modal-content vs-modal mv-password-modal-panel" role="dialog" aria-modal="true" aria-labelledby="mv-password-title">
+        <div class="modal-header vs-modal-header">
+          <h2 class="modal-title vs-modal-title" id="mv-password-title">{% if password_modal_first_name %}Welcome, {{ password_modal_first_name }}{% else %}Welcome{% endif %}</h2>
+          <button type="button" class="btn-close" aria-label="Close" data-password-modal-close></button>
+        </div>
+        <div class="modal-body vs-modal-body">
+          <p class="vs-modal-meta">Create a password to come back to your Shorts anytime.</p>
+          <form data-password-modal-form>
+            <div class="mv-password-input-wrap">
+              <input class="vs-input" type="password" name="password" autocomplete="new-password" required aria-label="Create password">
+              <button type="button" class="mv-password-eye" aria-label="Show password" data-password-toggle><i class="bi bi-eye"></i></button>
+            </div>
+            <div class="mv-password-error" role="alert" data-password-error>{{ password_modal_error }}</div>
+            <button type="submit" class="btn vs-btn vs-btn-primary w-100 justify-content-center">Create password</button>
+          </form>
+          <div class="mv-password-divider">or</div>
+          <a class="btn vs-btn vs-btn-secondary mv-google-button" href="{{ welcome_google_url }}" data-password-google>
+            <svg class="mv-google-logo" viewBox="0 0 18 18" aria-hidden="true">
+              <path fill="#4285F4" d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.482h4.844a4.14 4.14 0 0 1-1.797 2.715v2.258h2.909c1.702-1.567 2.684-3.874 2.684-6.614Z"/>
+              <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.181l-2.91-2.258c-.805.54-1.835.859-3.046.859-2.344 0-4.328-1.585-5.037-3.714H.956v2.332A9 9 0 0 0 9 18Z"/>
+              <path fill="#FBBC05" d="M3.963 10.706A5.41 5.41 0 0 1 3.682 9c0-.592.102-1.168.281-1.706V4.962H.956A9 9 0 0 0 0 9c0 1.452.347 2.827.956 4.038l3.007-2.332Z"/>
+              <path fill="#EA4335" d="M9 3.58c1.321 0 2.507.454 3.441 1.346l2.582-2.582C13.463.892 11.426 0 9 0A9 9 0 0 0 .956 4.962l3.007 2.332C4.672 5.165 6.656 3.58 9 3.58Z"/>
+            </svg>
+            Continue with Google
+          </a>
+          <button type="button" class="mv-password-skip" data-password-modal-skip>Skip for now</button>
+        </div>
       </section>
     </div>
   {% endif %}
