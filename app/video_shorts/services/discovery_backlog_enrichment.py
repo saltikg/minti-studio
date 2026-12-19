@@ -19,7 +19,10 @@ from app.video_shorts.services.discovery_email_enrichment import (
 )
 from app.video_shorts.services.discovery_promote_queue import store_outreach_first_name_if_needed
 from app.video_shorts.services.discovery_hunter import run_hunter_for_lead
-from app.video_shorts.services.discovery_email_priority import refresh_enrichment_priorities
+from app.video_shorts.services.discovery_email_priority import (
+    enrichment_oldest_order_sql,
+    refresh_enrichment_priorities,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -75,6 +78,7 @@ def _claim_candidates(conn, *, run_id: str, limit: int) -> List[Dict[str, Any]]:
     if limit <= 0:
         return []
     refresh_enrichment_priorities(conn)
+    oldest_order = enrichment_oldest_order_sql(conn, "d")
     category_expression = _category_sql("d")
     blocked = "COALESCE(d.is_blocklisted, FALSE)"
     job_assignment = ", email_enrichment_job_id = ?" if "email_enrichment_job_id" in table_columns(conn, "discovery_leads") else ""
@@ -95,8 +99,7 @@ def _claim_candidates(conn, *, run_id: str, limit: int) -> List[Dict[str, Any]]:
                   WHERE al.youtube_channel_id = d.youtube_channel_id
               )
             ORDER BY COALESCE(d.email_enrichment_priority, 2) ASC,
-                     CASE WHEN d.icp_fit IS TRUE THEN 0 ELSE 1 END,
-                     d.last_discovered_at DESC NULLS LAST, d.id DESC
+                     {oldest_order}
             LIMIT ?
             FOR UPDATE SKIP LOCKED
         )

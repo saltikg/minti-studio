@@ -49,6 +49,7 @@ from app.video_shorts.services.discovery_blocklist import (
     refresh_discovery_lead_categories,
 )
 from app.video_shorts.services.discovery_keyword_metrics import ensure_discovery_keyword_unique_results
+from app.video_shorts.services.discovery_email_priority import mark_blocked_enrichment
 from app.video_shorts.services.outreach_category_policy import category_is_blocked, load_blocked_outreach_categories
 from app.video_shorts.services.outreach_email_templates import normalize_s1_template
 from app.video_shorts.services.transcript_service import _normalize_segments_for_use
@@ -5210,6 +5211,50 @@ def admin_lead_discovery_enrich_emails():
             }
         ), 400
 
+    # This endpoint is a direct paid lookup path, so apply the same dynamic
+    # category hold as the background queues before invoking Trakk.
+    skipped_blocked = []
+    conn = get_db()
+    try:
+        blocked_categories = load_blocked_outreach_categories(conn)
+        channel_ids = [url.rstrip("/").rsplit("/", 1)[-1] for url in channel_urls]
+        placeholders = ", ".join("?" for _ in channel_ids)
+        rows = conn.execute(
+            f"""
+            SELECT id, youtube_channel_id, category
+            FROM discovery_leads
+            WHERE youtube_channel_id IN ({placeholders})
+            """,
+            channel_ids,
+        ).fetchall()
+        blocked_ids = set()
+        for row in rows:
+            if category_is_blocked(row[2], blocked_categories):
+                mark_blocked_enrichment(conn, row[0])
+                blocked_ids.add(str(row[1] or "").strip())
+                skipped_blocked.append({"channel_id": row[1], "category": row[2]})
+        channel_urls = [
+            url for url in channel_urls
+            if url.rstrip("/").rsplit("/", 1)[-1] not in blocked_ids
+        ]
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    if not channel_urls:
+        return jsonify({
+            "success": True,
+            "results": [],
+            "enriched_count": 0,
+            "channels_sent": 0,
+            "skipped_blocked_category": skipped_blocked,
+            "cost_note": "",
+            "errors": [],
+        })
+
     try:
         enrichment = apify_trakk_enrich(channel_urls)
     except Exception as exc:
@@ -5232,6 +5277,7 @@ def admin_lead_discovery_enrich_emails():
             "results": enrichment.get("results") or [],
             "enriched_count": int(enrichment.get("enriched_count") or 0),
             "channels_sent": len(channel_urls),
+            "skipped_blocked_category": skipped_blocked,
             "cost_note": f"Estimated Apify actor cost: {len(channel_urls)} x $0.005 = ${len(channel_urls) * 0.005:.3f}",
             "errors": errors,
         }

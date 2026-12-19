@@ -13,6 +13,14 @@ from app.video_shorts.services.discovery_email_enrichment import (
     _coerce_batch_size,
     _short_error,
 )
+from app.video_shorts.services.discovery_email_priority import (
+    BLOCKED_ENRICHMENT_ERROR,
+    mark_blocked_enrichment,
+)
+from app.video_shorts.services.outreach_category_policy import (
+    category_is_blocked,
+    load_blocked_outreach_categories,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -39,6 +47,29 @@ def _selected_lead_ids(value: Any) -> List[str]:
 
 
 def _claim_autopilot_discovery_leads(conn, lead_ids: List[str], batch_size: int) -> List[Dict[str, Any]]:
+    if not lead_ids:
+        return []
+    blocked_categories = load_blocked_outreach_categories(conn)
+    placeholders = ", ".join("?" for _ in lead_ids)
+    discovery_rows = conn.execute(
+        f"""
+        SELECT dl.id, CAST(al.id AS VARCHAR), dl.category
+        FROM autopilot_leads al
+        JOIN discovery_leads dl ON dl.youtube_channel_id=al.youtube_channel_id
+        WHERE CAST(al.id AS VARCHAR) IN ({placeholders})
+        """,
+        lead_ids,
+    ).fetchall()
+    blocked_lead_ids = set()
+    for discovery_id, autopilot_lead_id, category in discovery_rows:
+        if category_is_blocked(category, blocked_categories):
+            blocked_lead_ids.add(str(autopilot_lead_id))
+            mark_blocked_enrichment(conn, discovery_id)
+            conn.execute(
+                "UPDATE autopilot_leads SET email_enrichment_error=? WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR)",
+                [BLOCKED_ENRICHMENT_ERROR, autopilot_lead_id],
+            )
+    lead_ids = [lead_id for lead_id in lead_ids if lead_id not in blocked_lead_ids]
     if not lead_ids:
         return []
     enabled, daily_cap, used, remaining = _auto_trakk_remaining(conn)

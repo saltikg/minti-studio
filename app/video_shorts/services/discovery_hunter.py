@@ -24,7 +24,9 @@ from app.video_shorts.config import (
 from app.video_shorts.services.db import get_db, table_columns
 from app.video_shorts.services.discovery_email_priority import (
     TIER_EXCLUDED,
+    enrichment_oldest_order_sql,
     enrichment_tier,
+    mark_blocked_enrichment,
     refresh_enrichment_priorities,
 )
 from app.video_shorts.services.outreach_category_policy import load_blocked_outreach_categories
@@ -377,6 +379,7 @@ def run_hunter_for_lead(lead_id: Any, *, session=requests) -> Dict[str, Any]:
             blocked_categories=load_blocked_outreach_categories(conn),
         )
         if tier == TIER_EXCLUDED:
+            mark_blocked_enrichment(conn, lead_id)
             conn.execute(
                 "UPDATE discovery_leads SET hunter_status='held_category' WHERE id=?",
                 [lead_id],
@@ -495,8 +498,9 @@ def run_hunter_backfill() -> Dict[str, Any]:
     try:
         ensure_hunter_schema(conn)
         refresh_enrichment_priorities(conn)
+        oldest_order = enrichment_oldest_order_sql(conn)
         rows = conn.execute(
-            """
+            f"""
             SELECT id
             FROM discovery_leads
             WHERE icp_fit IS TRUE
@@ -505,8 +509,7 @@ def run_hunter_backfill() -> Dict[str, Any]:
               AND COALESCE(CAST(autopilot_lead_id AS VARCHAR), '')=''
               AND COALESCE(email_enrichment_excluded, false)=false
             ORDER BY COALESCE(email_enrichment_priority, 2) ASC,
-                     CASE WHEN icp_fit IS TRUE THEN 0 ELSE 1 END,
-                     last_discovered_at DESC NULLS LAST, id DESC
+                     {oldest_order}
             """
         ).fetchall()
         conn.commit()

@@ -6,10 +6,13 @@ import duckdb
 
 from app.video_shorts.services import discovery_email_enrichment as enrichment
 from app.video_shorts.services.discovery_email_priority import (
+    BLOCKED_ENRICHMENT_ERROR,
     TIER_ACTIVE,
     TIER_DOCTOR,
     TIER_EXCLUDED,
+    TIER_SPRINT,
     enrichment_tier,
+    refresh_enrichment_priorities,
 )
 
 
@@ -25,6 +28,7 @@ def _queue_connection():
             creator_email VARCHAR,
             autopilot_lead_id VARCHAR,
             icp_fit BOOLEAN,
+            first_seen_at TIMESTAMP,
             last_discovered_at TIMESTAMP,
             enrichment_attempted_at TIMESTAMP,
             email_enrichment_error VARCHAR,
@@ -33,11 +37,15 @@ def _queue_connection():
             category VARCHAR,
             channel_title VARCHAR,
             creator_name VARCHAR,
-            channel_description VARCHAR
+            channel_description VARCHAR,
+            matched_keyword VARCHAR
         )
         """
     )
     conn.execute("CREATE TABLE autopilot_leads (youtube_channel_id VARCHAR)")
+    conn.execute(
+        "CREATE TABLE keyword_queue (id BIGINT, keyword VARCHAR, keyword_group VARCHAR, priority INTEGER)"
+    )
     return conn
 
 
@@ -54,27 +62,28 @@ def test_trakk_caps_default_and_env_config(monkeypatch) -> None:
     assert enrichment.configured_auto_batch_size() == 44
 
 
-def test_claim_queue_prioritizes_icp_then_newest() -> None:
+def test_claim_queue_is_oldest_first_within_priority_tier() -> None:
     conn = _queue_connection()
     conn.executemany(
         """
         INSERT INTO discovery_leads
             (id, youtube_channel_id, channel_url, status, creator_email,
              autopilot_lead_id, icp_fit, last_discovered_at,
+             first_seen_at,
              enrichment_attempted_at, email_enrichment_error,
              email_enrichment_retry_count, email_source, category)
-        VALUES (?, ?, ?, 'icp_qualified', '', '', ?, ?, NULL, NULL, 0, '', 'Faith/spirituality')
+        VALUES (?, ?, ?, 'icp_qualified', '', '', ?, ?, ?, NULL, NULL, 0, '', 'Faith/spirituality')
         """,
         [
-            (1, "UC1", "https://youtube.com/channel/UC1", False, datetime(2026, 12, 18, 12)),
-            (2, "UC2", "https://youtube.com/channel/UC2", True, datetime(2026, 12, 17, 12)),
-            (3, "UC3", "https://youtube.com/channel/UC3", True, datetime(2026, 12, 18, 11)),
+            (1, "UC1", "https://youtube.com/channel/UC1", False, datetime(2026, 12, 18, 12), datetime(2026, 12, 18, 12)),
+            (2, "UC2", "https://youtube.com/channel/UC2", True, datetime(2026, 12, 17, 12), datetime(2026, 12, 17, 12)),
+            (3, "UC3", "https://youtube.com/channel/UC3", True, datetime(2026, 12, 18, 11), datetime(2026, 12, 18, 11)),
         ],
     )
 
     claimed = enrichment._claim_leads(conn, 3)
 
-    assert [row["id"] for row in claimed] == [3, 2, 1]
+    assert [row["id"] for row in claimed] == [2, 3, 1]
 
 
 def test_failed_trakk_actor_run_retries_once_then_falls_back() -> None:
@@ -153,6 +162,29 @@ def test_doctor_tier_precedes_newer_active_lead() -> None:
     assert [row["id"] for row in claimed] == [2, 1]
 
 
+def test_current_sprint_precedes_health_then_other() -> None:
+    conn = _queue_connection()
+    conn.execute(
+        "INSERT INTO keyword_queue VALUES (1, 'therapist anxiety', 'mental_health', 20)"
+    )
+    conn.execute(
+        """
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, status, creator_email, autopilot_lead_id,
+             icp_fit, first_seen_at, last_discovered_at, email_enrichment_retry_count,
+             email_source, category, matched_keyword)
+        VALUES
+            (1, 'UC1', 'icp_qualified', '', '', true, '2026-12-01', '2026-12-01', 0, '', 'Faith/spirituality', ''),
+            (2, 'UC2', 'icp_qualified', '', '', true, '2026-12-02', '2026-12-02', 0, '', 'Dental & oral health', ''),
+            (3, 'UC3', 'icp_qualified', '', '', true, '2026-12-03', '2026-12-03', 0, '', 'Personal development', 'Therapist Anxiety')
+        """
+    )
+
+    claimed = enrichment._claim_leads(conn, 3)
+
+    assert [row["id"] for row in claimed] == [3, 2, 1]
+
+
 def test_held_categories_are_not_claimed() -> None:
     conn = _queue_connection()
     conn.execute(
@@ -172,6 +204,36 @@ def test_held_categories_are_not_claimed() -> None:
     claimed = enrichment._claim_leads(conn, 10)
 
     assert [row["id"] for row in claimed] == [4]
+    blocked = conn.execute(
+        "SELECT email_enrichment_error FROM discovery_leads WHERE id=1"
+    ).fetchone()
+    assert blocked[0] == BLOCKED_ENRICHMENT_ERROR
+
+
+def test_unblocked_category_becomes_eligible_again(monkeypatch) -> None:
+    conn = _queue_connection()
+    conn.execute(
+        """
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, status, creator_email, autopilot_lead_id,
+             icp_fit, last_discovered_at, email_enrichment_retry_count,
+             email_source, category, email_enrichment_error)
+        VALUES (1, 'UC1', 'icp_qualified', '', '', true, CURRENT_TIMESTAMP, 0,
+                '', 'Career', ?)
+        """,
+        [BLOCKED_ENRICHMENT_ERROR],
+    )
+    monkeypatch.setattr(
+        "app.video_shorts.services.discovery_email_priority.load_blocked_outreach_categories",
+        lambda _conn: [],
+    )
+
+    refresh_enrichment_priorities(conn)
+
+    row = conn.execute(
+        "SELECT email_enrichment_excluded, email_enrichment_error FROM discovery_leads WHERE id=1"
+    ).fetchone()
+    assert row == (False, None)
 
 
 def test_clinician_signals_and_health_context() -> None:
@@ -185,4 +247,5 @@ def test_clinician_signals_and_health_context() -> None:
     assert enrichment_tier(category="Creators: art", channel_title="Alex Smith, PhD") == TIER_ACTIVE
     assert enrichment_tier(category="Personal development", channel_title="How to do better") == TIER_ACTIVE
     assert enrichment_tier(category="Career", channel_title="Dr. Mina Lee") == TIER_EXCLUDED
+    assert enrichment_tier(category="Faith/spirituality", keyword_priority=20) == TIER_SPRINT
 

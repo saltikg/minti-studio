@@ -11,9 +11,11 @@ from app.video_shorts.services.outreach_category_policy import (
 )
 
 
+TIER_SPRINT = 0
 TIER_DOCTOR = 1
 TIER_ACTIVE = 2
 TIER_EXCLUDED = 99
+BLOCKED_ENRICHMENT_ERROR = "enrichment skipped: blocked category"
 
 HEALTH_CATEGORY_TERMS = (
     "health", "medical", "medicine", "clinical", "clinician", "doctor",
@@ -69,10 +71,16 @@ def enrichment_tier(
     channel_title: Any = "",
     creator_name: Any = "",
     channel_description: Any = "",
+    keyword_priority: Any = 0,
     blocked_categories: Iterable[Any] = DEFAULT_BLOCKED_CATEGORIES,
 ) -> int:
     if category_is_blocked(category, blocked_categories):
         return TIER_EXCLUDED
+    try:
+        if int(keyword_priority or 0) > 0:
+            return TIER_SPRINT
+    except (TypeError, ValueError):
+        pass
     if category_is_health(category) or has_clinician_signal(
         channel_title,
         creator_name,
@@ -94,34 +102,90 @@ def ensure_enrichment_priority_schema(conn) -> None:
 def refresh_enrichment_priorities(conn) -> dict[str, int]:
     ensure_enrichment_priority_schema(conn)
     blocked = load_blocked_outreach_categories(conn)
+    lead_columns = table_columns(conn, "discovery_leads")
+    keyword_priorities: dict[str, int] = {}
+    if "matched_keyword" in lead_columns and table_columns(conn, "keyword_queue"):
+        queue_columns = table_columns(conn, "keyword_queue")
+        if {"keyword", "priority", "keyword_group"}.issubset(queue_columns):
+            for keyword, priority in conn.execute(
+                """
+                SELECT keyword, MAX(COALESCE(priority, 0))
+                FROM keyword_queue
+                WHERE COALESCE(trim(keyword_group), '') <> ''
+                  AND COALESCE(priority, 0) > 0
+                GROUP BY keyword
+                """
+            ).fetchall():
+                key = _clean(keyword)
+                keyword_priorities[key] = max(keyword_priorities.get(key, 0), int(priority or 0))
+    matched_keyword_sql = "matched_keyword" if "matched_keyword" in lead_columns else "NULL"
     rows = conn.execute(
-        """
-        SELECT id, category, channel_title, creator_name, channel_description
+        f"""
+        SELECT id, category, channel_title, creator_name, channel_description,
+               {matched_keyword_sql}
         FROM discovery_leads
         WHERE COALESCE(creator_email, '') = ''
           AND status IN ('icp_qualified', 'email_failed', 'email_enriching')
         """
     ).fetchall()
     updates = []
-    counts = {"tier_1": 0, "tier_2": 0, "excluded": 0}
+    counts = {"tier_0": 0, "tier_1": 0, "tier_2": 0, "excluded": 0}
     for row in rows:
+        keyword_priority = keyword_priorities.get(_clean(row[5]), 0)
         tier = enrichment_tier(
             category=row[1],
             channel_title=row[2],
             creator_name=row[3],
             channel_description=row[4],
+            keyword_priority=keyword_priority,
             blocked_categories=blocked,
         )
         label = "excluded" if tier == TIER_EXCLUDED else f"tier_{tier}"
         counts[label] += 1
-        updates.append([tier, tier == TIER_EXCLUDED, row[0]])
+        excluded = tier == TIER_EXCLUDED
+        marker = BLOCKED_ENRICHMENT_ERROR if excluded else None
+        updates.append([tier, excluded, marker, marker, BLOCKED_ENRICHMENT_ERROR, row[0]])
     if updates:
         conn.executemany(
             """
             UPDATE discovery_leads
-            SET email_enrichment_priority=?, email_enrichment_excluded=?
+            SET email_enrichment_priority=?, email_enrichment_excluded=?,
+                email_enrichment_error=CASE
+                    WHEN ? IS NOT NULL THEN ?
+                    WHEN email_enrichment_error=? THEN NULL
+                    ELSE email_enrichment_error
+                END
             WHERE id=?
             """,
             updates,
         )
     return counts
+
+
+def mark_blocked_enrichment(conn, lead_id: Any) -> None:
+    """Mark a blocked lead without recording a paid enrichment attempt."""
+    ensure_enrichment_priority_schema(conn)
+    columns = table_columns(conn, "discovery_leads")
+    assignments = [
+        "email_enrichment_priority=?",
+        "email_enrichment_excluded=?",
+    ]
+    params: list[Any] = [TIER_EXCLUDED, True]
+    if "email_enrichment_error" in columns:
+        assignments.append("email_enrichment_error=?")
+        params.append(BLOCKED_ENRICHMENT_ERROR)
+    conn.execute(
+        f"UPDATE discovery_leads SET {', '.join(assignments)} WHERE id=?",
+        [*params, lead_id],
+    )
+
+
+def enrichment_oldest_order_sql(conn, alias: str = "") -> str:
+    """Return a portable oldest-first tie-breaker for the discovery queue."""
+    prefix = f"{alias}." if alias else ""
+    columns = table_columns(conn, "discovery_leads")
+    if "first_seen_at" in columns:
+        return f"{prefix}first_seen_at ASC NULLS LAST, {prefix}id ASC"
+    if "last_discovered_at" in columns:
+        return f"{prefix}last_discovered_at ASC NULLS LAST, {prefix}id ASC"
+    return f"{prefix}id ASC"
