@@ -18322,6 +18322,7 @@ def _handle_public_short_watch_event(token: str):
 
     is_bot = _is_share_watch_bot_user_agent(request.headers.get("User-Agent", ""))
     is_internal = _is_share_watch_internal_request() or is_bot
+    is_actual_admin = is_actual_admin_request()
     metadata = {
         "token": row["token"],
         "generated_video_id": row["generated_video_id"],
@@ -18338,7 +18339,7 @@ def _handle_public_short_watch_event(token: str):
         recipient_email = str(row.get("recipient_email") or "").strip().lower()
         if recipient_email:
             metadata["recipient_email"] = recipient_email
-        should_record = not recipient_declined and not yes_intent_exists and not is_internal and not is_bot
+        should_record = not recipient_declined and not yes_intent_exists and not is_actual_admin and not is_bot
         if should_record:
             recorded = track_event(
                 row["owner_user_id"],
@@ -18362,14 +18363,15 @@ def _handle_public_short_watch_event(token: str):
                     row.get("autopilot_lead_id"),
                     row.get("share_link_id"),
                 )
-            try:
-                _send_share_yes_intent_admin_email(row, clicked_at=datetime.now(timezone.utc))
-            except Exception:
-                current_app.logger.exception(
-                    "Failed to send share yes-intent admin email lead_id=%s share_link_id=%s",
-                    row.get("autopilot_lead_id"),
-                    row.get("share_link_id"),
-                )
+            if not is_internal:
+                try:
+                    _send_share_yes_intent_admin_email(row, clicked_at=datetime.now(timezone.utc))
+                except Exception:
+                    current_app.logger.exception(
+                        "Failed to send share yes-intent admin email lead_id=%s share_link_id=%s",
+                        row.get("autopilot_lead_id"),
+                        row.get("share_link_id"),
+                    )
             return jsonify({"ok": True, "recorded": True, "confirmed": True})
         return jsonify(
             {

@@ -36,7 +36,8 @@ def _token_db(tmp_path):
             password_hash VARCHAR, pending_service_intent VARCHAR,
             pending_service_tier INTEGER, service_mode VARCHAR,
             service_tier INTEGER, pricing_offer VARCHAR,
-            service_mode_chosen_at TIMESTAMP, updated_at TIMESTAMP
+            service_mode_chosen_at TIMESTAMP, updated_at TIMESTAMP,
+            subscription_status VARCHAR, autopilot_billing_paused_at TIMESTAMP
         )
         """
     )
@@ -66,7 +67,13 @@ def _token_db(tmp_path):
         "ALTER TABLE onboarding_magic_links ALTER id SET DEFAULT nextval('onboarding_magic_links_id_seq')"
     )
     conn.execute(
-        "INSERT INTO shorts_users VALUES ('user-1','lead@example.com','lead@example.com','Lead',NULL,'autopilot',15,NULL,NULL,NULL,NULL,now())"
+        """
+        INSERT INTO shorts_users (
+            id, username, email, name, password_hash, pending_service_intent,
+            pending_service_tier, service_mode, service_tier, pricing_offer,
+            service_mode_chosen_at, updated_at
+        ) VALUES ('user-1','lead@example.com','lead@example.com','Lead',NULL,'autopilot',15,NULL,NULL,NULL,NULL,now())
+        """
     )
     conn.execute(
         "INSERT INTO autopilot_leads VALUES ('lead-1','user-1','brand-1','Lead','Lead',NULL,now())"
@@ -238,6 +245,41 @@ def test_apply_service_mode_database_guard_prevents_duplicate_email(monkeypatch,
         ).fetchone()
     assert chosen_at is not None and converted_at is not None
     assert pricing_offer == "autopilot_lp_v1"
+
+
+def test_autopilot_activation_preserves_paused_publish_guard(monkeypatch, tmp_path):
+    path = _token_db(tmp_path)
+    paused_at = datetime(2026, 12, 18, 12, 0, 0)
+    with duckdb.connect(path) as conn:
+        conn.execute(
+            "UPDATE shorts_users SET subscription_status='paused', autopilot_billing_paused_at=? WHERE id='user-1'",
+            [paused_at],
+        )
+    monkeypatch.setattr(auth, "get_db", lambda: duckdb.connect(path))
+    monkeypatch.setattr(auth, "ensure_storage_user_schema", lambda _conn: None)
+    monkeypatch.setattr(auth, "ensure_auth_user_schema", lambda _conn: None)
+    monkeypatch.setattr(auth, "ensure_brand_schema", lambda _conn: None)
+    monkeypatch.setattr(auth, "ensure_onboarding_magic_links_schema", lambda _conn: None)
+    monkeypatch.setattr(auth, "autopilot_leads_table_ready", lambda _conn: True)
+    monkeypatch.setattr(auth, "_create_password_reset_token_for_user", lambda *_args, **_kwargs: ("reset", datetime.now(timezone.utc)))
+    monkeypatch.setattr(auth, "build_password_reset_url", lambda _token: "https://example.test/reset")
+    monkeypatch.setattr(auth, "send_autopilot_customer_admin_email", lambda **_kwargs: None)
+    monkeypatch.setattr(auth, "send_autopilot_customer_confirmation_email", lambda **_kwargs: None)
+
+    result = auth.apply_service_mode(
+        "user-1",
+        "autopilot",
+        onboarding_autopilot_lead_id="lead-1",
+        only_if_not_active=True,
+        youtube_already_connected=True,
+    )
+
+    assert result["activation_applied"] is True
+    with duckdb.connect(path) as conn:
+        state = conn.execute(
+            "SELECT service_mode, subscription_status, autopilot_billing_paused_at FROM shorts_users WHERE id='user-1'"
+        ).fetchone()
+    assert state == ("autopilot", "paused", paused_at)
 
 
 def test_pending_lead_activates_without_yes_after_youtube_oauth(monkeypatch, tmp_path):

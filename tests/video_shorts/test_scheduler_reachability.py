@@ -69,6 +69,22 @@ def test_all_reachable_sends_no_email_and_does_not_mutate(monkeypatch):
     assert conn.execute("SELECT * FROM shorts_instagram_queue").fetchall() == before
 
 
+def test_paused_billing_blocks_an_otherwise_reachable_schedule(monkeypatch):
+    conn = _db()
+    conn.execute(
+        "UPDATE shorts_users SET autopilot_billing_paused_at = ? WHERE id = 'owner-1'",
+        [datetime(2026, 12, 18, 12, 0, 0)],
+    )
+    _instagram(conn, publish_at="2026-12-19T17:00:00Z")
+    conn.execute("INSERT INTO instagram_oauth_tokens VALUES ('owner-1::brand-1','secret','ig-target')")
+    monkeypatch.setattr(reachability.tenant_media, "clip_exists", lambda filename, conn=None: True)
+
+    rows = reachability.audit_reachability(now=datetime(2026, 12, 18, 13), conn=conn)
+
+    assert rows[0]["reachable"] is False
+    assert rows[0]["reason"] == "billing_pause"
+
+
 def test_canary_late_emails_with_blocking_reason(monkeypatch):
     conn = _db()
     _instagram(conn, publish_at="2026-11-10T11:30:00Z", target="")

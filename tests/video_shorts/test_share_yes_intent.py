@@ -43,7 +43,15 @@ def app():
     return flask_app
 
 
-def _run_yes_request(monkeypatch, app, *, yes_exists=False, internal=False, user_agent="Browser"):
+def _run_yes_request(
+    monkeypatch,
+    app,
+    *,
+    yes_exists=False,
+    internal=False,
+    actual_admin=False,
+    user_agent="Browser",
+):
     monkeypatch.setattr(generation, "check_rate_limits", lambda *_args, **_kwargs: (True, None))
     monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection(yes_exists=yes_exists))
     monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
@@ -51,6 +59,7 @@ def _run_yes_request(monkeypatch, app, *, yes_exists=False, internal=False, user
     monkeypatch.setattr(generation, "table_columns", lambda *_args: {"metadata"})
     monkeypatch.setattr(generation, "_user_event_metadata_text_sql", lambda *_args: "'423'")
     monkeypatch.setattr(generation, "_is_share_watch_internal_request", lambda: internal)
+    monkeypatch.setattr(generation, "is_actual_admin_request", lambda: actual_admin)
     with app.test_request_context(
         "/w/test-token/event",
         method="POST",
@@ -126,20 +135,51 @@ def test_duplicate_yes_does_not_send_or_cancel(monkeypatch, app):
     assert response.get_json()["recorded"] is False
 
 
+def test_internal_alias_member_confirms_yes_without_admin_email(monkeypatch, app):
+    recorded = []
+    cancelled = []
+    monkeypatch.setattr(generation, "track_event", lambda *args, **kwargs: recorded.append((args, kwargs)) or True)
+    monkeypatch.setattr(
+        generation,
+        "_cancel_share_yes_intent_followups",
+        lambda share_id: cancelled.append(share_id) or 1,
+    )
+    monkeypatch.setattr(
+        generation,
+        "_send_share_yes_intent_admin_email",
+        lambda *_args, **_kwargs: pytest.fail("internal alias sent admin email"),
+    )
+
+    response = _run_yes_request(monkeypatch, app, internal=True)
+
+    assert response.status_code == 200
+    assert response.get_json() == {"ok": True, "recorded": True, "confirmed": True}
+    assert recorded[0][0][1] == "share_yes_intent"
+    assert recorded[0][1]["metadata"]["is_internal"] is True
+    assert cancelled == ["423"]
+
+
 @pytest.mark.parametrize(
-    ("internal", "user_agent"),
+    ("actual_admin", "user_agent"),
     [(True, "Browser"), (False, "Googlebot/2.1")],
 )
-def test_internal_admin_or_bot_does_not_send_or_cancel(monkeypatch, app, internal, user_agent):
-    monkeypatch.setattr(generation, "track_event", lambda *_args, **_kwargs: pytest.fail("internal recorded"))
-    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: pytest.fail("internal cancelled"))
-    monkeypatch.setattr(generation, "_send_share_yes_intent_admin_email", lambda *_args, **_kwargs: pytest.fail("internal emailed"))
+def test_actual_admin_or_bot_cannot_confirm_yes(monkeypatch, app, actual_admin, user_agent):
+    monkeypatch.setattr(generation, "track_event", lambda *_args, **_kwargs: pytest.fail("blocked request recorded"))
+    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: pytest.fail("blocked request cancelled"))
+    monkeypatch.setattr(generation, "_send_share_yes_intent_admin_email", lambda *_args, **_kwargs: pytest.fail("blocked request emailed"))
 
-    response = _run_yes_request(monkeypatch, app, internal=internal, user_agent=user_agent)
+    response = _run_yes_request(
+        monkeypatch,
+        app,
+        internal=actual_admin,
+        actual_admin=actual_admin,
+        user_agent=user_agent,
+    )
 
     assert response.status_code == 200
     assert response.get_json()["is_internal"] is True
     assert response.get_json()["recorded"] is False
+    assert response.get_json()["confirmed"] is False
 
 
 def test_resend_exception_still_returns_success(monkeypatch, app):
