@@ -2709,6 +2709,54 @@ def reset_password():
     return render_template("vs_reset_password.html", token=token, token_invalid=False, token_expired=False)
 
 
+@video_shorts_bp.route("/my-videos/welcome/password", methods=["POST"])
+def set_welcome_card_password():
+    user = _current_user()
+    if not user or _is_guest_user(user):
+        return jsonify(ok=False, message="Authentication required."), 401
+    allowed, _retry_after = check_rate_limits(
+        "welcome-card-password", [str(user.get("id") or ""), request.remote_addr or ""],
+        [RateLimitRule(limit=8, window_seconds=3600)],
+    )
+    if not allowed:
+        return jsonify(ok=False, message="Too many attempts. Please try again later."), 429
+    payload = request.get_json(silent=True) or {}
+    password = str(payload.get("password") or "")
+    conn = get_db()
+    try:
+        ensure_storage_user_schema(conn)
+        ensure_auth_user_schema(conn)
+        row = conn.execute(
+            """
+            SELECT COALESCE(email, username, ''), password_hash, google_sub
+            FROM shorts_users
+            WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR)
+            LIMIT 1
+            """,
+            [user["id"]],
+        ).fetchone()
+        if not row:
+            return jsonify(ok=False, message="Account not found."), 404
+        if str(row[1] or "").strip() or str(row[2] or "").strip():
+            return jsonify(ok=True, already_configured=True, message="Your sign-in method is already set.")
+        password_error = _validate_registration_password(_normalize_auth_email(row[0]), password)
+        if password_error:
+            return jsonify(ok=False, message=password_error), 400
+        conn.execute(
+            "UPDATE shorts_users SET password_hash = ?, updated_at = now() WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR)",
+            [generate_password_hash(password), user["id"]],
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        current_app.logger.exception("Welcome-card password save failed user_id=%s", user.get("id"))
+        return jsonify(ok=False, message="Password could not be saved."), 500
+    finally:
+        conn.close()
+    track_event(user["id"], "password_set", metadata={"source": "welcome_card"})
+    return jsonify(ok=True, message="Password saved.")
+
+
 @video_shorts_bp.route("/logout")
 def logout():
     session.pop("vs_user_id", None)
@@ -3252,6 +3300,18 @@ def google_login():
     session["google_login_next"] = _normalize_next_url(request.args.get("next")) or url_for("video_shorts_bp.my_videos_page")
     session["google_login_action"] = _normalize_guest_resume_action(request.args.get("action"))
     session["google_login_clip"] = _normalize_guest_resume_clip(request.args.get("clip"))
+    link_source = str(request.args.get("link") or "").strip().lower()
+    current_user = _current_user()
+    if link_source == "welcome_card" and current_user and not _is_guest_user(current_user):
+        session["google_link_source"] = "welcome_card"
+        session["google_link_user_id"] = str(current_user.get("id") or "")
+        session["google_link_email"] = _normalize_auth_email(
+            current_user.get("email") or current_user.get("username") or ""
+        )
+        session["google_link_brand_id"] = str(current_brand_id() or "")
+    else:
+        for key in ("google_link_source", "google_link_user_id", "google_link_email", "google_link_brand_id"):
+            session.pop(key, None)
     return redirect(authorization_url)
 
 
@@ -3389,6 +3449,60 @@ def google_oauth_callback():
     if not google_sub or not email:
         flash("Could not read email from Google account.", "danger")
         return redirect(url_for("video_shorts_bp.login"))
+
+    google_link_source = str(session.pop("google_link_source", "") or "").strip().lower()
+    google_link_user_id = str(session.pop("google_link_user_id", "") or "").strip()
+    google_link_email = _normalize_auth_email(session.pop("google_link_email", "") or "")
+    google_link_brand_id = str(session.pop("google_link_brand_id", "") or "").strip()
+    if google_link_source == "welcome_card":
+        current_user = _current_user()
+        if not current_user or str(current_user.get("id") or "").strip() != google_link_user_id:
+            flash("Your sign-in session changed. Please try linking Google again.", "danger")
+            return redirect(url_for("video_shorts_bp.my_videos_page"))
+        if _normalize_auth_email(email) != google_link_email:
+            flash("That Google account uses a different email. Choose the Google account that matches your Minti Studio email.", "danger")
+            return redirect(url_for("video_shorts_bp.my_videos_page"))
+        conn = get_db()
+        try:
+            ensure_storage_user_schema(conn)
+            ensure_auth_user_schema(conn)
+            conflict = conn.execute(
+                "SELECT CAST(id AS VARCHAR) FROM shorts_users WHERE google_sub = ? AND CAST(id AS VARCHAR) <> CAST(? AS VARCHAR) LIMIT 1",
+                [google_sub, google_link_user_id],
+            ).fetchone()
+            if conflict:
+                flash("That Google account is already linked to another Minti Studio account.", "danger")
+                return redirect(url_for("video_shorts_bp.my_videos_page"))
+            updated = conn.execute(
+                """
+                UPDATE shorts_users
+                SET google_sub = ?, email_verified = TRUE,
+                    email_verified_at = COALESCE(email_verified_at, now()),
+                    email_verification_token_hash = NULL,
+                    email_verification_expires_at = NULL,
+                    updated_at = now()
+                WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR)
+                  AND lower(COALESCE(email, username, '')) = lower(?)
+                """,
+                [google_sub, google_link_user_id, google_link_email],
+            )
+            if getattr(updated, "rowcount", 1) == 0:
+                conn.rollback()
+                flash("Google could not be linked to this account.", "danger")
+                return redirect(url_for("video_shorts_bp.my_videos_page"))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            current_app.logger.exception("Welcome-card Google link failed user_id=%s", google_link_user_id)
+            flash("Google could not be linked to this account.", "danger")
+            return redirect(url_for("video_shorts_bp.my_videos_page"))
+        finally:
+            conn.close()
+        _establish_authenticated_session(user_id=google_link_user_id, brand_id=google_link_brand_id or None)
+        track_event(google_link_user_id, "google_linked", metadata={"source": "welcome_card"})
+        record_successful_login(google_link_user_id, "google")
+        flash("Google linked. You can use it to sign in next time.", "success")
+        return redirect(url_for("video_shorts_bp.my_videos_page"))
 
     guest_user_id, guest_brand_id = _current_guest_session_ids()
     conn = get_db()

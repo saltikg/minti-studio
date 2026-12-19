@@ -111,7 +111,7 @@ def test_mocked_smtp_through_real_handler_renders_both_variants(app, monkeypatch
     assert str(message["Subject"]) == "2 new Shorts are ready"
     assert "See your Shorts" in html_body
     assert "admin" not in html_body.lower()
-    expected = "1 are already live" if connected else "Watch them and download"
+    expected = "1 is already live" if connected else "Watch them and download"
     assert expected in html_body
     assert "reviewed by our team" not in html_body
     assert "A clean opening" not in html_body
@@ -232,6 +232,19 @@ def test_email_content_and_note_limit():
     assert "'A very useful video'" not in email["html"]
     with pytest.raises(ValueError):
         notifications.normalize_personal_note("x" * 301)
+
+
+@pytest.mark.parametrize("is_new_user", [False, True])
+def test_email_uses_singular_short_copy(is_new_user):
+    email = notifications.build_customer_shorts_email(
+        first_name="Joyce", video_title="Source", short_titles=["Only Short"],
+        youtube_connected=False, tracking_url="https://mintistudio.com/video_shorts/n/token",
+        is_new_user=is_new_user,
+    )
+    assert email["subject"] == "1 new Short is ready"
+    assert "is now 1 Short" in email["text"]
+    assert "is now 1 Short" in email["html"]
+    assert "1 Shorts" not in email["text"]
 
 
 def test_email_adds_niche_link_only_when_supplied():
@@ -395,7 +408,7 @@ def test_notify_preview_labels_new_user_version(app, monkeypatch):
         response = generation.admin_operation_notify_customer("brand-1", 22)
     payload = response.get_json()
     assert payload["email_version"] == "New user email — one-click sign-in"
-    assert payload["subject"] == "Your Shorts are ready"
+    assert payload["subject"] == "1 new Short is ready"
 
 
 def test_click_tokens_are_random_and_contain_no_recipient_data():
@@ -411,9 +424,9 @@ def test_click_tokens_are_random_and_contain_no_recipient_data():
     [
         (["published", "published"], "They're already live on your channel."),
         (["scheduled", "scheduled"], "No action needed. They'll go out on your channel on the scheduled dates."),
-        (["published", "scheduled", "scheduled"], "1 are already live, and the other 2 will go out on the scheduled dates."),
+        (["published", "scheduled", "scheduled"], "1 is already live, and the other 2 will go out on the scheduled dates."),
         (["unscheduled", "scheduled"], "No action needed. We'll schedule them on your channel shortly."),
-        (["published", "unscheduled"], "1 are already live. No action needed. We'll schedule the unscheduled Shorts on your channel shortly."),
+        (["published", "unscheduled"], "1 is already live. No action needed. We'll schedule the unscheduled Shorts on your channel shortly."),
     ],
 )
 def test_connected_delivery_sentence_matches_reality(states, expected):

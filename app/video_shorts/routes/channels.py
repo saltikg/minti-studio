@@ -38,6 +38,7 @@ from app.video_shorts.services.free_tool_analytics import (
 )
 from app.video_shorts.services.user_preferences import load_user_bool_preference, save_user_bool_preference
 from app.video_shorts.services.youtube_oauth import resolve_stored_token_owner_brand
+from app.video_shorts.services.youtube_token_store import get_youtube_connection
 from app.video_shorts.youtube_api import extract_video_id
 from app.video_shorts.services.video_deletion import (
     VideoDeletionConflict,
@@ -905,6 +906,42 @@ def my_videos_page():
     )
 
 
+MY_VIDEOS_NEXT_STEP_EVENTS = {
+    "welcome_card_view",
+    "welcome_card_dismiss",
+    "yt_banner_view",
+    "yt_banner_click",
+}
+
+
+def _my_videos_next_step_visibility(
+    *, is_autopilot: bool, is_pending_autopilot_lead: bool,
+    has_password: bool, has_google_login: bool, youtube_connected: bool,
+    is_direct_customer_view: bool = True,
+) -> tuple[bool, bool]:
+    autopilot_context = bool(is_autopilot or is_pending_autopilot_lead)
+    show_welcome = bool(
+        is_direct_customer_view and autopilot_context and not has_password and not has_google_login
+    )
+    show_youtube = bool(is_direct_customer_view and autopilot_context and not youtube_connected)
+    return show_welcome, show_youtube
+
+
+@video_shorts_bp.route("/my-videos/next-step-event", methods=["POST"])
+def my_videos_next_step_event():
+    current_user = getattr(g, "vs_current_user", None)
+    if not current_user:
+        return jsonify(ok=False), 401
+    if is_obvious_bot_request():
+        return ("", 204)
+    payload = request.get_json(silent=True) or {}
+    event_name = str(payload.get("event_name") or "").strip().lower()
+    if event_name not in MY_VIDEOS_NEXT_STEP_EVENTS:
+        return jsonify(ok=False), 400
+    track_event(current_user["id"], event_name, metadata={"source": "my_videos"})
+    return ("", 204)
+
+
 def _my_videos_lead_source_visibility_clause(conn) -> str:
     """Keep discovery sources hidden until their lead converts or says YES."""
     if getattr(conn, "backend_name", "") == "postgres":
@@ -1102,6 +1139,27 @@ def render_my_videos_page_for_user(
         and not is_autopilot
     )
     show_autopilot_framing = is_autopilot or is_pending_autopilot_lead
+    is_direct_customer_view = item_url_builder is None and not (extra_context or {}).get("show_customer_notify")
+    credential_row = conn.execute(
+        "SELECT password_hash, google_sub FROM shorts_users WHERE CAST(id AS VARCHAR) = CAST(? AS VARCHAR) LIMIT 1",
+        [current_user["id"]],
+    ).fetchone()
+    has_password = bool(credential_row and str(credential_row[0] or "").strip())
+    has_google_login = bool(credential_row and str(credential_row[1] or "").strip())
+    youtube_connection = (
+        get_youtube_connection(str(current_user["id"]), str(brand_id))
+        if is_direct_customer_view and show_autopilot_framing and brand_id
+        else None
+    )
+    youtube_connected = bool(youtube_connection and not youtube_connection.get("reauth_required"))
+    show_welcome_card, show_youtube_connect_banner = _my_videos_next_step_visibility(
+        is_autopilot=is_autopilot,
+        is_pending_autopilot_lead=is_pending_autopilot_lead,
+        has_password=has_password,
+        has_google_login=has_google_login,
+        youtube_connected=youtube_connected or not bool(brand_id),
+        is_direct_customer_view=is_direct_customer_view,
+    )
     is_new_autopilot_customer = False
     autopilot_has_shorts = False
     recent_shorts = []
@@ -1230,6 +1288,19 @@ def render_my_videos_page_for_user(
         show_autopilot_framing=show_autopilot_framing,
         is_new_autopilot_customer=is_new_autopilot_customer,
         autopilot_has_shorts=autopilot_has_shorts,
+        show_welcome_card=show_welcome_card,
+        welcome_password_url=url_for("video_shorts_bp.set_welcome_card_password"),
+        welcome_google_url=url_for(
+            "video_shorts_bp.google_login",
+            link="welcome_card",
+            next=url_for("video_shorts_bp.my_videos_page"),
+        ),
+        show_youtube_connect_banner=show_youtube_connect_banner,
+        youtube_connect_url=url_for(
+            "video_shorts_bp.youtube_authorize",
+            next="/autopilot-connect/complete",
+        ),
+        my_videos_next_step_event_url=url_for("video_shorts_bp.my_videos_next_step_event"),
         recent_shorts=recent_shorts,
         recent_shorts_has_more=recent_shorts_has_more,
         recent_shorts_page_size=RECENT_SHORTS_PAGE_SIZE,

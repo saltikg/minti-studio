@@ -232,9 +232,12 @@ def connected_delivery_sentence(items: Iterable[Dict[str, Any]]) -> str:
     if total and scheduled_count == total:
         return "No action needed. They'll go out on your channel on the scheduled dates."
     if not unscheduled_count and live_count and scheduled_count:
-        return f"{live_count} are already live, and the other {scheduled_count} will go out on the scheduled dates."
+        live_verb = "is" if live_count == 1 else "are"
+        other_label = "the other" if scheduled_count == 1 else f"the other {scheduled_count}"
+        return f"{live_count} {live_verb} already live, and {other_label} will go out on the scheduled dates."
     if unscheduled_count and live_count:
-        return f"{live_count} are already live. No action needed. We'll schedule the unscheduled Shorts on your channel shortly."
+        live_verb = "is" if live_count == 1 else "are"
+        return f"{live_count} {live_verb} already live. No action needed. We'll schedule the unscheduled Shorts on your channel shortly."
     return "No action needed. We'll schedule them on your channel shortly."
 
 
@@ -331,10 +334,14 @@ def build_customer_shorts_email(
         for item in short_titles
     ]
     count = len(items)
+    short_count_label = f"{count} {'Short' if count == 1 else 'Shorts'}"
     note = normalize_personal_note(personal_note)
     greeting_name = _clean(first_name) or "there"
     clean_video_title = shorten_video_title_for_email(video_title)
-    subject = "Your Shorts are ready" if is_new_user else f"{count} new Shorts are ready"
+    if count == 1:
+        subject = "1 new Short is ready"
+    else:
+        subject = "Your Shorts are ready" if is_new_user else f"{count} new Shorts are ready"
     connection_copy = (
         connected_delivery_sentence(items)
         if youtube_connected
@@ -358,7 +365,7 @@ def build_customer_shorts_email(
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f7f8"><tr><td style="padding:24px 12px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px"><tr><td style="padding:28px 24px;font-size:16px;line-height:1.55">
 <p style="margin:0 0 18px">Hi {html.escape(greeting_name)},</p>
-<p style="margin:0 0 24px">Your video &quot;{html.escape(clean_video_title)}&quot; is now {count} Shorts, and your Minti Studio account is ready.</p>
+<p style="margin:0 0 24px">Your video &quot;{html.escape(clean_video_title)}&quot; is now {short_count_label}, and your Minti Studio account is ready.</p>
 <p style="margin:0 0 18px"><a href="{html.escape(tracking_url, quote=True)}" style="display:inline-block;background:#14b8a6;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 18px;border-radius:8px">See your Shorts</a></p>
 <p style="margin:0 0 18px">One click signs you in. No password needed.</p>
 <p style="margin:0 0 8px">From there you can:</p>
@@ -371,7 +378,7 @@ def build_customer_shorts_email(
 </body></html>"""
         note_text = f"\n\n{note}" if note else ""
         text = (
-            f"Hi {greeting_name},\n\nYour video \"{clean_video_title}\" is now {count} Shorts, and your Minti Studio account is ready.\n\n"
+            f"Hi {greeting_name},\n\nYour video \"{clean_video_title}\" is now {short_count_label}, and your Minti Studio account is ready.\n\n"
             f"See your Shorts: {tracking_url}\n\nOne click signs you in. No password needed.\n\nFrom there you can:\n"
             "• Watch and download your Shorts\n• Connect YouTube, and we'll post them for you\n\n"
             f"{weekly_copy}\n\nNext time, sign in with Google or set a password from your account."
@@ -388,7 +395,7 @@ def build_customer_shorts_email(
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f7f8"><tr><td style="padding:24px 12px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px"><tr><td style="padding:28px 24px;font-size:16px;line-height:1.55">
 <p style="margin:0 0 18px">Hi {html.escape(greeting_name)},</p>
-<p style="margin:0 0 10px">Your video is now {count} Shorts:</p>
+<p style="margin:0 0 10px">Your video is now {short_count_label}:</p>
 <div style="margin:0 0 20px;padding:8px 0 8px 14px;border-left:3px solid #cbd5e1;color:#334155"><strong>{html.escape(clean_video_title)}</strong></div>
 <p style="margin:0 0 24px">{html.escape(connection_copy)}</p>
 <p style="margin:0 0 24px"><a href="{html.escape(tracking_url, quote=True)}" style="display:inline-block;background:#14b8a6;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 18px;border-radius:8px">See your Shorts</a></p>
@@ -404,7 +411,7 @@ def build_customer_shorts_email(
     connect_text = f"\nConnect YouTube: {connect_url}" if not youtube_connected and connect_url else ""
     text = (
         f"Hi {greeting_name},\n\n"
-        f"Your video is now {count} Shorts:\n\n"
+        f"Your video is now {short_count_label}:\n\n"
         f"{clean_video_title}\n\n"
         f"{connection_copy}\n\nSee your Shorts: {tracking_url}{connect_text}\n\n{weekly_copy}{niche_text}"
         f"{note_text}\n\n— The Minti Studio team"
