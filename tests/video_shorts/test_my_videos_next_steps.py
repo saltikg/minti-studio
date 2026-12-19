@@ -209,6 +209,9 @@ def test_my_videos_template_uses_small_modal_not_large_cards():
     assert "Ready for us to post these?" not in source
     assert "Create a password to come back to your Shorts anytime." in source
     assert "mv-password-modal-panel" in source
+    assert "mv-password-modal-backdrop { position: absolute; inset: 0; z-index: 0;" in source
+    assert "mv-password-modal-title" in source
+    assert "text-transform: none;" in source
     assert "align-items: end" in source
     assert "window.setTimeout(() => openPasswordModal('modal'), 1000)" in source
 

@@ -61,14 +61,26 @@
   }
   .mv-password-modal[hidden] { display: none; }
   .mv-password-modal { position: fixed; inset: 0; z-index: 1080; display: grid; place-items: center; padding: 18px; }
-  .mv-password-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .mv-password-modal-backdrop { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; }
   .mv-password-modal-panel {
     position: relative;
+    z-index: 1;
     width: min(360px, 100%);
+    opacity: 1;
+    filter: none;
   }
-  .mv-password-modal-panel .vs-modal-header { padding: 18px 20px 12px; }
+  .mv-password-modal-panel .vs-modal-header { position: relative; padding: 18px 52px 12px 20px; }
+  .mv-password-modal-panel .btn-close { position: absolute; top: 14px; right: 14px; margin: 0; }
+  .mv-password-modal-title {
+    color: #fafafa;
+    font-size: 1.375rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: normal;
+    text-transform: none;
+  }
   .mv-password-modal-panel .vs-modal-body { padding: 6px 20px 20px; }
-  .mv-password-modal-panel .vs-modal-meta { margin: 0 0 16px; font-size: 0.93rem; }
+  .mv-password-modal-panel .vs-modal-meta { margin: 0 0 16px; color: var(--text-2); font-size: 0.93rem; }
   .mv-password-input-wrap { position: relative; }
   .mv-password-input-wrap .vs-input { padding-right: 42px; }
   .mv-password-eye { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); border: 0; background: transparent; color: var(--text-2); padding: 5px; }
@@ -79,7 +91,7 @@
   .mv-google-button { justify-content: center; width: 100%; min-height: 43px; background: transparent; border-color: rgba(255, 255, 255, 0.28); color: var(--text-1); }
   .mv-google-button:hover { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.42); color: #fff; }
   .mv-google-logo { width: 18px; height: 18px; flex: 0 0 18px; }
-  .mv-password-skip { display: block; margin: 12px auto 0; border: 0; background: transparent; color: var(--text-2); text-decoration: none; }
+  .mv-password-skip { display: block; margin: 12px auto 0; border: 0; background: transparent; color: rgba(255, 255, 255, 0.74); text-decoration: none; }
   .mv-password-skip:hover { color: var(--text-1); text-decoration: underline; text-underline-offset: 3px; }
   .mv-password-toast { position: fixed; z-index: 1090; right: 20px; bottom: 20px; padding: 10px 14px; border-radius: 10px; background: #172033; color: #fff; box-shadow: 0 12px 30px rgba(15,23,42,.24); }
   .mv-password-toast[hidden] { display: none; }
@@ -1289,7 +1301,7 @@
       <div class="modal-backdrop fade show mv-password-modal-backdrop" data-password-modal-close></div>
       <section class="modal-content vs-modal mv-password-modal-panel" role="dialog" aria-modal="true" aria-labelledby="mv-password-title">
         <div class="modal-header vs-modal-header">
-          <h2 class="modal-title vs-modal-title" id="mv-password-title">{% if password_modal_first_name %}Welcome, {{ password_modal_first_name }}{% else %}Welcome{% endif %}</h2>
+          <h2 class="modal-title mv-password-modal-title" id="mv-password-title">{% if password_modal_first_name %}Welcome, {{ password_modal_first_name }}{% else %}Welcome{% endif %}</h2>
           <button type="button" class="btn-close" aria-label="Close" data-password-modal-close></button>
         </div>
         <div class="modal-body vs-modal-body">
