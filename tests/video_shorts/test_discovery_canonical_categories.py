@@ -65,6 +65,8 @@ def test_content_classifier_uses_active_taxonomy_maps_aliases_and_does_not_send_
     assert "Dental & oral health" in prompt
     assert "Psychiatry & mental health" in prompt
     assert "commercial_or_org" in prompt
+    assert "A named individual is false" in prompt
+    assert "book, course" in prompt
 
 
 def test_duplicate_taxonomy_labels_normalize_to_main_names():

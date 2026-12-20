@@ -27,7 +27,7 @@ from app.video_shorts.services.discovery_canonical_categories import (
 from app.video_shorts.services.discovery_email_priority import refresh_enrichment_priorities
 
 
-def _load_ready_pool() -> list[dict]:
+def _load_ready_pool(*, refresh: bool = False) -> list[dict]:
     conn = get_db_readonly()
     try:
         rows = conn.execute(
@@ -39,13 +39,14 @@ def _load_ready_pool() -> list[dict]:
               AND COALESCE(CAST(d.autopilot_lead_id AS VARCHAR), '') = ''
               AND COALESCE(d.status, '') NOT IN ('already_lead', 'dismissed')
               AND COALESCE(d.is_blocklisted, false) = false
-              AND COALESCE(NULLIF(d.content_category, ''), '') = ''
+              AND (? OR COALESCE(NULLIF(d.content_category, ''), '') = '')
               AND NOT EXISTS (
                   SELECT 1 FROM autopilot_leads al
                   WHERE al.youtube_channel_id = d.youtube_channel_id
               )
             ORDER BY d.id
-            """
+            """,
+            [bool(refresh)],
         ).fetchall()
     finally:
         conn.close()
@@ -67,6 +68,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--batch-size", type=int, default=20)
     parser.add_argument("--budget-usd", type=float, default=1.0)
+    parser.add_argument("--refresh", action="store_true", help="Reclassify the current ready pool even when already classified.")
     args = parser.parse_args()
     if not _openai_client:
         raise RuntimeError("OPENAI_API_KEY is not configured")
@@ -77,7 +79,7 @@ def main() -> int:
         conn.commit()
     finally:
         conn.close()
-    leads = _load_ready_pool()
+    leads = _load_ready_pool(refresh=args.refresh)
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     summary = {
         "eligible": len(leads),
