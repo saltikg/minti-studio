@@ -47,7 +47,11 @@ class WhisperXAligner(Aligner):
             [python, str(runner), engine, str(audio_path), language or "en"], input=text,
             capture_output=True, text=True, check=True,
         )
-        payload = json.loads(proc.stdout)
+        marker = "WORD_TIMING_JSON="
+        payload_line = next((line[len(marker):] for line in reversed(proc.stdout.splitlines()) if line.startswith(marker)), "")
+        if not payload_line:
+            raise RuntimeError(f"{engine} returned no alignment payload: {proc.stderr[-2000:]}")
+        payload = json.loads(payload_line)
         self.last_metrics = payload.get("metrics") or {}
         return _aligned_words(payload.get("words") or [])
 

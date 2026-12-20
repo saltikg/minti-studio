@@ -152,6 +152,8 @@ def execute_run(payload: dict[str, Any]) -> dict[str, Any]:
         if not video:
             raise RuntimeError("Lab source video disappeared")
         clips = selected_clips(conn, video)
+        conn.close()
+        conn = None
         source_path, is_temp = _resolve_source_video(video["video_id"], video_pk=video["video_pk"])
         if not source_path:
             raise RuntimeError("Source media is not available in storage")
@@ -166,16 +168,24 @@ def execute_run(payload: dict[str, Any]) -> dict[str, Any]:
             rw = [word for word in right.words if word.end >= clip["start"] and word.start <= clip["end"]]
             result_clips.append({**clip, "left_words": [word.__dict__ for word in lw], "right_words": [word.__dict__ for word in rw], "metrics": compare_words(lw, rw, clip)})
         result = {"left": left.to_dict(), "right": right.to_dict(), "clips": result_clips, "aligner": aligner}
+        conn = get_db()
         conn.execute("UPDATE transcription_lab_runs SET status='done',result_json=?,finished_at=CURRENT_TIMESTAMP,error=NULL WHERE id=?", [_json_value(result), run_id])
         conn.commit()
         return {"run_id": run_id, "clip_count": len(result_clips)}
     except Exception as exc:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        conn = get_db()
         conn.execute("UPDATE transcription_lab_runs SET status='failed',error=?,finished_at=CURRENT_TIMESTAMP WHERE id=?", [str(exc), run_id])
         conn.commit()
         raise
     finally:
         _cleanup_resolved_source_video(source_path, is_temp)
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def compare_words(left: list[Any], right: list[Any], clip: dict[str, Any]) -> dict[str, float]:

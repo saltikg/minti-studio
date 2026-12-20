@@ -41,14 +41,14 @@ def main() -> None:
     text = sys.stdin.read()
     started, cpu_started = time.monotonic(), time.process_time()
     words = mms_align(audio_path, text, language) if engine == "mms_ctc" else whisperx_align(audio_path, text, language)
-    print(json.dumps({
+    print("WORD_TIMING_JSON=" + json.dumps({
         "words": words,
         "metrics": {
             "runtime_seconds": time.monotonic() - started,
             "cpu_seconds": time.process_time() - cpu_started,
             "peak_ram_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         },
-    }, ensure_ascii=False))
+    }, ensure_ascii=False, default=float))
 
 
 if __name__ == "__main__":
