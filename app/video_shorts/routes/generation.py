@@ -86,6 +86,8 @@ from app.video_shorts.config import (
     DEFAULT_TITLE_MARGIN,
     DESIGN_GEOMETRY,
     DESIGN_POSITION_LIMITS,
+    DEMO_MAX_CLIPS,
+    DEMO_SOURCE_MAX_MINUTES,
     clamp_design_position,
     resolve_caption_anchor_margin,
     DEFAULT_SUBTITLE_TEXT_COLOR,
@@ -8993,6 +8995,7 @@ def _plan_entries_with_selection(
     video_pk=None,
     owner_user_id: Any,
     brand_id: Any,
+    limit: int = 5,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     entries = _load_plan_entries(
         video_id,
@@ -9004,8 +9007,8 @@ def _plan_entries_with_selection(
         selected = _select_lead_generation_entries(
             entries,
             min_score=DISCOVERY_LEAD_GENERATION_MIN_SCORE,
-            limit=5,
-            fallback_limit=3,
+            limit=max(1, int(limit)),
+            fallback_limit=min(3, max(1, int(limit))),
         )
         _write_plan_entries(
             video_id,
@@ -9016,6 +9019,14 @@ def _plan_entries_with_selection(
         )
         return entries, selected
     return entries, []
+
+
+def _discovery_demo_plan_options() -> Dict[str, int]:
+    return {
+        "suggestion_limit": DEMO_MAX_CLIPS,
+        "target_clip_count": DEMO_MAX_CLIPS,
+        "max_source_seconds": DEMO_SOURCE_MAX_MINUTES * 60,
+    }
 
 
 def process_new_lead_autodownload(*, limit: int = 1) -> bool:
@@ -9562,6 +9573,7 @@ def process_downloaded_lead_autoplan(*, limit: int = 1, timeout_seconds: int = A
             video_pk=video_pk,
             owner_user_id=owner_user_id,
             brand_id=brand_id,
+            limit=DEMO_MAX_CLIPS,
         )
         if entries:
             conn_existing = get_db()
@@ -9576,8 +9588,8 @@ def process_downloaded_lead_autoplan(*, limit: int = 1, timeout_seconds: int = A
                     "selected": _summarize_selected_plan_entries(selected),
                     "selection_rule": {
                         "min_score": DISCOVERY_LEAD_GENERATION_MIN_SCORE,
-                        "limit": 5,
-                        "fallback_limit": 3,
+                        "limit": DEMO_MAX_CLIPS,
+                        "fallback_limit": min(3, DEMO_MAX_CLIPS),
                     },
                 }
                 if selected:
@@ -9637,6 +9649,7 @@ def process_downloaded_lead_autoplan(*, limit: int = 1, timeout_seconds: int = A
                 {},
                 owner_user_id=owner_user_id,
                 brand_id=brand_id,
+                **_discovery_demo_plan_options(),
             )
             planned_count += 1
             processed_any = True
@@ -35464,6 +35477,8 @@ def _generate_clip_plan_for_video(
     brand_id: Any = None,
     preloaded_video_info: Optional[Tuple[str, str, Optional[float], str, List[Dict[str, Any]]]] = None,
     suggestion_limit: Optional[int] = None,
+    target_clip_count: Optional[int] = None,
+    max_source_seconds: Optional[float] = None,
 ) -> Dict[str, Any]:
     def _emit(stage: str, message: str, **extra: Any) -> None:
         if not progress_cb:
@@ -35517,6 +35532,12 @@ def _generate_clip_plan_for_video(
             computed_duration = int(last)
         except Exception:
             computed_duration = 0
+    if max_source_seconds is not None:
+        computed_duration = min(computed_duration or int(max_source_seconds), int(max_source_seconds))
+        segments = [
+            segment for segment in segments
+            if float(segment.get("start") or 0.0) < float(max_source_seconds)
+        ]
 
     transcript_language = _resolve_video_language(segments, transcript_text or "")
     requested_language = _normalize_title_prompt_language(form_data.get("language"))
@@ -35553,6 +35574,7 @@ def _generate_clip_plan_for_video(
                 focus_categories=focus_categories,
                 language=plan_language,
                 video_title=_video_title,
+                target_clip_count=target_clip_count,
                 existing_ranges=_clip_plan_existing_ranges_for_ai_suggestions(existing_plan_entries),
             )
             if not clip_plan:
@@ -35576,6 +35598,7 @@ def _generate_clip_plan_for_video(
                 _openai_client,
                 OPENAI_MODEL,
                 debug=debug_flag,
+                target_clip_count=target_clip_count,
                 plan_focus=plan_focus,
                 focus_categories=focus_categories,
                 language=plan_language,

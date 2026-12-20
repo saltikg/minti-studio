@@ -37,6 +37,7 @@ from app.video_shorts.config import (
     DISCOVERY_IDLE_DISK_USAGE_PCT_MAX,
     DISCOVERY_TEMP_JANITOR_INTERVAL_SECONDS,
     DISCOVERY_TEMP_JANITOR_MAX_AGE_SECONDS,
+    DEMO_SOURCE_MAX_MINUTES,
     ORPHAN_PROCESS_JANITOR_INTERVAL_SECONDS,
     ORPHAN_PROCESS_JANITOR_MAX_AGE_SECONDS,
     DISCOVERY_NIGHT_END_HOUR_PT,
@@ -1286,6 +1287,7 @@ def _download_youtube_video(
     *,
     progress_cb=None,
     prefer_1440p: bool = False,
+    section_end_seconds: Optional[float] = None,
 ) -> Path:
     if yt_dlp is None:
         raise PermanentRenderJobError("yt_dlp is not installed on the worker.")
@@ -1380,6 +1382,11 @@ def _download_youtube_video(
         },
         "js_runtimes": {"node": {}},
     }
+    if section_end_seconds is not None and float(section_end_seconds) > 0:
+        from yt_dlp.utils import download_range_func
+
+        opts["download_ranges"] = download_range_func(None, [(0, float(section_end_seconds))])
+        opts["force_keyframes_at_cuts"] = True
 
     if proxy_url:
         session_id = secrets.token_hex(4)          # her indirmede yeni IP
@@ -1402,6 +1409,63 @@ def _download_youtube_video(
     except Exception:
         shutil.rmtree(work_dir, ignore_errors=True)
         raise
+
+
+def _demo_download_section_seconds(job_origin: str, duration_seconds: Any) -> Optional[float]:
+    if str(job_origin or "").strip() != "discovery_demo":
+        return None
+    try:
+        duration = float(duration_seconds or 0)
+    except (TypeError, ValueError):
+        return None
+    limit_seconds = float(DEMO_SOURCE_MAX_MINUTES * 60)
+    return limit_seconds if duration > limit_seconds else None
+
+
+def _download_youtube_video_for_ingest(
+    app,
+    video_url: str,
+    video_id: str,
+    *,
+    progress_cb=None,
+    prefer_1440p: bool = False,
+    demo_section_seconds: Optional[float] = None,
+) -> tuple[Path, bool, bool]:
+    try:
+        path = _download_youtube_video(
+            video_url,
+            video_id,
+            progress_cb=progress_cb,
+            prefer_1440p=prefer_1440p,
+            section_end_seconds=demo_section_seconds,
+        )
+    except Exception:
+        if demo_section_seconds is None:
+            raise
+        app.logger.warning(
+            "Demo partial download failed; falling back to full source video_id=%s max_seconds=%s",
+            video_id,
+            int(demo_section_seconds),
+            exc_info=True,
+        )
+        return (
+            _download_youtube_video(
+                video_url,
+                video_id,
+                progress_cb=progress_cb,
+                prefer_1440p=prefer_1440p,
+            ),
+            False,
+            True,
+        )
+    if demo_section_seconds is not None:
+        app.logger.info(
+            "Demo partial download completed video_id=%s max_seconds=%s",
+            video_id,
+            int(demo_section_seconds),
+        )
+        return path, True, False
+    return path, False, False
 
 
 def _log_exit_ip(proxy_url: str, video_id: str) -> None:
@@ -1838,6 +1902,9 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
     source_key = next((f"videos/{video_id}{suffix}" for suffix in tenant_media.SOURCE_VIDEO_SUFFIXES
                        if storage.exists(f"videos/{video_id}{suffix}")), None)
     replace_existing_source = False
+    demo_section_seconds = _demo_download_section_seconds(job_origin, duration_seconds)
+    demo_partial_fallback = False
+    demo_partial_download_used = False
     if source_key:
         local_path = storage.download_to_temp(source_key)
         if getattr(storage, "backend_name", "local") == "local":
@@ -1864,11 +1931,13 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
                 extra=progress,
             )
 
-        local_path = _download_youtube_video(
+        local_path, demo_partial_download_used, demo_partial_fallback = _download_youtube_video_for_ingest(
+            app,
             video_url,
             video_id,
             progress_cb=_record_download_progress,
             prefer_1440p=prefer_1440p,
+            demo_section_seconds=demo_section_seconds,
         )
     try:
         try:
@@ -2065,6 +2134,9 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             "clip_title": clip_title,
             "excerpt": excerpt,
             "source_url": build_storage_reference(source_key),
+            "demo_source_max_seconds": int(demo_section_seconds) if demo_section_seconds else None,
+            "demo_partial_download_used": demo_partial_download_used,
+            "demo_partial_download_fallback": demo_partial_fallback,
         }
         _set_quick_session_state(
             session_id,
