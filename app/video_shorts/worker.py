@@ -1431,33 +1431,46 @@ def _download_youtube_video_for_ingest(
     prefer_1440p: bool = False,
     demo_section_seconds: Optional[float] = None,
 ) -> tuple[Path, bool, bool]:
-    try:
-        path = _download_youtube_video(
-            video_url,
-            video_id,
-            progress_cb=progress_cb,
-            prefer_1440p=prefer_1440p,
-            section_end_seconds=demo_section_seconds,
-        )
-    except Exception:
-        if demo_section_seconds is None:
-            raise
-        app.logger.warning(
-            "Demo partial download failed; falling back to full source video_id=%s max_seconds=%s",
-            video_id,
-            int(demo_section_seconds),
-            exc_info=True,
-        )
-        return (
-            _download_youtube_video(
+    partial_attempts = 2 if demo_section_seconds is not None else 1
+    for attempt in range(1, partial_attempts + 1):
+        try:
+            path = _download_youtube_video(
                 video_url,
                 video_id,
                 progress_cb=progress_cb,
                 prefer_1440p=prefer_1440p,
-            ),
-            False,
-            True,
-        )
+                section_end_seconds=demo_section_seconds,
+            )
+            break
+        except Exception:
+            if demo_section_seconds is None:
+                raise
+            if attempt < partial_attempts:
+                app.logger.warning(
+                    "Demo partial download failed; retrying with a fresh proxy session "
+                    "video_id=%s max_seconds=%s attempt=%s/%s",
+                    video_id,
+                    int(demo_section_seconds),
+                    attempt,
+                    partial_attempts,
+                )
+                continue
+            app.logger.warning(
+                "Demo partial download failed; falling back to full source video_id=%s max_seconds=%s",
+                video_id,
+                int(demo_section_seconds),
+                exc_info=True,
+            )
+            return (
+                _download_youtube_video(
+                    video_url,
+                    video_id,
+                    progress_cb=progress_cb,
+                    prefer_1440p=prefer_1440p,
+                ),
+                False,
+                True,
+            )
     if demo_section_seconds is not None:
         app.logger.info(
             "Demo partial download completed video_id=%s max_seconds=%s",

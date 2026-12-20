@@ -74,7 +74,7 @@ def test_demo_partial_failure_falls_back_to_full_download(monkeypatch, tmp_path)
     )
 
     assert path == full_path
-    assert calls == [900, None]
+    assert calls == [900, 900, None]
     assert partial_used is False
     assert fallback_used is True
 
