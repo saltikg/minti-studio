@@ -173,8 +173,13 @@ def classify_discovery_channel_categories(
         "membership, coaching, university employment, or other paid services. Do not treat the words official, practice, "
         "founder, or clinic in a solo creator's bio as sufficient. Mark true only when the channel's primary identity is "
         "the product/device brand, clinic or treatment center, multi-person practice/team, institution, or media company. "
+        "First choose commercial_basis: individual_educator, product_brand, clinic_team, organization, or media_brand. "
+        "A doctor, therapist, lawyer, coach, or other named professional offering their own services is individual_educator, "
+        "including when they work at or own a solo practice. clinic_team requires the channel itself to represent a clinic, "
+        "treatment center, or multi-person practice rather than a named person's educational channel. "
         "Return strict JSON only as {\"assignments\":[{\"id\":\"...\",\"category\":\"...\","
         "\"reason\":\"one short sentence\",\"commercial_or_org\":true|false,"
+        "\"commercial_basis\":\"individual_educator|product_brand|clinic_team|organization|media_brand\","
         "\"commercial_reason\":\"one short sentence or empty\"}]}\n\n"
         f"Allowed categories: {json.dumps(allowed)}\n"
         f"Channels: {json.dumps(inputs, ensure_ascii=False)}"
@@ -207,6 +212,9 @@ def classify_discovery_channel_categories(
         commercial_or_org = item.get("commercial_or_org")
         if not isinstance(commercial_or_org, bool):
             continue
+        commercial_basis = str(item.get("commercial_basis") or "").strip()
+        if commercial_basis in {"individual_educator", "product_brand", "clinic_team", "organization", "media_brand"}:
+            commercial_or_org = commercial_basis != "individual_educator"
         commercial_reason = " ".join(str(item.get("commercial_reason") or "").split())[:500]
         if commercial_or_org and not commercial_reason:
             continue

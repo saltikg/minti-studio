@@ -65,8 +65,33 @@ def test_content_classifier_uses_active_taxonomy_maps_aliases_and_does_not_send_
     assert "Dental & oral health" in prompt
     assert "Psychiatry & mental health" in prompt
     assert "commercial_or_org" in prompt
+    assert "commercial_basis" in prompt
     assert "A named individual is false" in prompt
     assert "book, course" in prompt
+
+
+def test_individual_educator_basis_cannot_be_marked_commercial():
+    completions = _Completions()
+    completions.create = lambda **kwargs: SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=json.dumps({"assignments": [{
+            "id": "21",
+            "category": "Dermatology & skin",
+            "reason": "A physician teaches skin care.",
+            "commercial_or_org": True,
+            "commercial_basis": "individual_educator",
+            "commercial_reason": "The physician owns a private practice.",
+        }]})),
+    )])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    result = classify_discovery_channel_categories(
+        client,
+        model="test-model",
+        channels=[{"id": 21, "channel_title": "Dr Skin", "channel_description": "Educational videos"}],
+        categories=["Dermatology & skin"],
+    )
+
+    assert result["21"]["commercial_or_org"] is False
 
 
 def test_duplicate_taxonomy_labels_normalize_to_main_names():
