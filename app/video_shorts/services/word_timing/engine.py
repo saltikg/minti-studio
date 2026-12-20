@@ -12,6 +12,13 @@ from .models import Segment, Word, WordTimeline
 from .transcribers import GptTranscribeTranscriber, Transcriber, WhisperOneTranscriber
 
 
+LANGUAGE_CODES = {
+    "english": "en", "hindi": "hi", "spanish": "es", "french": "fr", "german": "de",
+    "italian": "it", "portuguese": "pt", "turkish": "tr", "arabic": "ar", "russian": "ru",
+    "japanese": "ja", "korean": "ko", "chinese": "zh",
+}
+
+
 class WordTimingEngine:
     def __init__(self, transcriber: Transcriber, aligner: Aligner | None = None, *, name: str | None = None):
         self.transcriber, self.aligner = transcriber, aligner
@@ -37,7 +44,7 @@ class WordTimingEngine:
                 part_seconds = audio_duration(part)
                 transcript.audio_seconds = part_seconds
                 transcript.api_cost_usd = (part_seconds / 60.0) * self.transcriber.price_per_minute_usd
-                language = transcript.language or language
+                language = normalize_language(transcript.language or language)
                 words = transcript.words
                 if self.aligner:
                     words = self.aligner.align(part, transcript.text, language or "en")
@@ -66,6 +73,11 @@ def create_engine(name: str, *, client: Any = None, aligner: str | None = None) 
         selected: Aligner = CtcForcedAligner() if aligner == "mms_ctc" else WhisperXAligner()
         return WordTimingEngine(GptTranscribeTranscriber(client), selected, name="gpt_transcribe+align")
     raise ValueError(f"Unknown word timing engine: {name}")
+
+
+def normalize_language(value: str | None) -> str:
+    normalized = str(value or "").strip().lower().replace("_", "-")
+    return LANGUAGE_CODES.get(normalized, normalized.split("-")[0] if len(normalized) > 2 and "-" in normalized else normalized)
 
 
 def _windows(raw: Iterable[Any] | None, duration: float, padding: float) -> list[dict[str, float]]:

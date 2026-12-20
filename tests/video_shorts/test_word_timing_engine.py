@@ -4,7 +4,7 @@ import pytest
 
 from app.video_shorts.services.transcription_lab import compare_words
 from app.video_shorts.services.word_timing import Word
-from app.video_shorts.services.word_timing.engine import _offset_words, _windows, create_engine
+from app.video_shorts.services.word_timing.engine import _offset_words, _windows, create_engine, normalize_language
 from app.video_shorts.services.word_timing.transcribers import GptTranscribeTranscriber, WhisperOneTranscriber
 
 
@@ -62,3 +62,5 @@ def test_factory_default_and_comparison_metrics():
     metrics = compare_words([Word("hello", 1, 2)], [Word("hello", 1.1, 2.2)], {"start": 1, "end": 2})
     assert metrics["wer"] == 0
     assert metrics["word_delta_max_ms"] == pytest.approx(200)
+    assert normalize_language("english") == "en"
+    assert normalize_language("hi-IN") == "hi"
