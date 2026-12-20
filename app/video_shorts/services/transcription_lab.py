@@ -161,7 +161,9 @@ def execute_run(payload: dict[str, Any]) -> dict[str, Any]:
         left = create_engine("whisper1").build(source_path, windows)
         language = (left.language or "").lower()
         aligner = "mms_ctc" if language in {"hi", "hin", "hindi"} else "whisperx"
-        right = create_engine("gpt_transcribe+align", aligner=aligner).build(source_path, windows)
+        right = create_engine("gpt_transcribe+align", aligner=aligner).build(
+            source_path, windows, language_hint=language,
+        )
         result_clips = []
         for clip in clips:
             lw = [word for word in left.words if word.end >= clip["start"] and word.start <= clip["end"]]

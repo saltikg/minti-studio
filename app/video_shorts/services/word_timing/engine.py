@@ -24,14 +24,17 @@ class WordTimingEngine:
         self.transcriber, self.aligner = transcriber, aligner
         self.name = name or transcriber.name
 
-    def build(self, audio_path: str | Path, clip_windows: Iterable[Any] | None = None, padding_s: float = 12) -> WordTimeline:
+    def build(
+        self, audio_path: str | Path, clip_windows: Iterable[Any] | None = None,
+        padding_s: float = 12, *, language_hint: str | None = None,
+    ) -> WordTimeline:
         source = Path(audio_path)
         windows = _windows(clip_windows, audio_duration(source), padding_s)
         all_words: list[Word] = []
         all_segments: list[Segment] = []
         runtime = api_cost = audio_seconds = align_cpu = alignment_peak_ram = 0.0
         peak_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        language = ""
+        language = normalize_language(language_hint)
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="word_timing_") as temp_dir:
             for index, window in enumerate(windows):
