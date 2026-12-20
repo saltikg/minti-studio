@@ -6,8 +6,8 @@ from flask import flash, g, redirect, render_template, request, url_for
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes.auth import require_admin
-from app.video_shorts.routes.generation import _short_public_url
 from app.video_shorts.services.db import get_db
+from app.video_shorts.services.media_access import media_url_for_authorized_asset
 from app.video_shorts.services.transcription_lab import ensure_schema, enqueue_run
 
 
@@ -39,17 +39,27 @@ def admin_transcription_lab():
             SELECT r.id,r.title,r.source_video_id,r.status,r.result_json,r.error,r.created_at,r.finished_at,
                    COALESCE(SUM(CASE WHEN v.verdict='left' THEN 1 ELSE 0 END),0),
                    COALESCE(SUM(CASE WHEN v.verdict='right' THEN 1 ELSE 0 END),0),
-                   COALESCE(SUM(CASE WHEN v.verdict='same' THEN 1 ELSE 0 END),0)
-            FROM transcription_lab_runs r LEFT JOIN transcription_lab_verdicts v ON v.run_id=r.id
-            GROUP BY r.id,r.title,r.source_video_id,r.status,r.result_json,r.error,r.created_at,r.finished_at
+                   COALESCE(SUM(CASE WHEN v.verdict='same' THEN 1 ELSE 0 END),0),
+                   yv.owner_user_id,yv.brand_id
+            FROM transcription_lab_runs r
+            JOIN youtube_videos yv ON yv.id=r.video_pk
+            LEFT JOIN transcription_lab_verdicts v ON v.run_id=r.id
+            WHERE r.source_video_id <> 'GG3DXuooheg'
+            GROUP BY r.id,r.title,r.source_video_id,r.status,r.result_json,r.error,r.created_at,r.finished_at,
+                     yv.owner_user_id,yv.brand_id
             ORDER BY r.created_at DESC LIMIT 50
         """).fetchall()
         runs = []
         metric_rows = []
         for row in rows:
             result = _decoded(row[4]) or {}
+            result_language = str((result.get("left") or {}).get("language") or "").strip().lower()
+            if result_language and result_language not in {"en", "eng", "english"}:
+                continue
             for clip in result.get("clips") or []:
-                clip["media_url"] = _short_public_url(clip.get("clip_filename") or "")
+                clip["media_url"] = media_url_for_authorized_asset(
+                    clip.get("clip_filename") or "", row[11], row[12]
+                )
             runs.append({"id":row[0],"title":row[1],"video_id":row[2],"status":row[3],"result":result,"error":row[5],"created_at":row[6],"finished_at":row[7],"left_count":row[8],"right_count":row[9],"same_count":row[10]})
             if str(row[3] or "").lower() == "done":
                 metric_rows.extend([clip.get("metrics") or {} for clip in result.get("clips") or []])

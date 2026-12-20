@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from app.video_shorts.services.brands import get_brand_language_settings, normalize_spoken_language
 from app.video_shorts.services.db import get_db, get_db_readonly
 from app.video_shorts.services.media_utils import _cleanup_resolved_source_video, _resolve_source_video
 from app.video_shorts.services.render_jobs import enqueue_worker_job
@@ -109,6 +110,15 @@ def enqueue_run(source: str, created_by: str) -> dict[str, Any]:
         video = resolve_video(conn, source)
         if not video:
             raise ValueError("No already-ingested video matched that input")
+        configured_language = get_brand_language_settings(conn, video.get("brand_id"))["spoken_language"]
+        transcript_row = conn.execute(
+            "SELECT detected_language FROM youtube_transcripts WHERE video_id=? LIMIT 1",
+            [video["video_id"]],
+        ).fetchone()
+        detected_language = normalize_spoken_language(transcript_row[0] if transcript_row else None)
+        known_language = detected_language if detected_language != "auto" else configured_language
+        if known_language not in {"auto", "en"}:
+            raise ValueError("Transcription Lab is English-only for now")
         clips = selected_clips(conn, video)
         if not clips:
             raise ValueError("That video has no selected/rendered clips")
@@ -160,7 +170,9 @@ def execute_run(payload: dict[str, Any]) -> dict[str, Any]:
         windows = [{"start": clip["start"], "end": clip["end"]} for clip in clips]
         left = create_engine("whisper1").build(source_path, windows)
         language = (left.language or "").lower()
-        aligner = "mms_ctc" if language in {"hi", "hin", "hindi"} else "whisperx"
+        if language not in {"en", "eng", "english"}:
+            raise RuntimeError(f"Transcription Lab is English-only; detected {language or 'unknown'}")
+        aligner = "whisperx"
         right = create_engine("gpt_transcribe+align", aligner=aligner).build(
             source_path, windows, language_hint=language,
         )
