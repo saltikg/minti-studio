@@ -51,7 +51,8 @@ def admin_transcription_lab():
             for clip in result.get("clips") or []:
                 clip["media_url"] = _short_public_url(clip.get("clip_filename") or "")
             runs.append({"id":row[0],"title":row[1],"video_id":row[2],"status":row[3],"result":result,"error":row[5],"created_at":row[6],"finished_at":row[7],"left_count":row[8],"right_count":row[9],"same_count":row[10]})
-            metric_rows.extend([clip.get("metrics") or {} for clip in result.get("clips") or []])
+            if str(row[3] or "").lower() == "done":
+                metric_rows.extend([clip.get("metrics") or {} for clip in result.get("clips") or []])
         metric_keys = ("wer", "word_delta_mean_ms", "word_delta_p95_ms", "word_delta_max_ms", "snap_start_delta_ms", "snap_end_delta_ms")
         averages = {key: sum(float(row.get(key) or 0) for row in metric_rows) / max(1, len(metric_rows)) for key in metric_keys}
         conn.commit()
