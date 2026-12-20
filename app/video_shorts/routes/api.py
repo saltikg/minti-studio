@@ -50,6 +50,13 @@ from app.video_shorts.services.discovery_blocklist import (
 )
 from app.video_shorts.services.discovery_keyword_metrics import ensure_discovery_keyword_unique_results
 from app.video_shorts.services.discovery_email_priority import mark_blocked_enrichment
+from app.video_shorts.services.discovery_canonical_categories import (
+    CONTENT_CATEGORY_MODEL,
+    classify_discovery_channel_categories,
+    effective_category_sql,
+    ensure_content_category_schema,
+    load_active_content_categories,
+)
 from app.video_shorts.services.outreach_category_policy import category_is_blocked, load_blocked_outreach_categories
 from app.video_shorts.services.outreach_email_templates import normalize_s1_template
 from app.video_shorts.services.transcript_service import _normalize_segments_for_use
@@ -1176,6 +1183,46 @@ def _classify_lead_discovery_icp(niche: str, row: Dict[str, Any], *, run_id: Opt
         "icp_fit": icp_fit,
         "icp_reason": reason,
     }
+
+
+def _classify_new_discovery_content_category(
+    row: Dict[str, Any],
+    *,
+    categories: List[str],
+) -> None:
+    """Attach content-only classification fields while preserving keyword category provenance."""
+    if row.get("icp_fit") is not True:
+        return
+    channel_id = str(row.get("channel_id") or "").strip()
+    if not channel_id:
+        row["content_category_classification_error"] = "missing_channel_id"
+        return
+    if not _openai_client:
+        row["content_category_classification_error"] = "OpenAI is not configured."
+        return
+    try:
+        assignments = classify_discovery_channel_categories(
+            _openai_client,
+            model=CONTENT_CATEGORY_MODEL,
+            channels=[{
+                "id": channel_id,
+                "channel_title": row.get("channel_title"),
+                "channel_description": row.get("channel_description"),
+                "recent_video_titles": row.get("recent_video_titles") or [],
+            }],
+            categories=categories,
+        )
+        result = assignments.get(channel_id)
+        if not result:
+            raise ValueError("classifier returned no valid assignment")
+        row["content_category"] = result["category"]
+        row["content_category_reason"] = result["reason"]
+        row["commercial_or_org"] = bool(result["commercial_or_org"])
+        row["commercial_or_org_reason"] = result["commercial_reason"]
+        row["content_category_classification_error"] = ""
+    except Exception as exc:
+        current_app.logger.exception("Content category classification failed for channel=%s", channel_id)
+        row["content_category_classification_error"] = str(exc or exc.__class__.__name__)[:1000]
 
 
 def _apply_discovery_category_topic_gate(
@@ -2593,13 +2640,27 @@ def _persist_discovery_lead(row: Dict[str, Any]) -> str:
             if column in columns and row.get(column) is not None:
                 optional_updates.append(f"{column} = ?")
                 optional_params.append(row.get(column))
+        for column in (
+            "content_category",
+            "commercial_or_org",
+            "commercial_or_org_reason",
+            "content_category_classification_error",
+        ):
+            if column in columns and row.get(column) is not None:
+                optional_updates.append(f"{column} = ?")
+                optional_params.append(row.get(column))
+        if "content_category_classified_at" in columns and row.get("content_category"):
+            optional_updates.append("content_category_classified_at = CURRENT_TIMESTAMP")
         if "category_topic_checked_at" in columns and row.get("category_topic_status"):
             optional_updates.append("category_topic_checked_at = CURRENT_TIMESTAMP")
         if "is_blocklisted" in columns:
             category = str(row.get("category") or row.get("niche") or "").strip()
             optional_updates.append("is_blocklisted = ?")
             optional_params.append(
-                discovery_text_is_blocked(row.get("matched_keyword"), category)
+                discovery_text_is_blocked(
+                    row.get("matched_keyword"),
+                    row.get("content_category") or category,
+                )
             )
         for column in (
             "face_check_verdict",
@@ -4551,6 +4612,18 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
     channels_enriched = 0
     already_lead_skipped = 0
     dismissed_skipped = 0
+    content_categories: List[str] = []
+    if ai_icp:
+        conn = get_db()
+        try:
+            ensure_content_category_schema(conn)
+            content_categories = load_active_content_categories(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
     for candidate in enrichment_candidates:
         channel_id = candidate["channel_id"]
         try:
@@ -4621,6 +4694,7 @@ def run_lead_discovery_payload(payload: Dict[str, Any]) -> tuple[Dict[str, Any],
                 ai_icp=ai_icp,
                 run_id=discovery_run_id or None,
             )
+            _classify_new_discovery_content_category(row, categories=content_categories)
             row.pop("_email_candidate_descriptions", None)
             persistence_result = _persist_discovery_lead(row)
             if persistence_result in persistence_counts:
@@ -4923,17 +4997,17 @@ def admin_discovery_promote_to_lead():
         for lead_id in lead_ids:
             try:
                 row = conn.execute(
-                    """
+                    f"""
                     SELECT id, youtube_channel_id, channel_title, channel_description,
                            subscriber_count, creator_name, creator_email, icp_fit,
                            autopilot_lead_id,
-                           COALESCE(NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '') AS category,
+                           {effective_category_sql()} AS category,
                            shorts_last_15d
                     FROM discovery_leads
                     WHERE id = ?
                       AND NOT ({promotion_blocked_sql})
                     LIMIT 1
-                    """.format(promotion_blocked_sql=promotion_blocked_sql),
+                    """,
                     [lead_id],
                 ).fetchone()
                 if not row:
@@ -5221,7 +5295,8 @@ def admin_lead_discovery_enrich_emails():
         placeholders = ", ".join("?" for _ in channel_ids)
         rows = conn.execute(
             f"""
-            SELECT id, youtube_channel_id, category
+            SELECT id, youtube_channel_id, {effective_category_sql()} AS category,
+                   COALESCE(commercial_or_org, false)
             FROM discovery_leads
             WHERE youtube_channel_id IN ({placeholders})
             """,
@@ -5229,10 +5304,10 @@ def admin_lead_discovery_enrich_emails():
         ).fetchall()
         blocked_ids = set()
         for row in rows:
-            if category_is_blocked(row[2], blocked_categories):
+            if bool(row[3]) or category_is_blocked(row[2], blocked_categories):
                 mark_blocked_enrichment(conn, row[0])
                 blocked_ids.add(str(row[1] or "").strip())
-                skipped_blocked.append({"channel_id": row[1], "category": row[2]})
+                skipped_blocked.append({"channel_id": row[1], "category": row[2], "commercial_or_org": bool(row[3])})
         channel_urls = [
             url for url in channel_urls
             if url.rstrip("/").rsplit("/", 1)[-1] not in blocked_ids

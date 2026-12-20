@@ -106,7 +106,11 @@ def refresh_discovery_lead_categories(conn) -> dict[str, int]:
         END
         """
     )
-    blocked_predicate = discovery_blocklist_sql(["d.matched_keyword", "d.category"])
+    category_expression = (
+        "COALESCE(NULLIF(d.content_category, ''), d.category)"
+        if "content_category" in lead_columns else "d.category"
+    )
+    blocked_predicate = discovery_blocklist_sql(["d.matched_keyword", category_expression])
     conn.execute(
         f"""
         UPDATE discovery_leads AS d

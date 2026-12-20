@@ -53,7 +53,8 @@ def _claim_autopilot_discovery_leads(conn, lead_ids: List[str], batch_size: int)
     placeholders = ", ".join("?" for _ in lead_ids)
     discovery_rows = conn.execute(
         f"""
-        SELECT dl.id, CAST(al.id AS VARCHAR), dl.category
+        SELECT dl.id, CAST(al.id AS VARCHAR),
+               COALESCE(NULLIF(dl.content_category, ''), dl.category)
         FROM autopilot_leads al
         JOIN discovery_leads dl ON dl.youtube_channel_id=al.youtube_channel_id
         WHERE CAST(al.id AS VARCHAR) IN ({placeholders})

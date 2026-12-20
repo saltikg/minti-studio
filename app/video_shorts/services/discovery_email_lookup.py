@@ -56,6 +56,19 @@ def require_email_lookup_schema(conn) -> None:
         )
 
 
+def _lead_category_sql(conn, alias: str = "d") -> str:
+    columns = table_columns(conn, "discovery_leads")
+    values = []
+    if "content_category" in columns:
+        values.append(f"NULLIF({alias}.content_category, '')")
+    if "category" in columns:
+        values.append(f"NULLIF({alias}.category, '')")
+    if "raw_json" in columns:
+        values.extend((f"{alias}.raw_json->>'category'", f"{alias}.raw_json->>'niche'"))
+    values.append("''")
+    return f"COALESCE({', '.join(values)})"
+
+
 def list_email_lookup_categories(conn) -> list[dict[str, str]]:
     options: list[dict[str, str]] = []
     if table_columns(conn, "niches"):
@@ -94,6 +107,7 @@ def _category_base_sql(conn, category_key: str) -> tuple[str, list[Any], dict[st
     if not separator or kind not in {"niche", "discovery"} or not raw_identifier:
         raise DiscoveryEmailLookupError("Choose a category.")
     if kind == "discovery":
+        lead_category_sql = _lead_category_sql(conn)
         row = conn.execute(
             "SELECT name FROM discovery_categories WHERE CAST(id AS VARCHAR)=CAST(? AS VARCHAR) LIMIT 1",
             [raw_identifier],
@@ -117,7 +131,7 @@ def _category_base_sql(conn, category_key: str) -> tuple[str, list[Any], dict[st
                    d.sweetspot_score, d.best_source_video_minutes, d.raw_json
             FROM discovery_leads d
             WHERE (
-                lower(COALESCE(d.category, d.raw_json->>'category', d.raw_json->>'niche', '')) = lower(?)
+                lower({lead_category_sql}) = lower(?)
                OR EXISTS (
                     SELECT 1
                     FROM keyword_queue q
@@ -384,6 +398,11 @@ def _verified(email: Any, validation: Any) -> bool:
 def _all_category_membership_rows(conn) -> list[Any]:
     """Return every active category membership in one query."""
     lead_columns = table_columns(conn, "discovery_leads")
+    lead_category_sql = _lead_category_sql(conn)
+    content_category_fallback = (
+        "COALESCE(NULLIF(d.content_category, ''), '') = ''"
+        if "content_category" in lead_columns else "TRUE"
+    )
     def lead_field(name: str, fallback: str = "NULL") -> str:
         return f"d.{name}" if name in lead_columns else fallback
     return conn.execute(
@@ -397,7 +416,7 @@ def _all_category_membership_rows(conn) -> list[Any]:
             SELECT dc.id AS category_id, dc.name AS category_name, d.id AS lead_id
             FROM active_discovery_categories dc
             JOIN discovery_leads d
-              ON lower(COALESCE(d.category, d.raw_json->>'category', d.raw_json->>'niche', ''))
+              ON lower({lead_category_sql})
                  = lower(dc.name)
             UNION
             SELECT dc.id AS category_id, dc.name AS category_name, d.id AS lead_id
@@ -405,6 +424,7 @@ def _all_category_membership_rows(conn) -> list[Any]:
             JOIN keyword_queue q ON q.category_id=dc.id
             JOIN discovery_leads d
               ON lower(COALESCE(d.matched_keyword,''))=lower(q.keyword)
+             AND {content_category_fallback}
         ),
         latest_niche AS MATERIALIZED (
             SELECT n.id, n.slug, n.name, MAX(nc.snapshot_date) AS snapshot_date
@@ -499,6 +519,12 @@ def _email_lookup_aggregate_rows(conn) -> list[Any]:
         "lower(CAST(c.exclusion_reasons AS VARCHAR)) LIKE " + f"'%%{reason}%%'"
         for reason in cohort_reasons
     )
+    lead_columns = table_columns(conn, "discovery_leads")
+    lead_category_sql = _lead_category_sql(conn)
+    content_category_fallback = (
+        "COALESCE(NULLIF(d.content_category, ''), '') = ''"
+        if "content_category" in lead_columns else "TRUE"
+    )
     return conn.execute(
         f"""
         WITH active_discovery_categories AS MATERIALIZED (
@@ -509,12 +535,13 @@ def _email_lookup_aggregate_rows(conn) -> list[Any]:
             SELECT dc.id AS category_id, dc.name AS category_name, d.id AS lead_id
             FROM active_discovery_categories dc
             JOIN discovery_leads d
-              ON lower(COALESCE(d.category, d.raw_json->>'category', d.raw_json->>'niche', ''))=lower(dc.name)
+              ON lower({lead_category_sql})=lower(dc.name)
             UNION
             SELECT dc.id, dc.name, d.id
             FROM active_discovery_categories dc
             JOIN keyword_queue q ON q.category_id=dc.id
             JOIN discovery_leads d ON lower(COALESCE(d.matched_keyword,''))=lower(q.keyword)
+                                  AND {content_category_fallback}
         ),
         latest_niche AS MATERIALIZED (
             SELECT n.id, n.slug, n.name, MAX(nc.snapshot_date) AS snapshot_date
@@ -903,6 +930,7 @@ def _related_menopause_emailed_channel_ids(conn) -> set[str]:
     if any(not table_columns(conn, table) for table in required_tables):
         return set()
     placeholders = ",".join("?" for _ in MENOPAUSE_RELATED_DISCOVERY_CATEGORIES)
+    lead_category_sql = _lead_category_sql(conn)
     rows = conn.execute(
         f"""
         WITH related_channels AS (
@@ -912,7 +940,7 @@ def _related_menopause_emailed_channel_ids(conn) -> set[str]:
             UNION
             SELECT DISTINCT d.youtube_channel_id
             FROM discovery_leads d
-            WHERE lower(COALESCE(d.category,'')) IN ({placeholders})
+            WHERE lower({lead_category_sql}) IN ({placeholders})
                OR EXISTS (
                     SELECT 1
                     FROM keyword_queue q

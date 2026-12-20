@@ -30,6 +30,13 @@ OUTREACH_TEST_DOMAINS = (
 )
 
 
+def _stored_lead_category_sql(alias: str = "dl") -> str:
+    return (
+        f"COALESCE(NULLIF(trim(COALESCE({alias}.content_category, '')), ''), "
+        f"NULLIF(trim(COALESCE({alias}.category, '')), ''), 'Uncategorized')"
+    )
+
+
 def outreach_account_filter_sql(
     alias: str,
     *,
@@ -266,14 +273,7 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
                        lower(NULLIF(sl.recipient_email, '')), CAST(sl.id AS VARCHAR)) AS recipient_key,
               ue.created_at,
               COALESCE(c.channel_name, dl.channel_title, l.creator_name, sl.recipient_name, 'Unknown') AS channel_name,
-              COALESCE((
-                SELECT dc.name
-                FROM keyword_queue kq
-                JOIN discovery_categories dc ON dc.id = kq.category_id
-                WHERE lower(kq.keyword) = lower(COALESCE(dl.matched_keyword, ''))
-                ORDER BY kq.updated_at DESC NULLS LAST, kq.id DESC
-                LIMIT 1
-              ), 'Uncategorized') AS category
+              {_stored_lead_category_sql('dl')} AS category
             FROM user_events ue
             JOIN short_share_links sl
               ON ({share_id} IS NOT NULL AND {share_id} = CAST(sl.id AS VARCHAR))

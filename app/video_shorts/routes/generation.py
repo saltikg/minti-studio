@@ -28108,10 +28108,16 @@ def admin_discovery_lead_pipeline():
             promoted_source_video_id_sql = "promoted_source_video_id" if "promoted_source_video_id" in discovery_columns else "NULL"
             raw_json_sql = "raw_json" if "raw_json" in discovery_columns else "NULL"
             category_sql = (
-                "COALESCE(NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '')"
+                "COALESCE(NULLIF(content_category, ''), NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '')"
+                if "content_category" in discovery_columns and "category" in discovery_columns and "raw_json" in discovery_columns
+                else "COALESCE(NULLIF(content_category, ''), NULLIF(category, ''), '')"
+                if "content_category" in discovery_columns and "category" in discovery_columns
+                else "COALESCE(NULLIF(category, ''), raw_json->>'category', raw_json->>'niche', '')"
                 if "category" in discovery_columns and "raw_json" in discovery_columns
                 else "COALESCE(NULLIF(category, ''), '')" if "category" in discovery_columns else "''"
             )
+            commercial_or_org_sql = "COALESCE(commercial_or_org, false)" if "commercial_or_org" in discovery_columns else "false"
+            commercial_or_org_reason_sql = "commercial_or_org_reason" if "commercial_or_org_reason" in discovery_columns else "NULL"
             shorts_90d_sql = (
                 "CAST(NULLIF(raw_json->>'shorts_last_90d', '') AS BIGINT)"
                 if "raw_json" in discovery_columns
@@ -28354,6 +28360,8 @@ def admin_discovery_lead_pipeline():
                     , {last_upload_at_sql} AS last_upload_at
                     , {shorts_90d_sql} AS shorts_last_90d
                     , {category_sql} AS category
+                    , {commercial_or_org_sql} AS commercial_or_org
+                    , {commercial_or_org_reason_sql} AS commercial_or_org_reason
                 FROM discovery_leads
                 WHERE id IN ({lead_id_placeholders})
                 """,
@@ -28434,6 +28442,8 @@ def admin_discovery_lead_pipeline():
                     "last_upload_at": _format_datetime_pst(row[43]),
                     "category": str(row[45] or ""),
                     "blocked_for_outreach": category_is_blocked(row[45], blocked_outreach_categories),
+                    "commercial_or_org": bool(row[46]),
+                    "commercial_or_org_reason": str(row[47] or ""),
                     "outreach_greeting_name": outreach_greeting_value,
                     "outreach_greeting_text": outreach_greeting_text,
                     "outreach_greeting_is_generic": not bool(outreach_greeting_value),

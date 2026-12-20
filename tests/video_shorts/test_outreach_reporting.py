@@ -127,3 +127,11 @@ def test_daily_report_warns_for_low_keyword_supply_and_two_zero_days():
     assert "keyword queue low: 19 queued (<20, about one day left)" in warnings
     assert "channels discovered = 0 for 2 consecutive days" in warnings
     assert outreach_reporting._discovery_supply_warnings(20, [0, 1]) == []
+
+
+def test_report_uses_stored_content_category_then_keyword_category():
+    sql = outreach_reporting._stored_lead_category_sql("dl")
+
+    assert "dl.content_category" in sql
+    assert "dl.category" in sql
+    assert "keyword_queue" not in sql

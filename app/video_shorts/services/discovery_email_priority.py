@@ -4,6 +4,7 @@ import re
 from typing import Any, Iterable
 
 from app.video_shorts.services.db import table_columns
+from app.video_shorts.services.discovery_canonical_categories import ensure_content_category_schema
 from app.video_shorts.services.outreach_category_policy import (
     DEFAULT_BLOCKED_CATEGORIES,
     category_is_blocked,
@@ -16,6 +17,7 @@ TIER_DOCTOR = 1
 TIER_ACTIVE = 2
 TIER_EXCLUDED = 99
 BLOCKED_ENRICHMENT_ERROR = "enrichment skipped: blocked category"
+COMMERCIAL_ENRICHMENT_ERROR = "enrichment skipped: commercial / organization"
 
 HEALTH_CATEGORY_TERMS = (
     "health", "medical", "medicine", "clinical", "clinician", "doctor",
@@ -72,8 +74,11 @@ def enrichment_tier(
     creator_name: Any = "",
     channel_description: Any = "",
     keyword_priority: Any = 0,
+    commercial_or_org: Any = False,
     blocked_categories: Iterable[Any] = DEFAULT_BLOCKED_CATEGORIES,
 ) -> int:
+    if commercial_or_org is True:
+        return TIER_EXCLUDED
     if category_is_blocked(category, blocked_categories):
         return TIER_EXCLUDED
     try:
@@ -101,6 +106,7 @@ def ensure_enrichment_priority_schema(conn) -> None:
 
 def refresh_enrichment_priorities(conn) -> dict[str, int]:
     ensure_enrichment_priority_schema(conn)
+    ensure_content_category_schema(conn)
     blocked = load_blocked_outreach_categories(conn)
     lead_columns = table_columns(conn, "discovery_leads")
     keyword_priorities: dict[str, int] = {}
@@ -121,8 +127,9 @@ def refresh_enrichment_priorities(conn) -> dict[str, int]:
     matched_keyword_sql = "matched_keyword" if "matched_keyword" in lead_columns else "NULL"
     rows = conn.execute(
         f"""
-        SELECT id, category, channel_title, creator_name, channel_description,
-               {matched_keyword_sql}
+        SELECT id, COALESCE(NULLIF(content_category, ''), category),
+               channel_title, creator_name, channel_description,
+               {matched_keyword_sql}, COALESCE(commercial_or_org, false)
         FROM discovery_leads
         WHERE COALESCE(creator_email, '') = ''
           AND status IN ('icp_qualified', 'email_failed', 'email_enriching')
@@ -138,17 +145,20 @@ def refresh_enrichment_priorities(conn) -> dict[str, int]:
             creator_name=row[3],
             channel_description=row[4],
             keyword_priority=keyword_priority,
+            commercial_or_org=bool(row[6]),
             blocked_categories=blocked,
         )
         label = "excluded" if tier == TIER_EXCLUDED else f"tier_{tier}"
         counts[label] += 1
         excluded = tier == TIER_EXCLUDED
+        enrichment_error = COMMERCIAL_ENRICHMENT_ERROR if bool(row[6]) else BLOCKED_ENRICHMENT_ERROR
         updates.append([
             tier,
             excluded,
             excluded,
+            enrichment_error,
             BLOCKED_ENRICHMENT_ERROR,
-            BLOCKED_ENRICHMENT_ERROR,
+            COMMERCIAL_ENRICHMENT_ERROR,
             row[0],
         ])
     if updates:
@@ -158,7 +168,7 @@ def refresh_enrichment_priorities(conn) -> dict[str, int]:
             SET email_enrichment_priority=?, email_enrichment_excluded=?,
                 email_enrichment_error=CASE
                     WHEN CAST(? AS BOOLEAN) THEN ?
-                    WHEN email_enrichment_error=? THEN NULL
+                    WHEN email_enrichment_error IN (?, ?) THEN NULL
                     ELSE email_enrichment_error
                 END
             WHERE id=?

@@ -1154,10 +1154,13 @@
             <span class="discovery-lead-stat"><strong>{{ lead.s1_priority }}</strong> S1 priority · {{ lead.s1_priority_label }}</span>
             <span class="discovery-status {{ lead.status }}">{{ lead.status }}</span>
             {% if lead.blocked_for_outreach %}<span class="discovery-status face_fail">blocked category: {{ lead.category }}</span>{% endif %}
+            {% if lead.commercial_or_org %}<span class="discovery-status face_fail" title="{{ lead.commercial_or_org_reason }}">Commercial / organization{% if lead.commercial_or_org_reason %}: {{ lead.commercial_or_org_reason }}{% endif %}</span>{% endif %}
             {% if lead.already_posting_shorts %}<span class="discovery-status face_unsure">already posting Shorts</span>{% endif %}
           </div>
 
           <div class="discovery-lead-line discovery-lead-secondary">
+            <span>{{ lead.category or 'Uncategorized' }}</span>
+            <span class="discovery-lead-separator">·</span>
             <span>{{ lead.matched_keyword or 'No matched keyword' }}</span>
             <span class="discovery-lead-separator">·</span>
             <span data-creator-email-label="{{ lead.id }}">{{ lead.creator_email or 'No email' }}</span>

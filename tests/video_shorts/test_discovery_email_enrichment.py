@@ -38,7 +38,12 @@ def _queue_connection():
             channel_title VARCHAR,
             creator_name VARCHAR,
             channel_description VARCHAR,
-            matched_keyword VARCHAR
+            matched_keyword VARCHAR,
+            content_category VARCHAR,
+            commercial_or_org BOOLEAN,
+            commercial_or_org_reason VARCHAR,
+            content_category_classification_error VARCHAR,
+            content_category_classified_at TIMESTAMP
         )
         """
     )
@@ -208,6 +213,43 @@ def test_held_categories_are_not_claimed() -> None:
         "SELECT email_enrichment_error FROM discovery_leads WHERE id=1"
     ).fetchone()
     assert blocked[0] == BLOCKED_ENRICHMENT_ERROR
+
+
+def test_commercial_flag_skips_email_enrichment_without_blocking_manual_record() -> None:
+    conn = _queue_connection()
+    conn.execute(
+        """
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, status, creator_email, autopilot_lead_id,
+             icp_fit, first_seen_at, email_enrichment_retry_count, email_source,
+             category, content_category, commercial_or_org, commercial_or_org_reason)
+        VALUES (21, 'UC21', 'icp_qualified', '', '', true, CURRENT_TIMESTAMP, 0, '',
+                'Pain management', 'Pain management', true, 'Promotes its own massage devices.')
+        """
+    )
+
+    assert enrichment._claim_leads(conn, 10) == []
+    row = conn.execute(
+        "SELECT email_enrichment_excluded, email_enrichment_error, status FROM discovery_leads WHERE id=21"
+    ).fetchone()
+    assert row == (True, "enrichment skipped: commercial / organization", "icp_qualified")
+
+
+def test_content_category_controls_priority_when_present() -> None:
+    conn = _queue_connection()
+    conn.execute(
+        """
+        INSERT INTO discovery_leads
+            (id, youtube_channel_id, status, creator_email, autopilot_lead_id,
+             icp_fit, first_seen_at, email_enrichment_retry_count, email_source,
+             category, content_category, commercial_or_org)
+        VALUES (22, 'UC22', 'icp_qualified', '', '', true, CURRENT_TIMESTAMP, 0, '',
+                'Career', 'Psychiatry & mental health', false)
+        """
+    )
+
+    claimed = enrichment._claim_leads(conn, 10)
+    assert [row["id"] for row in claimed] == [22]
 
 
 def test_unblocked_category_becomes_eligible_again(monkeypatch) -> None:
