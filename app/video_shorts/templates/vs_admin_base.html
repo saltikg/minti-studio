@@ -217,6 +217,7 @@
               <span>Leads</span>
             </span>
           </a>
+          <a href="{{ url_for('video_shorts_bp.admin_transcription_lab') }}" class="vs-admin-nav-link {% if request.endpoint and 'transcription_lab' in request.endpoint %}is-active{% endif %}"><span aria-hidden="true">●</span><span class="vs-admin-nav-label"><span>Transcription Lab</span></span></a>
           <a
             href="{{ url_for('video_shorts_bp.admin_outreach_emails') }}"
             class="vs-admin-nav-link {% if request.path.startswith('/video_shorts/admin/outreach-emails') %}is-active{% endif %}">

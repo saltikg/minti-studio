@@ -99,6 +99,7 @@ from app.video_shorts.services.render_jobs import (
     mark_job_deferred,
     JOB_TYPE_RENDER_SHORT,
     JOB_TYPE_TRANSCRIBE_UPLOAD,
+    JOB_TYPE_TRANSCRIPTION_LAB,
     claim_next_job,
     customer_media_gate_snapshot,
     count_processing_jobs,
@@ -2715,6 +2716,12 @@ def _process_next_job(
     )
     if not job:
         return False
+    if job.get("type") == JOB_TYPE_TRANSCRIPTION_LAB:
+        from app.video_shorts.services.transcription_lab import customer_work_active
+
+        if customer_work_active():
+            requeue_job(job["id"], "Deferred while customer work is active")
+            return True
     if job.get("type") == JOB_TYPE_RENDER_SHORT:
         _update_plan_status(job, "processing")
         render_timing.begin(job)
@@ -2749,6 +2756,10 @@ def _process_next_job(
             result = _execute_preview_frame_job(app, job)
         elif job.get("type") == JOB_TYPE_TRANSCRIBE_UPLOAD:
             result = _execute_transcribe_upload_job(app, job)
+        elif job.get("type") == JOB_TYPE_TRANSCRIPTION_LAB:
+            from app.video_shorts.services.transcription_lab import execute_run
+
+            result = execute_run(job.get("payload") or {})
         elif job.get("type") == JOB_TYPE_PUBLISH_SHORT:
             result = _execute_publish_job(app, job)
         elif job.get("type") == JOB_TYPE_INSTAGRAM_COMMENT_WEBHOOK:

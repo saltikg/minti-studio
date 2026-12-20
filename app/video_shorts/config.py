@@ -726,6 +726,7 @@ CLIP_PLAN_COOLDOWN_SECONDS = max(0, int(os.getenv("CLIP_PLAN_COOLDOWN_SECONDS", 
 _openai_api_key = os.getenv("OPENAI_API_KEY")
 _openai_client = OpenAI(api_key=_openai_api_key) if (OPENAI_MODEL and _openai_api_key and OpenAI) else None
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-1")
+WORD_TIMING_ENGINE = (os.getenv("WORD_TIMING_ENGINE", "whisper1") or "whisper1").strip().lower()
 YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY")
 SHORTS_OVERVIEW_STATS_TTL_MINUTES = int(os.getenv("SHORTS_OVERVIEW_STATS_TTL_MINUTES", "60"))
 SHORTS_OVERVIEW_STATS_MAX_VIDEOS = int(os.getenv("SHORTS_OVERVIEW_STATS_MAX_VIDEOS", "50"))

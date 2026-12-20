@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import json
+
+from flask import flash, g, redirect, render_template, request, url_for
+
+from app.video_shorts import video_shorts_bp
+from app.video_shorts.routes.auth import require_admin
+from app.video_shorts.routes.generation import _short_public_url
+from app.video_shorts.services.db import get_db
+from app.video_shorts.services.transcription_lab import ensure_schema, enqueue_run
+
+
+def _decoded(value):
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value or "null")
+    except Exception:
+        return None
+
+
+@video_shorts_bp.route("/admin/transcription-lab", methods=["GET", "POST"])
+@require_admin
+def admin_transcription_lab():
+    current_user = getattr(g, "vs_current_user", None) or {}
+    if request.method == "POST":
+        source = (request.form.get("source") or "").strip()
+        try:
+            result = enqueue_run(source, str(current_user.get("id") or "admin"))
+            flash(f"Lab run #{result['run_id']} queued for {result['clip_count']} clips.", "success")
+        except Exception as exc:
+            flash(str(exc), "danger")
+        return redirect(url_for("video_shorts_bp.admin_transcription_lab"))
+    conn = get_db()
+    try:
+        ensure_schema(conn)
+        rows = conn.execute("""
+            SELECT r.id,r.title,r.source_video_id,r.status,r.result_json,r.error,r.created_at,r.finished_at,
+                   COALESCE(SUM(CASE WHEN v.verdict='left' THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN v.verdict='right' THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN v.verdict='same' THEN 1 ELSE 0 END),0)
+            FROM transcription_lab_runs r LEFT JOIN transcription_lab_verdicts v ON v.run_id=r.id
+            GROUP BY r.id,r.title,r.source_video_id,r.status,r.result_json,r.error,r.created_at,r.finished_at
+            ORDER BY r.created_at DESC LIMIT 50
+        """).fetchall()
+        runs = []
+        metric_rows = []
+        for row in rows:
+            result = _decoded(row[4]) or {}
+            for clip in result.get("clips") or []:
+                clip["media_url"] = _short_public_url(clip.get("clip_filename") or "")
+            runs.append({"id":row[0],"title":row[1],"video_id":row[2],"status":row[3],"result":result,"error":row[5],"created_at":row[6],"finished_at":row[7],"left_count":row[8],"right_count":row[9],"same_count":row[10]})
+            metric_rows.extend([clip.get("metrics") or {} for clip in result.get("clips") or []])
+        metric_keys = ("wer", "word_delta_mean_ms", "word_delta_p95_ms", "word_delta_max_ms", "snap_start_delta_ms", "snap_end_delta_ms")
+        averages = {key: sum(float(row.get(key) or 0) for row in metric_rows) / max(1, len(metric_rows)) for key in metric_keys}
+        conn.commit()
+    finally:
+        conn.close()
+    return render_template("transcription_lab.html", admin_title="Transcription Lab", runs=runs, averages=averages, metric_count=len(metric_rows))
+
+
+@video_shorts_bp.route("/admin/transcription-lab/<int:run_id>/verdict", methods=["POST"])
+@require_admin
+def admin_transcription_lab_verdict(run_id: int):
+    verdict = (request.form.get("verdict") or "").strip().lower()
+    if verdict not in {"left", "right", "same"}:
+        flash("Invalid verdict.", "danger")
+        return redirect(url_for("video_shorts_bp.admin_transcription_lab"))
+    clip_index = int(request.form.get("clip_index") or 0)
+    current_user = getattr(g, "vs_current_user", None) or {}
+    conn = get_db()
+    try:
+        ensure_schema(conn)
+        verdict_id = int(conn.execute("SELECT COALESCE(MAX(id),0)+1 FROM transcription_lab_verdicts").fetchone()[0])
+        conn.execute("""
+            INSERT INTO transcription_lab_verdicts (id,run_id,clip_index,verdict,note,created_by)
+            VALUES (?,?,?,?,?,?) ON CONFLICT (run_id,clip_index) DO UPDATE
+            SET verdict=excluded.verdict,note=excluded.note,created_by=excluded.created_by,created_at=CURRENT_TIMESTAMP
+        """, [verdict_id,run_id,clip_index,verdict,(request.form.get("note") or "").strip(),str(current_user.get("id") or "admin")])
+        conn.commit()
+    finally:
+        conn.close()
+    flash("Verdict saved.", "success")
+    return redirect(url_for("video_shorts_bp.admin_transcription_lab", _anchor=f"run-{run_id}"))

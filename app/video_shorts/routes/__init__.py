@@ -29,4 +29,5 @@ from . import admin_reports  # noqa: F401
 from . import admin_niches  # noqa: F401
 from . import admin_brand_niches  # noqa: F401
 from . import admin_pricing  # noqa: F401
+from . import transcription_lab  # noqa: F401
 from . import customer_niche  # noqa: F401

@@ -4,6 +4,7 @@
 
 # Virtual env / caches / IDE
 .venv/
+.word-timing-venv/
 __pycache__/
 *.py[cod]
 .DS_Store
