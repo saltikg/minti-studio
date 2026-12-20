@@ -215,8 +215,13 @@
         color: #07121b !important;
         font-weight: 850;
         font-size: 1.12rem;
+        font-family: inherit;
         letter-spacing: 0.01em;
         text-decoration: none !important;
+        border: 0;
+        cursor: pointer;
+        -webkit-appearance: none;
+        appearance: none;
         box-shadow:
           0 18px 38px rgba(110, 231, 216, 0.28),
           0 0 0 1px rgba(255, 255, 255, 0.08) inset;
@@ -228,11 +233,44 @@
           0 22px 44px rgba(140, 242, 227, 0.34),
           0 0 28px rgba(110, 231, 216, 0.26);
       }
+      .watch-cta-primary:disabled {
+        cursor: not-allowed;
+        opacity: 0.58;
+        box-shadow: none;
+      }
+      #watch-yes-action.is-hidden,
+      .watch-cta-primary.is-hidden,
+      .watch-yes-state.is-hidden {
+        display: none;
+      }
       .watch-cta-note {
         margin: 2px auto 0;
         color: rgba(238, 247, 246, 0.66);
         font-size: 0.78rem;
         line-height: 1.35;
+      }
+      .watch-yes-state {
+        margin: 0;
+        padding: 13px 16px;
+        border: 1px solid rgba(110, 231, 216, 0.3);
+        border-radius: 16px;
+        background: rgba(110, 231, 216, 0.09);
+        color: var(--text);
+        font-size: 0.94rem;
+        font-weight: 700;
+        line-height: 1.45;
+      }
+      .watch-secondary-link {
+        align-self: center;
+        color: var(--accent);
+        font-size: 0.88rem;
+        font-weight: 700;
+        line-height: 1.35;
+        text-decoration: none;
+      }
+      .watch-secondary-link:hover,
+      .watch-secondary-link:focus-visible {
+        text-decoration: underline;
       }
       .watch-more-context {
         margin: 10px auto 0;
@@ -320,16 +358,41 @@
         </section>
         <div class="watch-prompt-banner" id="watch-prompt-banner" aria-hidden="false">
           <div class="watch-cta-stack">
-            <a
-              href="{{ shorts_onboarding_url }}"
-              data-share-cta="lead_feed"
-              class="watch-cta-primary"
-              rel="noreferrer">
-              See all your Shorts →
-            </a>
-            <div class="watch-cta-note">
-              Done for you · First month free · No card
-            </div>
+            {% if converted_autopilot %}
+              <a
+                href="{{ shorts_onboarding_url }}"
+                data-share-cta="lead_feed"
+                class="watch-cta-primary"
+                rel="noreferrer">Open your Shorts →</a>
+            {% else %}
+              <div id="watch-yes-action"{% if yes_intent_confirmed %} class="is-hidden"{% endif %}>
+                <button
+                  type="button"
+                  class="watch-cta-primary"
+                  id="watch-yes-button"
+                  {% if admin_preview %}disabled title="Requests are disabled in admin preview"{% endif %}>
+                  Yes — post my Shorts for me
+                </button>
+                <div class="watch-cta-note">First month free · No card · You approve every Short</div>
+              </div>
+              <p class="watch-yes-state{% if not yes_intent_confirmed %} is-hidden{% endif %}" id="watch-yes-state" role="status">
+                Got it! We're polishing your Shorts. You'll get an email within 24 hours.
+              </p>
+              <a
+                href="{{ shorts_onboarding_url }}"
+                data-share-cta="lead_feed"
+                data-watch-more-link
+                data-pending-label="{% if shorts_count == 1 %}or open your Short in Minti →{% else %}or see all {{ shorts_count }} Shorts first →{% endif %}"
+                data-confirmed-label="{% if shorts_count == 1 %}Open your Short in Minti →{% else %}See all {{ shorts_count }} Shorts →{% endif %}"
+                class="watch-secondary-link"
+                rel="noreferrer">
+                {% if yes_intent_confirmed %}
+                  {% if shorts_count == 1 %}Open your Short in Minti →{% else %}See all {{ shorts_count }} Shorts →{% endif %}
+                {% else %}
+                  {% if shorts_count == 1 %}or open your Short in Minti →{% else %}or see all {{ shorts_count }} Shorts first →{% endif %}
+                {% endif %}
+              </a>
+            {% endif %}
           </div>
         </div>
       {% endif %}
@@ -488,6 +551,39 @@
             }
             fireEvent("cta_click", { cta: ctaType });
           }, { passive: true });
+        });
+        const yesButton = document.getElementById("watch-yes-button");
+        const yesAction = document.getElementById("watch-yes-action");
+        const yesState = document.getElementById("watch-yes-state");
+        const moreLink = document.querySelector("[data-watch-more-link]");
+        yesButton?.addEventListener("click", async () => {
+          if (!eventUrl || yesButton.disabled) {
+            return;
+          }
+          yesButton.disabled = true;
+          try {
+            const response = await fetch(eventUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: "yes_intent",
+                source: "watch_page",
+                device_type: deviceType,
+              }),
+              credentials: "same-origin",
+            });
+            const result = response.ok ? await response.json() : {};
+            if (!result.confirmed) {
+              throw new Error("yes_intent_not_confirmed");
+            }
+            yesAction?.classList.add("is-hidden");
+            yesState?.classList.remove("is-hidden");
+            if (moreLink?.dataset.confirmedLabel) {
+              moreLink.textContent = moreLink.dataset.confirmedLabel;
+            }
+          } catch (_error) {
+            yesButton.disabled = false;
+          }
         });
         playButton?.addEventListener("click", (event) => {
           event.preventDefault();

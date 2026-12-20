@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from flask import Flask
+from jinja2 import Environment, FileSystemLoader
 
 from app.video_shorts.routes import auth, channels, generation
 from app.video_shorts.services import free_tool_analytics
@@ -105,6 +107,18 @@ def test_sticky_bar_yes_records_source(monkeypatch, app):
 
     assert response.get_json()["confirmed"] is True
     assert recorded[0][1]["metadata"]["source"] == "sticky_bar"
+
+
+def test_watch_page_yes_records_source_without_session(monkeypatch, app):
+    recorded = []
+    monkeypatch.setattr(generation, "track_event", lambda *args, **kwargs: recorded.append((args, kwargs)) or True)
+    monkeypatch.setattr(generation, "_cancel_share_yes_intent_followups", lambda *_args: 0)
+    monkeypatch.setattr(generation, "_send_share_yes_intent_admin_email", lambda *_args, **_kwargs: None)
+
+    response = _run_yes_request(monkeypatch, app, source="watch_page")
+
+    assert response.get_json() == {"ok": True, "recorded": True, "confirmed": True}
+    assert recorded[0][1]["metadata"]["source"] == "watch_page"
 
 
 @pytest.mark.parametrize(
@@ -313,6 +327,8 @@ def test_admin_watch_preview_does_not_mint_lead_magic_link(monkeypatch, app):
     monkeypatch.setattr(generation, "get_db_readonly", lambda: _Connection())
     monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT, clip_filename="clip.mp4"))
     monkeypatch.setattr(generation, "_count_additional_lead_shorts", lambda *_args, **_kwargs: 2)
+    monkeypatch.setattr(generation, "_share_yes_intent_exists", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(generation, "_watch_owner_service_mode", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(generation, "_short_public_url", lambda *_args, **_kwargs: "/clip.mp4")
     monkeypatch.setattr(generation, "_short_poster_public_url", lambda *_args, **_kwargs: "")
     app.add_url_rule(
@@ -340,6 +356,77 @@ def test_admin_watch_preview_does_not_mint_lead_magic_link(monkeypatch, app):
     assert context["admin_preview"] is True
     assert context["onboarding_url"] == "/w/test-token/continue?intent=autopilot"
     assert context["source_video_title"] == "Test Demo Video"
+
+
+def _render_watch_template(*, confirmed=False, converted=False, admin_preview=False, shorts_count=3):
+    template_dir = Path(__file__).resolve().parents[2] / "app" / "video_shorts" / "templates"
+    environment = Environment(loader=FileSystemLoader(template_dir))
+    environment.globals["url_for"] = lambda *_args, **_kwargs: "/static/favicon.ico"
+    return environment.get_template("short_share_watch.html").render(
+        language="EN",
+        clip_title="Test Short",
+        source_video_title="Test Demo Video",
+        playback_url="/clip.mp4#t=1",
+        poster_url="",
+        onboarding_url="/w/test-token/continue?intent=autopilot",
+        event_url="/w/test-token/event",
+        admin_preview=admin_preview,
+        yes_intent_confirmed=confirmed,
+        converted_autopilot=converted,
+        shorts_count=shorts_count,
+    )
+
+
+def test_watch_page_confirmed_and_admin_preview_states():
+    confirmed = _render_watch_template(confirmed=True)
+    assert "Got it! We're polishing your Shorts. You'll get an email within 24 hours." in confirmed
+    assert "See all 3 Shorts →" in confirmed
+    assert 'id="watch-yes-action" class="is-hidden"' in confirmed
+
+    admin = _render_watch_template(admin_preview=True)
+    assert 'disabled title="Requests are disabled in admin preview"' in admin
+    assert "Yes — post my Shorts for me" in admin
+
+
+def test_watch_page_converted_and_single_short_wording():
+    converted = _render_watch_template(converted=True)
+    assert ">Open your Shorts →<" in converted
+    assert "Yes — post my Shorts for me" not in converted
+
+    one_short = _render_watch_template(shorts_count=1)
+    assert "or open your Short in Minti →" in one_short
+    assert "or see all 1 Shorts" not in one_short
+
+
+def test_watch_page_render_loads_existing_yes_and_converted_state(monkeypatch, app):
+    class _Connection:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _Connection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT, clip_filename="clip.mp4"))
+    monkeypatch.setattr(generation, "_count_additional_lead_shorts", lambda *_args, **_kwargs: 2)
+    monkeypatch.setattr(generation, "_share_yes_intent_exists", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(generation, "_watch_owner_service_mode", lambda *_args, **_kwargs: "autopilot")
+    monkeypatch.setattr(generation, "_short_public_url", lambda *_args, **_kwargs: "/clip.mp4")
+    monkeypatch.setattr(generation, "_short_poster_public_url", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(generation, "is_actual_admin_request", lambda: False)
+    monkeypatch.setattr(generation, "render_template", lambda _template, **context: context)
+    app.add_url_rule("/w/<token>/continue", "public_short_watch_continue_alias", lambda token: "")
+    app.add_url_rule(
+        "/w/<token>/event",
+        "public_short_watch_event_alias",
+        lambda token: "",
+        methods=["POST"],
+    )
+
+    with app.test_request_context("/w/test-token"):
+        context = generation._render_public_short_watch_page("test-token")
+
+    assert context["yes_intent_confirmed"] is True
+    assert context["converted_autopilot"] is True
+    assert context["shorts_count"] == 3
+    assert "landing=my_videos" in context["onboarding_url"]
 
 
 def test_actual_admin_magic_link_redemption_is_blocked_before_db_write(monkeypatch, app):
@@ -379,6 +466,22 @@ def test_second_watch_click_with_existing_lead_session_goes_to_feed(monkeypatch,
     assert response.location.endswith("/lead-feed")
 
 
+def test_converted_watch_click_with_existing_session_goes_to_my_videos(monkeypatch, app):
+    app.add_url_rule("/my-videos", "video_shorts_bp.my_videos_page", lambda: "")
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+    monkeypatch.setattr(generation, "_watch_owner_service_mode", lambda *_args, **_kwargs: "autopilot")
+
+    with app.test_request_context("/w/test-token/continue?intent=autopilot&landing=my_videos"):
+        from flask import g
+
+        g.vs_current_user = {"id": "user-1", "role": "member"}
+        response = generation.public_short_watch_continue("test-token")
+
+    assert response.status_code == 302
+    assert response.location.endswith("/my-videos")
+
+
 def test_second_watch_click_resolves_existing_user_from_session(monkeypatch, app):
     app.add_url_rule("/lead-feed", "video_shorts_bp.lead_feed_page", lambda: "")
     monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
@@ -413,6 +516,26 @@ def test_second_watch_click_in_new_browser_mints_and_redeems_fresh_link(monkeypa
 
     assert response == ("redeemed", "fresh-token")
     assert minted[0]["share_link_id"] == 423
+
+
+def test_converted_watch_click_in_new_browser_opens_without_lead_feed_binding(monkeypatch, app):
+    minted = []
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _ReadConnection())
+    monkeypatch.setattr(generation, "_load_shared_short_row", lambda *_args: dict(SHARED_SHORT))
+    monkeypatch.setattr(generation, "_watch_owner_service_mode", lambda *_args, **_kwargs: "autopilot")
+    monkeypatch.setattr(
+        generation,
+        "mint_onboarding_magic_link",
+        lambda **kwargs: minted.append(kwargs) or {"token": "fresh-token"},
+    )
+    monkeypatch.setattr(auth, "redeem_onboarding_magic_link", lambda token: ("redeemed", token))
+
+    with app.test_request_context("/w/test-token/continue?intent=autopilot&landing=my_videos"):
+        response = generation.public_short_watch_continue("test-token")
+
+    assert response == ("redeemed", "fresh-token")
+    assert minted[0]["share_link_id"] is None
+    assert minted[0]["share_link_token"] == ""
 
 
 def test_expired_watch_link_uses_friendly_page(monkeypatch, app):

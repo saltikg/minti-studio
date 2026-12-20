@@ -17907,6 +17907,41 @@ def _watch_source_title(value: Any, *, max_length: int = 60) -> str:
     return f"{title[: max(1, max_length - 1)].rstrip()}…"
 
 
+def _share_yes_intent_exists(conn, shared_short: Dict[str, Any]) -> bool:
+    share_link_id = str(shared_short.get("share_link_id") or "").strip()
+    if not share_link_id or not table_columns(conn, "user_events"):
+        return False
+    share_link_expr = _user_event_metadata_text_sql(conn, "share_link_id")
+    return bool(
+        conn.execute(
+            f"""
+            SELECT 1
+            FROM user_events ue
+            WHERE ue.event_name = 'share_yes_intent'
+              AND {share_link_expr} = ?
+            LIMIT 1
+            """,
+            [share_link_id],
+        ).fetchone()
+    )
+
+
+def _watch_owner_service_mode(conn, shared_short: Dict[str, Any]) -> str:
+    owner_user_id = str(shared_short.get("owner_user_id") or "").strip()
+    if not owner_user_id:
+        return ""
+    row = conn.execute(
+        """
+        SELECT lower(COALESCE(service_mode, ''))
+        FROM shorts_users
+        WHERE CAST(id AS VARCHAR) = ?
+        LIMIT 1
+        """,
+        [owner_user_id],
+    ).fetchone()
+    return str(row[0] or "").strip().lower() if row else ""
+
+
 def _render_public_short_watch_page(token: str):
     normalized_token = str(token or "").strip()
     if not normalized_token:
@@ -17914,11 +17949,15 @@ def _render_public_short_watch_page(token: str):
     preview_mode = (request.args.get("preview") or "").strip().lower() in {"1", "true", "yes", "on"}
 
     additional_shorts_count = 0
+    yes_intent_confirmed = False
+    owner_service_mode = ""
     conn = get_db_readonly()
     try:
         row = _load_shared_short_row(conn, normalized_token)
         if row:
             additional_shorts_count = _count_additional_lead_shorts(conn, shared_short=row)
+            yes_intent_confirmed = _share_yes_intent_exists(conn, row)
+            owner_service_mode = _watch_owner_service_mode(conn, row)
     finally:
         conn.close()
 
@@ -17935,7 +17974,13 @@ def _render_public_short_watch_page(token: str):
         return render_template("short_share_unavailable.html", clip_title=clip_title), 404
 
     poster_url = _short_poster_public_url(clip_filename, share_token=normalized_token) or None
-    onboarding_url = url_for("public_short_watch_continue_alias", token=normalized_token, intent="autopilot")
+    converted_autopilot = owner_service_mode == "autopilot"
+    onboarding_url = url_for(
+        "public_short_watch_continue_alias",
+        token=normalized_token,
+        intent="autopilot",
+        **({"landing": "my_videos"} if converted_autopilot else {}),
+    )
     admin_preview = is_actual_admin_request()
     resolved_language = normalize_outreach_language(row.get("language"), default="EN")
     recipient_email = str(row.get("recipient_email") or "").strip().lower()
@@ -17960,6 +18005,9 @@ def _render_public_short_watch_page(token: str):
         onboarding_url=onboarding_url or None,
         reply_yes_mailto_url=reply_yes_mailto_url,
         additional_shorts_count=additional_shorts_count,
+        shorts_count=additional_shorts_count + 1,
+        yes_intent_confirmed=yes_intent_confirmed,
+        converted_autopilot=converted_autopilot,
         language=resolved_language,
         trial_duration_label=_trial_duration_label(row.get("trial_days"), resolved_language),
         preview_mode=preview_mode,
@@ -18215,6 +18263,7 @@ def public_short_watch_continue(token: str):
     conn = get_db_readonly()
     try:
         row = _load_shared_short_row(conn, normalized_token)
+        converted_autopilot = bool(row) and _watch_owner_service_mode(conn, row) == "autopilot"
     finally:
         conn.close()
     if not row or _share_link_is_expired(row):
@@ -18229,7 +18278,13 @@ def public_short_watch_continue(token: str):
     ):
         if row.get("brand_id"):
             session["vs_brand_id"] = str(row["brand_id"])
-        return redirect(url_for("video_shorts_bp.lead_feed_page"))
+        return redirect(
+            url_for(
+                "video_shorts_bp.my_videos_page"
+                if converted_autopilot
+                else "video_shorts_bp.lead_feed_page"
+            )
+        )
 
     recipient_email = str(row.get("recipient_email") or "").strip().lower()
     if not recipient_email:
@@ -18237,8 +18292,12 @@ def public_short_watch_continue(token: str):
     minted = mint_onboarding_magic_link(
         recipient_email=recipient_email,
         recipient_name=str(row.get("recipient_name") or "").strip(),
-        share_link_id=int(row["share_link_id"]) if row.get("share_link_id") else None,
-        share_link_token=str(row.get("token") or "").strip(),
+        share_link_id=(
+            None
+            if converted_autopilot
+            else (int(row["share_link_id"]) if row.get("share_link_id") else None)
+        ),
+        share_link_token="" if converted_autopilot else str(row.get("token") or "").strip(),
         language=normalize_outreach_language(row.get("language"), default="EN"),
         trial_days=row.get("trial_days"),
     )
@@ -18314,22 +18373,7 @@ def _handle_public_short_watch_event(token: str):
         if row and event_type == "yes_intent":
             recipient_email = str(row.get("recipient_email") or "").strip().lower()
             recipient_declined = is_recipient_declined(conn, recipient_email)
-            user_event_columns = table_columns(conn, "user_events")
-            share_link_id = str(row.get("share_link_id") or "").strip()
-            if user_event_columns and share_link_id:
-                share_link_expr = _user_event_metadata_text_sql(conn, "share_link_id")
-                yes_intent_exists = bool(
-                    conn.execute(
-                        f"""
-                        SELECT 1
-                        FROM user_events ue
-                        WHERE ue.event_name = 'share_yes_intent'
-                          AND {share_link_expr} = ?
-                        LIMIT 1
-                        """,
-                        [share_link_id],
-                    ).fetchone()
-                )
+            yes_intent_exists = _share_yes_intent_exists(conn, row)
         if row and row.get("share_link_id"):
             token_attribution = load_share_token_outreach_attribution(
                 conn,
@@ -18362,7 +18406,7 @@ def _handle_public_short_watch_event(token: str):
         if recipient_email:
             metadata["recipient_email"] = recipient_email
         source = str(payload.get("source") or "").strip().lower()
-        if source in {"sticky_bar", "card"}:
+        if source in {"sticky_bar", "card", "watch_page"}:
             metadata["source"] = source
         should_record = not recipient_declined and not yes_intent_exists and not is_actual_admin and not is_bot
         if should_record:
