@@ -1288,6 +1288,7 @@ def _download_youtube_video(
     progress_cb=None,
     prefer_1440p: bool = False,
     section_end_seconds: Optional[float] = None,
+    metrics_out: Optional[Dict[str, Any]] = None,
 ) -> Path:
     if yt_dlp is None:
         raise PermanentRenderJobError("yt_dlp is not installed on the worker.")
@@ -1329,6 +1330,11 @@ def _download_youtube_video(
         known_parts = [value for value in download_parts.values() if value["total"] > 0]
         total_bytes = sum(value["total"] for value in known_parts)
         downloaded_bytes = sum(min(value["downloaded"], value["total"]) for value in known_parts)
+        if metrics_out is not None:
+            metrics_out["proxy_bytes_downloaded"] = max(
+                int(metrics_out.get("proxy_bytes_downloaded") or 0),
+                int(downloaded_bytes or downloaded),
+            )
         percent = round((downloaded_bytes / total_bytes) * 100, 1) if total_bytes else None
         speed = update.get("speed")
         eta = update.get("eta")
@@ -1386,12 +1392,22 @@ def _download_youtube_video(
         from yt_dlp.utils import download_range_func
 
         opts["download_ranges"] = download_range_func(None, [(0, float(section_end_seconds))])
-        opts["force_keyframes_at_cuts"] = True
+        # Starting at zero does not need a forced keyframe. Keeping this disabled
+        # lets yt-dlp's ffmpeg downloader use stream copy instead of re-encoding
+        # fifteen minutes at roughly half real-time.
+        opts["force_keyframes_at_cuts"] = False
+        opts["http_headers"] = {"Referer": "https://www.youtube.com/"}
 
     if proxy_url:
         session_id = secrets.token_hex(4)          # her indirmede yeni IP
         proxy_url = _inject_sessid(proxy_url, session_id)
         opts["proxy"] = proxy_url
+        if section_end_seconds is not None and float(section_end_seconds) > 0:
+            # yt-dlp also exports HTTP_PROXY, but an explicit per-input option
+            # avoids ffmpeg HLS keepalive losing the authenticated proxy context.
+            opts["external_downloader_args"] = {
+                "ffmpeg_i": ["-http_proxy", proxy_url],
+            }
         _log_exit_ip(proxy_url, video_id)
 
     if cookies_path:
@@ -1400,11 +1416,21 @@ def _download_youtube_video(
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([video_url])
         if target.exists():
+            if metrics_out is not None:
+                metrics_out["proxy_bytes_downloaded"] = max(
+                    int(metrics_out.get("proxy_bytes_downloaded") or 0),
+                    int(target.stat().st_size),
+                )
             return target
         candidates = sorted(work_dir.glob(f"{video_id}.*"))
         if not candidates:
             raise FileNotFoundError(f"download output missing for {video_id}")
         candidates[0].rename(target)
+        if metrics_out is not None:
+            metrics_out["proxy_bytes_downloaded"] = max(
+                int(metrics_out.get("proxy_bytes_downloaded") or 0),
+                int(target.stat().st_size),
+            )
         return target
     except Exception:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -1422,6 +1448,59 @@ def _demo_download_section_seconds(job_origin: str, duration_seconds: Any) -> Op
     return limit_seconds if duration > limit_seconds else None
 
 
+def _classify_demo_download_failure(exc: Exception) -> str:
+    """Return a bounded, credential-free reason suitable for logs and job JSON."""
+    message = str(exc or "").lower()
+    if "sign in to confirm" in message or "not a bot" in message:
+        return "youtube_bot_check"
+    if "no_host_connection" in message or "unable to connect to proxy" in message:
+        return "proxy_connection"
+    if "ffmpeg exited" in message:
+        return "ffmpeg_exit"
+    if "timed out" in message or "timeout" in message:
+        return "timeout"
+    return type(exc).__name__.lower()[:80] or "download_error"
+
+
+def _trim_demo_source_stream_copy(source_path: Path, *, max_seconds: float, video_id: str) -> Path:
+    trim_dir = Path(tempfile.mkdtemp(prefix=f"vs_demo_trim_{video_id}_"))
+    output_path = trim_dir / f"{video_id}.mp4"
+    command = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(source_path),
+        "-t",
+        str(float(max_seconds)),
+        "-map",
+        "0",
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+    try:
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=900)
+        if not output_path.exists() or output_path.stat().st_size <= 0:
+            raise RuntimeError("trim output missing")
+        return output_path
+    except Exception:
+        shutil.rmtree(trim_dir, ignore_errors=True)
+        raise RuntimeError("demo source stream-copy trim failed") from None
+
+
+def _cleanup_download_path(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+        path.parent.rmdir()
+    except Exception:
+        pass
+
+
 def _download_youtube_video_for_ingest(
     app,
     video_url: str,
@@ -1430,9 +1509,13 @@ def _download_youtube_video_for_ingest(
     progress_cb=None,
     prefer_1440p: bool = False,
     demo_section_seconds: Optional[float] = None,
-) -> tuple[Path, bool, bool]:
+) -> tuple[Path, bool, bool, Dict[str, Any]]:
+    started_at = time.monotonic()
+    proxy_bytes_downloaded = 0
+    failure_reasons: list[str] = []
     partial_attempts = 2 if demo_section_seconds is not None else 1
     for attempt in range(1, partial_attempts + 1):
+        attempt_metrics: Dict[str, Any] = {}
         try:
             path = _download_youtube_video(
                 video_url,
@@ -1440,36 +1523,60 @@ def _download_youtube_video_for_ingest(
                 progress_cb=progress_cb,
                 prefer_1440p=prefer_1440p,
                 section_end_seconds=demo_section_seconds,
+                metrics_out=attempt_metrics,
             )
+            proxy_bytes_downloaded += int(attempt_metrics.get("proxy_bytes_downloaded") or 0)
             break
-        except Exception:
+        except Exception as exc:
+            proxy_bytes_downloaded += int(attempt_metrics.get("proxy_bytes_downloaded") or 0)
             if demo_section_seconds is None:
                 raise
+            reason = _classify_demo_download_failure(exc)
+            if reason not in failure_reasons:
+                failure_reasons.append(reason)
             if attempt < partial_attempts:
                 app.logger.warning(
                     "Demo partial download failed; retrying with a fresh proxy session "
-                    "video_id=%s max_seconds=%s attempt=%s/%s",
+                    "video_id=%s max_seconds=%s attempt=%s/%s failure_reason=%s",
                     video_id,
                     int(demo_section_seconds),
                     attempt,
                     partial_attempts,
+                    reason,
                 )
                 continue
             app.logger.warning(
-                "Demo partial download failed; falling back to full source video_id=%s max_seconds=%s",
+                "Demo partial download failed; falling back to full source video_id=%s max_seconds=%s "
+                "failure_reason=%s",
                 video_id,
                 int(demo_section_seconds),
-                exc_info=True,
+                reason,
             )
+            full_metrics: Dict[str, Any] = {}
+            full_path = _download_youtube_video(
+                video_url,
+                video_id,
+                progress_cb=progress_cb,
+                prefer_1440p=prefer_1440p,
+                metrics_out=full_metrics,
+            )
+            proxy_bytes_downloaded += int(full_metrics.get("proxy_bytes_downloaded") or 0)
+            trimmed_path = _trim_demo_source_stream_copy(
+                full_path,
+                max_seconds=float(demo_section_seconds),
+                video_id=video_id,
+            )
+            _cleanup_download_path(full_path)
             return (
-                _download_youtube_video(
-                    video_url,
-                    video_id,
-                    progress_cb=progress_cb,
-                    prefer_1440p=prefer_1440p,
-                ),
+                trimmed_path,
                 False,
                 True,
+                {
+                    "download_path": "full_fallback_trimmed",
+                    "failure_reason": ",".join(failure_reasons),
+                    "proxy_bytes_downloaded": proxy_bytes_downloaded,
+                    "download_seconds": round(time.monotonic() - started_at, 3),
+                },
             )
     if demo_section_seconds is not None:
         app.logger.info(
@@ -1477,8 +1584,23 @@ def _download_youtube_video_for_ingest(
             video_id,
             int(demo_section_seconds),
         )
-        return path, True, False
-    return path, False, False
+        return (
+            path,
+            True,
+            False,
+            {
+                "download_path": "partial",
+                "failure_reason": ",".join(failure_reasons),
+                "proxy_bytes_downloaded": proxy_bytes_downloaded,
+                "download_seconds": round(time.monotonic() - started_at, 3),
+            },
+        )
+    return path, False, False, {
+        "download_path": "full",
+        "failure_reason": "",
+        "proxy_bytes_downloaded": proxy_bytes_downloaded,
+        "download_seconds": round(time.monotonic() - started_at, 3),
+    }
 
 
 def _log_exit_ip(proxy_url: str, video_id: str) -> None:
@@ -1918,6 +2040,12 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
     demo_section_seconds = _demo_download_section_seconds(job_origin, duration_seconds)
     demo_partial_fallback = False
     demo_partial_download_used = False
+    demo_download_metrics: Dict[str, Any] = {
+        "download_path": "",
+        "failure_reason": "",
+        "proxy_bytes_downloaded": 0,
+        "download_seconds": 0.0,
+    }
     if source_key:
         local_path = storage.download_to_temp(source_key)
         if getattr(storage, "backend_name", "local") == "local":
@@ -1944,7 +2072,12 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
                 extra=progress,
             )
 
-        local_path, demo_partial_download_used, demo_partial_fallback = _download_youtube_video_for_ingest(
+        (
+            local_path,
+            demo_partial_download_used,
+            demo_partial_fallback,
+            demo_download_metrics,
+        ) = _download_youtube_video_for_ingest(
             app,
             video_url,
             video_id,
@@ -1952,6 +2085,15 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             prefer_1440p=prefer_1440p,
             demo_section_seconds=demo_section_seconds,
         )
+    elif demo_section_seconds is not None:
+        trimmed_existing = _trim_demo_source_stream_copy(
+            Path(local_path),
+            max_seconds=float(demo_section_seconds),
+            video_id=video_id,
+        )
+        _cleanup_download_path(Path(local_path))
+        local_path = trimmed_existing
+        demo_download_metrics["download_path"] = "existing_source_trimmed"
     try:
         try:
             exact_media_duration = probe_exact_media_duration_seconds(
@@ -1961,7 +2103,39 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
         except Exception:
             app.logger.warning("Exact media duration probe failed video_pk=%s", video_pk, exc_info=True)
             exact_media_duration = None
+        if (
+            demo_section_seconds is not None
+            and exact_media_duration is not None
+            and float(exact_media_duration) > float(demo_section_seconds)
+        ):
+            trimmed_path = _trim_demo_source_stream_copy(
+                Path(local_path),
+                max_seconds=float(demo_section_seconds),
+                video_id=video_id,
+            )
+            _cleanup_download_path(Path(local_path))
+            local_path = trimmed_path
+            exact_media_duration = probe_exact_media_duration_seconds(
+                local_path,
+                context=f"youtube_ingest_demo_trim video_pk={video_pk} video_id={video_id}",
+            )
+        if demo_section_seconds is not None:
+            app.logger.info(
+                "Demo ingest download video_id=%s download_path=%s failure_reason=%s "
+                "proxy_bytes_downloaded=%s download_seconds=%s media_duration_seconds=%s",
+                video_id,
+                demo_download_metrics.get("download_path") or "unknown",
+                demo_download_metrics.get("failure_reason") or "none",
+                int(demo_download_metrics.get("proxy_bytes_downloaded") or 0),
+                float(demo_download_metrics.get("download_seconds") or 0.0),
+                round(float(exact_media_duration or 0.0), 3),
+            )
         effective_duration_seconds = exact_media_duration or duration_seconds
+        if demo_section_seconds is not None:
+            effective_duration_seconds = min(
+                float(effective_duration_seconds or demo_section_seconds),
+                float(demo_section_seconds),
+            )
         if bill_usage:
             _enforce_source_video_quota(owner_user_id, effective_duration_seconds)
         if not source_key:
@@ -2150,6 +2324,10 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             "demo_source_max_seconds": int(demo_section_seconds) if demo_section_seconds else None,
             "demo_partial_download_used": demo_partial_download_used,
             "demo_partial_download_fallback": demo_partial_fallback,
+            "demo_download_path": demo_download_metrics.get("download_path") or None,
+            "demo_download_failure_reason": demo_download_metrics.get("failure_reason") or None,
+            "demo_proxy_bytes_downloaded": int(demo_download_metrics.get("proxy_bytes_downloaded") or 0),
+            "demo_download_seconds": float(demo_download_metrics.get("download_seconds") or 0.0),
         }
         _set_quick_session_state(
             session_id,
