@@ -1396,17 +1396,22 @@ def _download_youtube_video(
         # lets yt-dlp's ffmpeg downloader use stream copy instead of re-encoding
         # fifteen minutes at roughly half real-time.
         opts["force_keyframes_at_cuts"] = False
-        opts["http_headers"] = {"Referer": "https://www.youtube.com/"}
 
     if proxy_url:
         session_id = secrets.token_hex(4)          # her indirmede yeni IP
         proxy_url = _inject_sessid(proxy_url, session_id)
         opts["proxy"] = proxy_url
         if section_end_seconds is not None and float(section_end_seconds) > 0:
-            # yt-dlp also exports HTTP_PROXY, but an explicit per-input option
-            # avoids ffmpeg HLS keepalive losing the authenticated proxy context.
+            # yt-dlp exports this exact authenticated session through HTTP_PROXY.
+            # An explicit -http_proxy breaks some YouTube audio URLs with 403,
+            # so keep the environment transport and harden the input behavior.
             opts["external_downloader_args"] = {
-                "ffmpeg_i": ["-http_proxy", proxy_url],
+                "ffmpeg_i1": ["-http_persistent", "0"],
+                "ffmpeg_i": [
+                    "-reconnect", "1",
+                    "-reconnect_streamed", "1",
+                    "-reconnect_delay_max", "5",
+                ],
             }
         _log_exit_ip(proxy_url, video_id)
 
@@ -1513,7 +1518,9 @@ def _download_youtube_video_for_ingest(
     started_at = time.monotonic()
     proxy_bytes_downloaded = 0
     failure_reasons: list[str] = []
-    partial_attempts = 2 if demo_section_seconds is not None else 1
+    # Proxy exits are intentionally rotated: bot checks and 502s are commonly
+    # session-specific, while a failed extraction transfers very little data.
+    partial_attempts = 5 if demo_section_seconds is not None else 1
     for attempt in range(1, partial_attempts + 1):
         attempt_metrics: Dict[str, Any] = {}
         try:

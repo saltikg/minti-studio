@@ -39,7 +39,7 @@ def test_demo_download_uses_first_fifteen_minutes(monkeypatch):
     assert path.is_file()
     assert captured["download_ranges"] == ("ranges", [(0, 900.0)])
     assert captured["force_keyframes_at_cuts"] is False
-    assert captured["http_headers"]["Referer"] == "https://www.youtube.com/"
+    assert "http_headers" not in captured
     assert worker._demo_download_section_seconds("discovery_demo", 3600) == 900.0
 
 
@@ -81,14 +81,14 @@ def test_demo_partial_failure_falls_back_to_full_download(monkeypatch, tmp_path)
     )
 
     assert path == trimmed_path
-    assert calls == [900, 900, None]
+    assert calls == [900, 900, 900, 900, 900, None]
     assert partial_used is False
     assert fallback_used is True
     assert metrics["download_path"] == "full_fallback_trimmed"
     assert metrics["failure_reason"] == "runtimeerror"
 
 
-def test_demo_partial_uses_explicit_ffmpeg_proxy_and_same_referer(monkeypatch):
+def test_demo_partial_hardens_ffmpeg_inputs_without_exposing_proxy_arg(monkeypatch):
     captured = {}
     _fake_downloader(monkeypatch, captured)
     monkeypatch.setenv("INGEST_PROXY_URL", "http://proxy.test:8000")
@@ -101,9 +101,15 @@ def test_demo_partial_uses_explicit_ffmpeg_proxy_and_same_referer(monkeypatch):
         section_end_seconds=900,
     )
 
-    ffmpeg_input_args = captured["external_downloader_args"]["ffmpeg_i"]
-    assert ffmpeg_input_args == ["-http_proxy", "http://proxy.test:8000"]
-    assert captured["http_headers"]["Referer"] == "https://www.youtube.com/"
+    ffmpeg_args = captured["external_downloader_args"]
+    assert ffmpeg_args["ffmpeg_i1"] == ["-http_persistent", "0"]
+    assert ffmpeg_args["ffmpeg_i"] == [
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_delay_max", "5",
+    ]
+    assert all("proxy" not in value for values in ffmpeg_args.values() for value in values)
+    assert "http_headers" not in captured
 
 
 def test_demo_partial_success_records_path_and_proxy_bytes(monkeypatch, tmp_path):
