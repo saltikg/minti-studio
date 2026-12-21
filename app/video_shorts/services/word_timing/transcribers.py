@@ -21,6 +21,9 @@ GROQ_CHUNK_OVERLAP_SECONDS = 1.0
 ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com"
 ASSEMBLYAI_SPEECH_MODEL = "assemblyai-stt-3-7"
 DEEPINFRA_ENDPOINT = "https://api.deepinfra.com/v1/inference/openai/whisper-large-v3"
+DEEPINFRA_OPENAI_TRANSCRIPTIONS_ENDPOINT = (
+    "https://api.deepinfra.com/v1/openai/audio/transcriptions"
+)
 DEEPINFRA_MODEL = "openai/whisper-large-v3"
 # DeepInfra does not publish a Whisper-specific upload limit. Keep the proven
 # Groq ceiling as a conservative client-side safety limit.
@@ -559,7 +562,7 @@ class DeepInfraWhisperTranscriber(GroqWhisperTranscriber):
     def transcribe(self, audio_path: str | Path, language_hint: str | None = None) -> Transcript:
         started = time.monotonic()
         request_count = 0
-        with tempfile.TemporaryDirectory(prefix="deepinfra_whisper_") as temp_dir:
+        with tempfile.TemporaryDirectory(prefix=f"{self.name}_") as temp_dir:
             chunks = self._prepare_chunks(Path(audio_path), Path(temp_dir))
             chunk_results: list[tuple[PreparedAudioChunk, Transcript]] = []
             for chunk in chunks:
@@ -589,8 +592,9 @@ class DeepInfraWhisperTranscriber(GroqWhisperTranscriber):
         transcript.request_count = request_count
         transcript.api_cost_usd = self.estimated_cost(audio_seconds, request_count)
         logger.info(
-            "Word timing transcription engine=deepinfra_v3 model=%s audio_minutes=%.3f "
+            "Word timing transcription engine=%s model=%s audio_minutes=%.3f "
             "wall_seconds=%.3f request_count=%s estimated_cost_usd=%.6f detected_language=%s",
+            self.name,
             self.model,
             audio_seconds / 60.0,
             wall_seconds,
@@ -634,6 +638,52 @@ class DeepInfraWhisperTranscriber(GroqWhisperTranscriber):
                 reason = f"DeepInfra transcription error ({status or 'unknown'})"
             raise RuntimeError(f"{reason}: attempts={attempt}")
         raise RuntimeError("DeepInfra transcription failed: attempts=3")
+
+
+class DeepInfraOpenAIWhisperTranscriber(DeepInfraWhisperTranscriber):
+    """DeepInfra Whisper through its OpenAI-compatible speech endpoint."""
+
+    name = "deepinfra_v3_openai"
+
+    def _request_chunk(self, path: Path, language_hint: str | None) -> tuple[Any, int]:
+        for attempt in range(1, 4):
+            try:
+                with path.open("rb") as audio:
+                    data: list[tuple[str, str]] = [
+                        ("model", self.model),
+                        ("response_format", "verbose_json"),
+                        ("timestamp_granularities[]", "word"),
+                        ("timestamp_granularities[]", "segment"),
+                    ]
+                    if language_hint and language_hint != "auto":
+                        data.append(("language", language_hint))
+                    response = self.client.request(
+                        "POST",
+                        DEEPINFRA_OPENAI_TRANSCRIPTIONS_ENDPOINT,
+                        headers=self.headers,
+                        files={"file": (path.name, audio, "audio/flac")},
+                        data=data,
+                        timeout=900,
+                    )
+                status = int(getattr(response, "status_code", 0) or 0)
+            except Exception as exc:
+                raise RuntimeError("DeepInfra OpenAI transcription error: network error") from exc
+            if 200 <= status < 300:
+                return response.json(), attempt
+            if status == 402:
+                raise RuntimeError("DeepInfra balance empty")
+            retryable = status == 429 or status >= 500
+            if retryable and attempt < 3:
+                self.sleep_fn(float(2 ** (attempt - 1)))
+                continue
+            if status == 429:
+                reason = "DeepInfra OpenAI rate limit"
+            elif status >= 500:
+                reason = f"DeepInfra OpenAI service error ({status})"
+            else:
+                reason = f"DeepInfra OpenAI transcription error ({status or 'unknown'})"
+            raise RuntimeError(f"{reason}: attempts={attempt}")
+        raise RuntimeError("DeepInfra OpenAI transcription failed: attempts=3")
 
 
 def _http_status(exc: Exception) -> int | None:

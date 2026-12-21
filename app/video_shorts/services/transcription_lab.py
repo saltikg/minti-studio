@@ -15,7 +15,14 @@ from app.video_shorts.services.word_timing import create_engine
 
 LAB_JOB_TYPE = "transcription_lab"
 LAB_JOB_PRIORITY = -120
-LAB_ENGINE_CHOICES = ("groq_v3", "groq_turbo")
+LAB_ENGINE_CHOICES = (
+    "whisper1",
+    "deepinfra_v3",
+    "deepinfra_v3_openai",
+    "assemblyai",
+    "groq_v3",
+    "groq_turbo",
+)
 
 
 def ensure_schema(conn) -> None:
@@ -198,6 +205,8 @@ def execute_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError(f"Unsupported Transcription Lab engine: {invalid[0]}")
         timelines = {"whisper1": baseline}
         for engine_name in selected_engines:
+            if engine_name == "whisper1":
+                continue
             timelines[engine_name] = create_engine(engine_name).build(
                 source_path,
                 windows,

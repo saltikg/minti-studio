@@ -14,6 +14,8 @@ from app.video_shorts.services.word_timing.transcribers import (
     ASSEMBLYAI_SPEECH_MODEL,
     AssemblyAITranscriber,
     DEEPINFRA_ENDPOINT,
+    DEEPINFRA_OPENAI_TRANSCRIPTIONS_ENDPOINT,
+    DeepInfraOpenAIWhisperTranscriber,
     DeepInfraWhisperTranscriber,
     GroqWhisperTranscriber,
     GptTranscribeTranscriber,
@@ -280,6 +282,50 @@ def test_deepinfra_native_response_mapping_and_chunk_merge(tmp_path, monkeypatch
     assert transcript.api_cost_usd == pytest.approx(20.0 / 60.0 * 0.00045)
 
 
+def test_deepinfra_openai_requests_verbose_word_and_segment_timestamps(tmp_path):
+    audio = tmp_path / "clip.flac"
+    audio.write_bytes(b"audio")
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "text": "Hello world.",
+                "language": "en",
+                "segments": [{"text": "Hello world.", "start": 0.0, "end": 1.0}],
+                "words": [
+                    {"word": "Hello", "start": 0.0, "end": 0.4},
+                    {"word": "world.", "start": 0.5, "end": 1.0},
+                ],
+            }
+
+    class Session:
+        def __init__(self):
+            self.call = None
+
+        def request(self, method, url, **kwargs):
+            self.call = (method, url, kwargs)
+            return Response()
+
+    session = Session()
+    transcriber = DeepInfraOpenAIWhisperTranscriber(
+        session, sleep_fn=lambda _seconds: None,
+    )
+    response, attempts = transcriber._request_chunk(audio, "en")
+
+    assert attempts == 1
+    assert response["words"][1]["end"] == 1.0
+    method, url, kwargs = session.call
+    assert method == "POST"
+    assert url == DEEPINFRA_OPENAI_TRANSCRIPTIONS_ENDPOINT
+    assert kwargs["files"]["file"][2] == "audio/flac"
+    assert ("response_format", "verbose_json") in kwargs["data"]
+    assert kwargs["data"].count(("timestamp_granularities[]", "word")) == 1
+    assert kwargs["data"].count(("timestamp_granularities[]", "segment")) == 1
+
+
 def test_deepinfra_balance_error_is_clear(tmp_path):
     audio = tmp_path / "clip.flac"
     audio.write_bytes(b"audio")
@@ -399,7 +445,8 @@ def test_factory_default_and_comparison_metrics():
     assert create_engine("groq_turbo", client=object()).name == "groq_turbo"
     assert create_engine("assemblyai", client=object()).name == "assemblyai"
     assert create_engine("deepinfra_v3", client=object()).name == "deepinfra_v3"
-    assert {"groq_v3", "groq_turbo", "assemblyai", "deepinfra_v3"}.issubset(set(registered_engines()))
+    assert create_engine("deepinfra_v3_openai", client=object()).name == "deepinfra_v3_openai"
+    assert {"groq_v3", "groq_turbo", "assemblyai", "deepinfra_v3", "deepinfra_v3_openai"}.issubset(set(registered_engines()))
     assert WORD_TIMING_ENGINE == "whisper1"
     metrics = compare_words([Word("hello", 1, 2)], [Word("hello", 1.1, 2.2)], {"start": 1, "end": 2})
     assert metrics["wer"] == 0
