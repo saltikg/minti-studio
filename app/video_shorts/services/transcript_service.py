@@ -567,16 +567,21 @@ def _split_punctuated_token(value: str, normalized_lengths: List[int]) -> List[s
     return parts
 
 
-def _display_timed_words(seg: Dict[str, Any], *, merge_joined: bool = False) -> List[Dict[str, Any]]:
-    """Project punctuated segment text onto normalized word timings.
+def _segment_absolute_timed_words(seg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return segment words in source time, deciding relative offsets per segment."""
+    def number(value: Any, default: float) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
 
-    Whisper's timed-word track can omit punctuation or split ``2.1%`` into
-    ``2`` and ``1``. Segment text remains the copy source; word text is used
-    only to align timestamps.
-    """
     words_raw = seg.get("words") or []
     if not isinstance(words_raw, list):
         return []
+    segment_start = number(seg.get("start"), 0.0)
+    segment_end = number(seg.get("end"), segment_start)
+    if segment_end <= segment_start:
+        segment_end = segment_start + max(number(seg.get("duration"), 0.0), 0.0)
     timed: List[Dict[str, Any]] = []
     for source_word_index, word in enumerate(words_raw):
         if not isinstance(word, dict):
@@ -596,6 +601,36 @@ def _display_timed_words(seg: Dict[str, Any], *, merge_joined: bool = False) -> 
             "end": word_end,
             "_source_word_index": source_word_index,
         })
+    if not timed or segment_start <= 0:
+        return timed
+
+    tolerance = 0.75
+    absolute_score = sum(
+        1 for word in timed
+        if segment_start - tolerance <= (float(word["start"]) + float(word["end"])) / 2.0 <= segment_end + tolerance
+    )
+    relative_score = sum(
+        1 for word in timed
+        if segment_start - tolerance
+        <= segment_start + (float(word["start"]) + float(word["end"])) / 2.0
+        <= segment_end + tolerance
+    )
+    if relative_score > absolute_score:
+        for word in timed:
+            word["start"] = float(word["start"]) + segment_start
+            word["end"] = float(word["end"]) + segment_start
+            word["_segment_relative_timing"] = True
+    return timed
+
+
+def _display_timed_words(seg: Dict[str, Any], *, merge_joined: bool = False) -> List[Dict[str, Any]]:
+    """Project punctuated segment text onto normalized word timings.
+
+    Whisper's timed-word track can omit punctuation or split ``2.1%`` into
+    ``2`` and ``1``. Segment text remains the copy source; word text is used
+    only to align timestamps.
+    """
+    timed = _segment_absolute_timed_words(seg)
     if not timed:
         return []
 
@@ -605,124 +640,68 @@ def _display_timed_words(seg: Dict[str, Any], *, merge_joined: bool = False) -> 
         return timed
     raw_keys = [_unicode_alignment_key(token) for token in raw_tokens]
     timed_keys = [_unicode_alignment_key(word["word"]) for word in timed]
-    projected = [
-        {**word, "display_word": str(word["word"]), "display_join_left": False}
-        for word in timed
-    ]
-
-    missing_insertions: Dict[int, List[str]] = {}
-
-    def remember_missing(tokens: List[str], next_timed_index: int) -> None:
-        values = [str(token) for token in tokens if str(token)]
-        if values:
-            missing_insertions.setdefault(next_timed_index, []).extend(values)
-
+    projected: List[Dict[str, Any]] = []
     matcher = SequenceMatcher(None, raw_keys, timed_keys, autojunk=False)
     for tag, raw_start, raw_end, timed_start, timed_end in matcher.get_opcodes():
         if tag == "equal":
             for raw_index, timed_index in zip(range(raw_start, raw_end), range(timed_start, timed_end)):
-                projected[timed_index]["display_word"] = raw_tokens[raw_index]
-            continue
-        if tag == "delete":
-            remember_missing(raw_tokens[raw_start:raw_end], timed_start)
+                projected.append({
+                    **timed[timed_index],
+                    "display_word": raw_tokens[raw_index],
+                    "display_join_left": False,
+                    "_source_word_indexes": [timed[timed_index]["_source_word_index"]],
+                })
             continue
         if tag == "insert":
-            # The timing provider can occasionally include a spoken token that
-            # is absent from the segment sentence. Keep it rather than silently
-            # dropping audible caption content.
+            # Segment copy is canonical; timing-only tokens do not leak into it.
             continue
-
         raw_slice = raw_tokens[raw_start:raw_end]
         timed_slice = timed[timed_start:timed_end]
-        # A raw token can correspond to several timing tokens (``2.1%`` ->
-        # ``2``, ``1``; ``%80'i 90'ı`` -> ``80``, ``i``, ``90``, ``ı``).
-        # Resolve each raw token independently so adjacent split forms do not
-        # collapse into the first timing entry.
-        split_groups: List[Tuple[str, int, int]] = []
-        timed_cursor = 0
-        for raw_token in raw_slice:
-            raw_key = _unicode_alignment_key(raw_token)
-            combined = ""
-            group_start = timed_cursor
-            while timed_cursor < len(timed_slice) and len(combined) < len(raw_key):
-                combined += _unicode_alignment_key(timed_slice[timed_cursor]["word"])
-                timed_cursor += 1
-            if not raw_key or combined != raw_key:
-                split_groups = []
-                break
-            split_groups.append((raw_token, group_start, timed_cursor))
-        if split_groups and timed_cursor == len(timed_slice):
-            for raw_token, group_start, group_end in split_groups:
-                group = timed_slice[group_start:group_end]
-                lengths = [len(_unicode_alignment_key(word["word"])) for word in group]
-                pieces = _split_punctuated_token(raw_token, lengths)
-                for offset, piece in enumerate(pieces):
-                    projected[timed_start + group_start + offset]["display_word"] = piece
-                    projected[timed_start + group_start + offset]["display_join_left"] = offset > 0
-            continue
+        left_boundary = (
+            float(projected[-1]["end"])
+            if projected else float(seg.get("start") or (timed_slice[0]["start"] if timed_slice else 0.0))
+        )
+        right_boundary = (
+            float(timed[timed_end]["start"])
+            if timed_end < len(timed) else float(seg.get("end") or (timed_slice[-1]["end"] if timed_slice else left_boundary))
+        )
         if timed_slice:
-            projected[timed_start]["display_word"] = " ".join(raw_slice)
+            span_start = float(timed_slice[0]["start"])
+            span_end = float(timed_slice[-1]["end"])
+            source_indexes = [int(word["_source_word_index"]) for word in timed_slice]
         else:
-            remember_missing(raw_slice, timed_start)
+            span_start = left_boundary
+            span_end = max(left_boundary, right_boundary)
+            source_indexes = []
+        slot = max(0.0, span_end - span_start) / max(1, len(raw_slice))
+        for offset, token in enumerate(raw_slice):
+            token_start = span_start + slot * offset
+            token_end = span_end if offset == len(raw_slice) - 1 else span_start + slot * (offset + 1)
+            source_index = source_indexes[min(offset, len(source_indexes) - 1)] if source_indexes else None
+            projected.append({
+                "word": token,
+                "display_word": token,
+                "display_join_left": False,
+                "start": token_start,
+                "end": token_end,
+                "_source_word_index": source_index,
+                "_source_word_indexes": source_indexes,
+                "_interpolated_display_timing": not bool(timed_slice),
+            })
 
-    # Raw ASR segment text can contain spoken tokens that are missing from the
-    # provider's word-timing list. Give those display-only tokens a position in
-    # the available gap. They must never become cut-point/index authorities.
-    with_interpolated: List[Dict[str, Any]] = []
-    segment_start = float(seg.get("start") or timed[0]["start"])
-    segment_end = float(seg.get("end") or timed[-1]["end"])
-    for next_index in range(len(projected) + 1):
-        missing = missing_insertions.get(next_index) or []
-        if missing:
-            left_boundary = (
-                float(projected[next_index - 1]["end"])
-                if next_index > 0
-                else segment_start
-            )
-            right_boundary = (
-                float(projected[next_index]["start"])
-                if next_index < len(projected)
-                else segment_end
-            )
-            if right_boundary < left_boundary:
-                right_boundary = left_boundary
-            slot = (right_boundary - left_boundary) / len(missing) if missing else 0.0
-            anchor_index = (
-                projected[next_index - 1]["_source_word_index"]
-                if next_index > 0
-                else projected[next_index]["_source_word_index"]
-            )
-            for offset, token in enumerate(missing):
-                token_start = left_boundary + (slot * offset)
-                token_end = left_boundary + (slot * (offset + 1))
-                with_interpolated.append({
-                    "word": token,
-                    "display_word": token,
-                    "display_join_left": False,
-                    "start": token_start,
-                    "end": token_end,
-                    "_source_word_index": None,
-                    "_display_anchor_word_index": anchor_index,
-                    "_interpolated_display_timing": True,
-                })
-        if next_index < len(projected):
-            with_interpolated.append(projected[next_index])
-    projected = with_interpolated
-
-    if not merge_joined:
-        return projected
-
-    merged: List[Dict[str, Any]] = []
+    # One canonical identity per segment-text token. Preserve spoken order and
+    # clamp overlaps forward rather than sorting, deleting, or relocating words.
+    monotonic: List[Dict[str, Any]] = []
+    previous_end: Optional[float] = None
     for word in projected:
-        display_word = str(word.get("display_word") or "")
-        if not display_word:
-            continue
-        if word.get("display_join_left") and merged:
-            merged[-1]["word"] = f"{merged[-1]['word']}{display_word}"
-            merged[-1]["end"] = max(float(merged[-1]["end"]), float(word["end"]))
-            continue
-        merged.append({**word, "word": display_word})
-    return merged
+        start = float(word["start"])
+        end = max(start, float(word["end"]))
+        if previous_end is not None and start < previous_end:
+            start = previous_end
+        end = max(start + 0.01, end)
+        monotonic.append({**word, "start": start, "end": end, "word": word["display_word"]})
+        previous_end = end
+    return monotonic
 
 
 def replace_display_word_text(display_word: Any, alignment_word: Any, replacement: Any) -> str:
@@ -822,7 +801,8 @@ def _word_timed_text_for_overlap(
         except Exception:
             continue
         saw_timed_word = True
-        if word_start < clip_start or word_end > clip_end:
+        midpoint = (word_start + word_end) / 2.0
+        if midpoint < clip_start or midpoint >= clip_end:
             continue
         kept.append((word_text, max(word_start, clip_start), min(word_end, clip_end)))
     if not saw_timed_word:
@@ -1251,7 +1231,7 @@ def _build_ass_karaoke_for_clip(
         active_word_tags = f"\\fscx{active_scale}\\fscy{active_scale}"
 
     events: List[Dict[str, Any]] = []
-
+    caption_previous_end: Optional[float] = None
     for seg in segments:
         try:
             s = float(seg.get("start", 0.0) or 0.0)
@@ -1299,6 +1279,10 @@ def _build_ass_karaoke_for_clip(
                     word_end = None
                 if word_start is None or word_end is None:
                     continue
+                if caption_previous_end is not None and word_start < caption_previous_end:
+                    word_start = caption_previous_end
+                word_end = max(word_start + 0.01, word_end)
+                caption_previous_end = word_end
                 if word_end <= clip_start or word_start >= clip_end:
                     continue
                 karaoke_words.append(
@@ -2683,6 +2667,7 @@ def _build_word_highlight_caption_overlay(
     safe_caption_width = max(80, safe_target_width - render_margin_l - render_margin_r)
     caption_chunk_index = 0
 
+    caption_previous_end: Optional[float] = None
     for seg in segments:
         try:
             s = float(seg.get("start", 0.0) or 0.0)
@@ -2722,6 +2707,10 @@ def _build_word_highlight_caption_overlay(
                     word_end = float(word.get("end"))
                 except Exception:
                     continue
+                if caption_previous_end is not None and word_start < caption_previous_end:
+                    word_start = caption_previous_end
+                word_end = max(word_start + 0.01, word_end)
+                caption_previous_end = word_end
                 if word_end <= clip_start or word_start >= clip_end:
                     continue
                 karaoke_words.append(

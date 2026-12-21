@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from app.video_shorts.routes.generation import (
     _flatten_transcript_words_for_snapping,
     _segments_for_indexed_keep_ranges,
+    _transcript_words_with_sentence_indexes,
 )
 from app.video_shorts.services.transcript_service import (
     _display_timed_words,
@@ -93,7 +94,7 @@ def test_display_words_restore_punctuation_without_changing_alignment_words():
     merged = _display_timed_words(segment, merge_joined=True)
 
     assert [word["word"] for word in segment["words"]] == ["Oran", "2", "1", "sonra", "0", "3"]
-    assert [word["display_word"] for word in display] == ["Oran", "2.", "1%,", "sonra", "0.", "3%."]
+    assert [word["display_word"] for word in display] == ["Oran", "2.1%,", "sonra", "0.3%."]
     assert [word["word"] for word in merged] == ["Oran", "2.1%,", "sonra", "0.3%."]
 
 
@@ -115,12 +116,20 @@ def test_display_words_interpolate_raw_token_missing_from_whisper_timings():
     assert display[2]["start"] == 0.9
     assert display[2]["end"] == 1.3
     assert display[2]["_interpolated_display_timing"] is True
-    # The timing layer stays untouched and therefore keeps the exact same cut indexes.
+    # Missing copy gets its own selectable identity and interpolated timing.
     flattened = _flatten_transcript_words_for_snapping([segment])
     assert [(word["start"], word["end"]) for word in flattened] == [
         (0.0, 0.4),
         (0.4, 0.9),
+        (0.9, 1.3),
         (1.3, 1.8),
+    ]
+    indexed = _transcript_words_with_sentence_indexes([segment])
+    assert [(word["index"], word["text"]) for word in indexed] == [
+        (0, "Ben"),
+        (1, "Amerika'dayım."),
+        (2, "yok."),
+        (3, "Buradayım."),
     ]
 
 
@@ -195,13 +204,88 @@ def test_word_edit_preserves_segment_punctuation_and_percent_signs():
         ],
     }
     display = _display_timed_words(segment)
-    display[2]["display_word"] = replace_display_word_text(
-        display[2]["display_word"],
+    display[1]["display_word"] = replace_display_word_text(
+        display[1]["display_word"],
         segment["words"][2]["word"],
         "4",
     )
 
     assert join_display_timed_words(display) == "Oran 2.4%, tamam."
+
+
+def test_groq_overlap_stays_absolute_and_is_clamped_in_spoken_order():
+    segments = [
+        {
+            "start": 282.37274,
+            "end": 289.63275,
+            "text": "how we",
+            "words": [
+                {"word": "how", "start": 289.133, "end": 289.413},
+                {"word": "we", "start": 289.413, "end": 289.593},
+            ],
+        },
+        {
+            "start": 289.63275,
+            "end": 294.83273,
+            "text": "maintain that",
+            "words": [
+                {"word": "maintain", "start": 289.253, "end": 290.113},
+                {"word": "that", "start": 290.113, "end": 290.273},
+            ],
+        },
+    ]
+
+    words = _transcript_words_with_sentence_indexes(segments)
+
+    assert [word["text"] for word in words] == ["how", "we", "maintain", "that"]
+    assert words[2]["start"] == 289.593
+    assert words[2]["end"] == 290.113
+    assert words[3]["start"] == 290.113
+
+
+def test_cross_segment_timing_only_word_does_not_duplicate_canonical_copy():
+    segments = [
+        {
+            "start": 289.63275,
+            "end": 294.83273,
+            "text": "so someone",
+            "words": [
+                {"word": "so", "start": 293.833, "end": 294.453},
+                {"word": "someone", "start": 294.453, "end": 294.793},
+                {"word": "who", "start": 294.333, "end": 295.073},
+            ],
+        },
+        {
+            "start": 294.83273,
+            "end": 300.09274,
+            "text": "who is",
+            "words": [
+                {"word": "is", "start": 295.073, "end": 295.293},
+            ],
+        },
+    ]
+
+    words = _transcript_words_with_sentence_indexes(segments)
+
+    assert [word["text"] for word in words] == ["so", "someone", "who", "is"]
+    assert words[2]["index"] == 2
+    assert words[2]["start"] >= words[1]["end"]
+    assert words[3]["start"] >= words[2]["end"]
+
+
+def test_boundary_transcript_keeps_words_whose_midpoints_are_inside_clip():
+    segment = {
+        "start": 13.4,
+        "end": 19.98,
+        "text": "fascinating talk continues",
+        "words": [
+            {"word": "fascinating", "start": 12.9, "end": 14.48},
+            {"word": "talk", "start": 14.48, "end": 15.04},
+            {"word": "continues", "start": 15.04, "end": 15.8},
+        ],
+    }
+
+    assert build_transcript_for_range([segment], 13.6, 15.1) == "fascinating talk"
 
 
 def test_indexed_clip_transcript_preserves_joined_decimal_tokens():

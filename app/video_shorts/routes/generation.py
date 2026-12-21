@@ -7528,19 +7528,10 @@ def _word_text_has_sentence_end(text: Any) -> bool:
 
 def _flatten_transcript_words_for_snapping(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     words: List[Dict[str, Any]] = []
+    previous_end: Optional[float] = None
     for segment in segments or []:
-        segment_start = _to_float(segment.get("start")) or 0.0
         segment_words = [word for word in (segment.get("words") or []) if isinstance(word, dict)]
-        projected = segment.get("display_words") or _display_timed_words(segment)
-        display_by_source: Dict[int, List[Dict[str, Any]]] = {}
-        for display_word in projected:
-            if not isinstance(display_word, dict):
-                continue
-            source_index = display_word.get("_source_word_index")
-            if source_index is None:
-                source_index = display_word.get("_display_anchor_word_index")
-            if isinstance(source_index, int):
-                display_by_source.setdefault(source_index, []).append(display_word)
+        projected = _display_timed_words(segment, merge_joined=True)
         explicit_timing_source = str(segment.get("word_timing_source") or "").strip().lower()
         synthetic_timing = explicit_timing_source == "synthetic"
         if not explicit_timing_source and len(segment_words) >= 3:
@@ -7557,37 +7548,41 @@ def _flatten_transcript_words_for_snapping(segments: List[Dict[str, Any]]) -> Li
                 contiguous = all(abs(spans[index][1] - spans[index + 1][0]) <= 0.002 for index in range(len(spans) - 1))
                 uniform = max(durations) - min(durations) <= 0.002
                 synthetic_timing = contiguous and uniform
-        for source_word_index, word in enumerate(segment_words):
-            if not isinstance(word, dict):
-                continue
-            start = _to_float(word.get("start"))
-            end = _to_float(word.get("end"))
+        for display_word in projected:
+            start = _to_float(display_word.get("start"))
+            end = _to_float(display_word.get("end"))
             if start is None:
                 continue
             if end is None:
                 end = start
-            # Some transcript providers store word offsets relative to the segment.
-            if start < segment_start - 0.25 and segment_start > 0:
-                start += segment_start
-                end += segment_start
-            timing_source = str(word.get("timing_source") or "").strip().lower()
+            if previous_end is not None and start < previous_end:
+                start = previous_end
+            end = max(float(start) + 0.01, float(end))
+            source_index = display_word.get("_source_word_index")
+            source_word = (
+                segment_words[source_index]
+                if isinstance(source_index, int) and 0 <= source_index < len(segment_words)
+                else {}
+            )
+            timing_source = str(source_word.get("timing_source") or "").strip().lower()
             if timing_source not in {"whisper_word", "synthetic"}:
-                timing_source = "synthetic" if synthetic_timing else "whisper_word"
-            source_display_words = display_by_source.get(source_word_index) or []
-            display_text = join_display_timed_words(source_display_words)
+                timing_source = "synthetic" if synthetic_timing or display_word.get("_interpolated_display_timing") else "whisper_word"
+            display_text = str(display_word.get("display_word") or display_word.get("word") or "").strip()
+            if not display_text:
+                continue
             words.append(
                 {
                     "start": float(start),
                     "end": float(end),
-                    "text": str(word.get("word") or word.get("text") or ""),
-                    "display_text": display_text or str(word.get("word") or word.get("text") or ""),
-                    "display_join_left": bool(
-                        source_display_words and source_display_words[0].get("display_join_left")
-                    ),
+                    "text": display_text,
+                    "display_text": display_text,
+                    "display_join_left": False,
                     "timing_source": timing_source,
+                    "interpolated": bool(display_word.get("_interpolated_display_timing")),
                 }
             )
-    return sorted(words, key=lambda item: (item["start"], item["end"]))
+            previous_end = float(end)
+    return words
 
 
 def _sentence_boundaries_from_words(words: List[Dict[str, Any]]) -> Tuple[List[float], List[float]]:
@@ -35396,6 +35391,7 @@ def edit_segment_text(video_pk):
             (
                 word for word in display_words
                 if word.get("_source_word_index") == target_segment_word_index
+                or target_segment_word_index in (word.get("_source_word_indexes") or [])
             ),
             None,
         )
