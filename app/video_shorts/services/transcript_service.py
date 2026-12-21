@@ -3954,6 +3954,20 @@ def _record_transcription_engine_used(
         conn.close()
 
 
+def _record_transcription_detected_language(*, job_id: Optional[str], detected_language: str) -> None:
+    if not job_id or not str(detected_language or "").strip():
+        return
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE shorts_render_jobs SET detected_language = ? WHERE id = ?",
+            [str(detected_language).strip().lower(), str(job_id)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _transcribe_with_word_timing_engine(
     video_path: Path,
     *,
@@ -3969,7 +3983,12 @@ def _transcribe_with_word_timing_engine(
                 pass
 
     requested_language = _normalize_whisper_language(spoken_language)
-    if requested_language and requested_language != "auto":
+    if engine_name == "assemblyai":
+        # AssemblyAI performs its own multilingual detection. Do not spend a
+        # separate Whisper request probing a hint that the provider ignores.
+        transcription_mode = ""
+        _emit("language_probe", "Detecting primary audio language with AssemblyAI.")
+    elif requested_language and requested_language != "auto":
         transcription_mode = requested_language
         _emit("language_mode", f"Language configured: {transcription_mode}.")
     else:
@@ -4100,6 +4119,10 @@ def transcribe_for_brand(
     detected_language = next(
         (str(segment.get("lang") or "").strip().lower() for segment in segments if segment.get("lang")),
         "",
+    )
+    _record_transcription_detected_language(
+        job_id=job_id,
+        detected_language=detected_language,
     )
     full_text_en = ""
     segments_en: List[Dict[str, Any]] = []

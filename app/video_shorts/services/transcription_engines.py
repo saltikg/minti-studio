@@ -5,7 +5,7 @@ from typing import Any
 from app.video_shorts.config import WORD_TIMING_ENGINE
 
 
-USER_TRANSCRIPTION_ENGINES = ("whisper1", "groq_v3", "groq_turbo")
+USER_TRANSCRIPTION_ENGINES = ("whisper1", "groq_v3", "groq_turbo", "assemblyai")
 DISCOVERY_DEMO_ORIGIN = "discovery_demo"
 
 

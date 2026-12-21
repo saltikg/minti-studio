@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024
 GROQ_CHUNK_OVERLAP_SECONDS = 1.0
+ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com"
+ASSEMBLYAI_SPEECH_MODEL = "assemblyai-stt-3-7"
 
 
 def _value(item: Any, key: str, default: Any = None) -> Any:
@@ -118,6 +120,200 @@ class GptTranscribeTranscriber(Transcriber):
             runtime_seconds=time.monotonic() - started,
             api_cost_usd=(seconds / 60.0) * self.price_per_minute_usd, audio_seconds=seconds,
         )
+
+
+def _assemblyai_words(items: Any) -> list[Word]:
+    result: list[Word] = []
+    for item in items or []:
+        try:
+            text = str(_value(item, "text", _value(item, "word", "")) or "").strip()
+            start = float(_value(item, "start")) / 1000.0
+            end = float(_value(item, "end")) / 1000.0
+            confidence = _value(item, "confidence")
+            if text and end >= start:
+                result.append(Word(
+                    text,
+                    start,
+                    end,
+                    float(confidence) if confidence is not None else None,
+                ))
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def _map_assemblyai_response(
+    response: Any,
+    sentences_response: Any,
+    *,
+    model: str = ASSEMBLYAI_SPEECH_MODEL,
+) -> Transcript:
+    segments: list[Segment] = []
+    for raw in _value(sentences_response, "sentences", []) or []:
+        words = _assemblyai_words(_value(raw, "words", []))
+        try:
+            start = float(_value(raw, "start")) / 1000.0
+            end = float(_value(raw, "end")) / 1000.0
+        except (TypeError, ValueError):
+            if not words:
+                continue
+            start, end = words[0].start, words[-1].end
+        segments.append(Segment(
+            str(_value(raw, "text", "") or "").strip(),
+            start,
+            end,
+            words,
+        ))
+    # Sentence words are canonical so the segment and flattened streams cannot
+    # diverge. The completed transcript words are only a fallback if sentence
+    # export is unexpectedly empty.
+    words = [word for segment in segments for word in segment.words]
+    if not words:
+        words = _assemblyai_words(_value(response, "words", []))
+    if not segments and words:
+        segments = [Segment(
+            str(_value(response, "text", "") or "").strip(),
+            words[0].start,
+            words[-1].end,
+            words,
+        )]
+    return Transcript(
+        text=str(_value(response, "text", "") or "").strip(),
+        segments=segments,
+        language=str(_value(response, "language_code", "") or "").strip().lower(),
+        words=words,
+        model=str(_value(response, "speech_model_used", model) or model),
+    )
+
+
+class AssemblyAITranscriber(Transcriber):
+    name = "assemblyai"
+    model = ASSEMBLYAI_SPEECH_MODEL
+    price_per_minute_usd = 0.21 / 60.0
+
+    def __init__(
+        self,
+        client: Any = None,
+        *,
+        sleep_fn: Any = time.sleep,
+        poll_interval_seconds: float = 3.0,
+        poll_timeout_seconds: float = 3600.0,
+    ):
+        api_key = (os.getenv("ASSEMBLYAI_API_KEY") or "").strip()
+        if client is None:
+            if not api_key:
+                raise RuntimeError("ASSEMBLYAI_API_KEY is not configured")
+            import requests
+
+            client = requests.Session()
+        self.client = client
+        self.headers = {"authorization": api_key} if api_key else {}
+        self.sleep_fn = sleep_fn
+        self.poll_interval_seconds = max(1.1, float(poll_interval_seconds))
+        self.poll_timeout_seconds = max(1.0, float(poll_timeout_seconds))
+        self._request_count = 0
+
+    def transcribe(self, audio_path: str | Path, language_hint: str | None = None) -> Transcript:
+        del language_hint  # AssemblyAI language detection is deliberately always enabled.
+        started = time.monotonic()
+        transcript_id = ""
+        self._request_count = 0
+        with tempfile.TemporaryDirectory(prefix="assemblyai_") as temp_dir:
+            prepared = Path(temp_dir) / "audio.flac"
+            _run_ffmpeg([
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(audio_path),
+                "-vn", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "flac",
+                "-y", str(prepared),
+            ])
+            audio_seconds = _audio_duration(prepared)
+            try:
+                with prepared.open("rb") as audio:
+                    uploaded = self._request("POST", "/v2/upload", data=audio).json()
+                audio_url = str(uploaded.get("upload_url") or "").strip()
+                if not audio_url:
+                    raise RuntimeError("AssemblyAI upload did not return an audio URL")
+                created = self._request(
+                    "POST",
+                    "/v2/transcript",
+                    json={
+                        "audio_url": audio_url,
+                        "speech_models": [self.model],
+                        "language_detection": True,
+                    },
+                ).json()
+                transcript_id = str(created.get("id") or "").strip()
+                if not transcript_id:
+                    raise RuntimeError("AssemblyAI did not return a transcript id")
+                completed = self._poll(transcript_id)
+                sentences = self._request(
+                    "GET", f"/v2/transcript/{transcript_id}/sentences",
+                ).json()
+                transcript = _map_assemblyai_response(completed, sentences, model=self.model)
+            finally:
+                if transcript_id:
+                    self._request("DELETE", f"/v2/transcript/{transcript_id}")
+        wall_seconds = time.monotonic() - started
+        transcript.runtime_seconds = wall_seconds
+        transcript.audio_seconds = audio_seconds
+        transcript.request_count = self._request_count
+        transcript.api_cost_usd = self.estimated_cost(audio_seconds)
+        logger.info(
+            "Word timing transcription engine=assemblyai model=%s audio_minutes=%.3f "
+            "wall_seconds=%.3f request_count=%s estimated_cost_usd=%.6f detected_language=%s",
+            transcript.model,
+            audio_seconds / 60.0,
+            wall_seconds,
+            transcript.request_count,
+            transcript.api_cost_usd,
+            transcript.language or "unknown",
+        )
+        return transcript
+
+    def _poll(self, transcript_id: str) -> Any:
+        deadline = time.monotonic() + self.poll_timeout_seconds
+        while True:
+            result = self._request("GET", f"/v2/transcript/{transcript_id}").json()
+            status = str(result.get("status") or "").strip().lower()
+            if status == "completed":
+                return result
+            if status == "error":
+                reason = str(result.get("error") or "transcription failed").strip()
+                raise RuntimeError(f"AssemblyAI transcription failed: {reason}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("AssemblyAI transcription timed out")
+            self.sleep_fn(self.poll_interval_seconds)
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        for attempt in range(1, 4):
+            data = kwargs.get("data")
+            if hasattr(data, "seek"):
+                data.seek(0)
+            try:
+                self._request_count += 1
+                response = self.client.request(
+                    method,
+                    f"{ASSEMBLYAI_BASE_URL}{path}",
+                    headers=self.headers,
+                    timeout=120,
+                    **kwargs,
+                )
+                status = int(getattr(response, "status_code", 0) or 0)
+            except Exception as exc:
+                raise RuntimeError("AssemblyAI request failed: network error") from exc
+            retryable = status == 429 or status >= 500
+            if 200 <= status < 300:
+                return response
+            if retryable and attempt < 3:
+                self.sleep_fn(float(2 ** (attempt - 1)))
+                continue
+            if status == 429:
+                reason = "rate limit"
+            elif status >= 500:
+                reason = f"service error ({status})"
+            else:
+                reason = f"request error ({status or 'unknown'})"
+            raise RuntimeError(f"AssemblyAI {reason}: attempts={attempt}")
+        raise RuntimeError("AssemblyAI request failed: attempts=3")
 
 
 @dataclass(frozen=True)

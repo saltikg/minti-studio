@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,10 +11,13 @@ from app.video_shorts.services.word_timing.engine import (
 )
 from app.video_shorts.services.word_timing.models import Segment, Transcript
 from app.video_shorts.services.word_timing.transcribers import (
+    ASSEMBLYAI_SPEECH_MODEL,
+    AssemblyAITranscriber,
     GroqWhisperTranscriber,
     GptTranscribeTranscriber,
     PreparedAudioChunk,
     WhisperOneTranscriber,
+    _map_assemblyai_response,
     _merge_chunk_transcripts,
 )
 
@@ -56,6 +60,96 @@ def test_gpt_transcribe_does_not_claim_word_timestamps(tmp_path):
     assert calls.payload["model"] == "gpt-transcribe"
     assert "timestamp_granularities" not in calls.payload
     assert transcript.words == []
+
+
+def test_assemblyai_mapping_converts_ms_and_keeps_sentence_words_canonical():
+    response = {
+        "text": "Hello, World!",
+        "language_code": "en",
+        "speech_model_used": ASSEMBLYAI_SPEECH_MODEL,
+        "words": [
+            {"text": "WRONG", "start": 0, "end": 100, "confidence": 0.1},
+        ],
+    }
+    sentences = {
+        "sentences": [{
+            "text": "Hello, World!",
+            "start": 125,
+            "end": 1425,
+            "words": [
+                {"text": "Hello,", "start": 125, "end": 625, "confidence": 0.98},
+                {"text": "World!", "start": 700, "end": 1425, "confidence": 0.97},
+            ],
+        }],
+    }
+
+    transcript = _map_assemblyai_response(response, sentences)
+
+    assert transcript.language == "en"
+    assert transcript.model == "assemblyai-stt-3-7"
+    assert transcript.words == [
+        Word("Hello,", 0.125, 0.625, 0.98),
+        Word("World!", 0.7, 1.425, 0.97),
+    ]
+    assert transcript.segments[0].text == "Hello, World!"
+    assert transcript.segments[0].words == transcript.words
+
+
+def test_assemblyai_async_flow_detects_language_and_deletes_transcript(tmp_path, monkeypatch):
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"audio")
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
+            if url.endswith("/v2/upload"):
+                return Response({"upload_url": "https://upload.example/audio"})
+            if method == "POST" and url.endswith("/v2/transcript"):
+                return Response({"id": "transcript-1"})
+            if method == "GET" and url.endswith("/sentences"):
+                return Response({"sentences": [{
+                    "text": "Merhaba.", "start": 0, "end": 1000,
+                    "words": [{"text": "Merhaba.", "start": 0, "end": 1000, "confidence": 0.99}],
+                }]})
+            if method == "GET":
+                return Response({
+                    "status": "completed", "text": "Merhaba.", "language_code": "tr",
+                    "speech_model_used": ASSEMBLYAI_SPEECH_MODEL,
+                })
+            return Response({"status": "deleted"})
+
+    session = Session()
+    monkeypatch.setattr(
+        "app.video_shorts.services.word_timing.transcribers._run_ffmpeg",
+        lambda command: Path(command[-1]).write_bytes(b"flac"),
+    )
+    monkeypatch.setattr(
+        "app.video_shorts.services.word_timing.transcribers._audio_duration",
+        lambda _path: 60.0,
+    )
+    transcript = AssemblyAITranscriber(session, sleep_fn=lambda _seconds: None).transcribe(audio, "en")
+
+    create_call = next(call for call in session.calls if call[0] == "POST" and call[1].endswith("/v2/transcript"))
+    assert create_call[2]["json"] == {
+        "audio_url": "https://upload.example/audio",
+        "speech_models": ["assemblyai-stt-3-7"],
+        "language_detection": True,
+    }
+    assert transcript.language == "tr"
+    assert transcript.api_cost_usd == pytest.approx(0.21 / 60.0)
+    assert any(method == "DELETE" and url.endswith("/v2/transcript/transcript-1") for method, url, _ in session.calls)
 
 
 def test_groq_verbose_response_parses_words_and_segments(tmp_path, monkeypatch):
@@ -194,7 +288,8 @@ def test_factory_default_and_comparison_metrics():
     assert create_engine("whisper1", client=object()).name == "whisper1"
     assert create_engine("groq_v3", client=object()).name == "groq_v3"
     assert create_engine("groq_turbo", client=object()).name == "groq_turbo"
-    assert {"groq_v3", "groq_turbo"}.issubset(set(registered_engines()))
+    assert create_engine("assemblyai", client=object()).name == "assemblyai"
+    assert {"groq_v3", "groq_turbo", "assemblyai"}.issubset(set(registered_engines()))
     assert WORD_TIMING_ENGINE == "whisper1"
     metrics = compare_words([Word("hello", 1, 2)], [Word("hello", 1.1, 2.2)], {"start": 1, "end": 2})
     assert metrics["wer"] == 0

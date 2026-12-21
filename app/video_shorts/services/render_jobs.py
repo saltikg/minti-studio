@@ -310,6 +310,7 @@ def _row_to_job(row: Any) -> Dict[str, Any]:
         "updated_at": _iso(row[15]),
         "deferred_until": _iso(row[16]) if len(row) > 16 else None,
         "engine_used": str(row[17] or "") if len(row) > 17 else "",
+        "detected_language": str(row[18] or "") if len(row) > 18 else "",
     }
 
 
@@ -334,6 +335,7 @@ def _job_select_sql() -> str:
             updated_at
             ,deferred_until
             ,engine_used
+            ,detected_language
         FROM {JOBS_TABLE}
     """
 
@@ -363,6 +365,7 @@ def ensure_render_jobs_schema(conn) -> None:
             timing_json {json_type}
             ,deferred_until TIMESTAMP
             ,engine_used VARCHAR
+            ,detected_language VARCHAR
         )
         """
     )
@@ -379,6 +382,7 @@ def ensure_render_jobs_schema(conn) -> None:
         ("input_hash", "VARCHAR"),
         ("deferred_until", "TIMESTAMP"),
         ("engine_used", "VARCHAR"),
+        ("detected_language", "VARCHAR"),
     ]
     for column_name, definition in extra_columns:
         if column_name not in cols:

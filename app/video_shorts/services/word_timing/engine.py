@@ -10,7 +10,13 @@ from typing import Any, Iterable
 
 from .aligners import Aligner, CtcForcedAligner, WhisperXAligner, audio_duration
 from .models import Segment, Word, WordTimeline
-from .transcribers import GroqWhisperTranscriber, GptTranscribeTranscriber, Transcriber, WhisperOneTranscriber
+from .transcribers import (
+    AssemblyAITranscriber,
+    GroqWhisperTranscriber,
+    GptTranscribeTranscriber,
+    Transcriber,
+    WhisperOneTranscriber,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -105,11 +111,13 @@ def create_engine(name: str, *, client: Any = None, aligner: str | None = None) 
             GroqWhisperTranscriber(client, model="whisper-large-v3-turbo"),
             name="groq_turbo",
         )
+    if normalized == "assemblyai":
+        return WordTimingEngine(AssemblyAITranscriber(client), name="assemblyai")
     raise ValueError(f"Unknown word timing engine: {name}")
 
 
 def registered_engines() -> tuple[str, ...]:
-    return ("whisper1", "gpt_transcribe+align", "groq_v3", "groq_turbo")
+    return ("whisper1", "gpt_transcribe+align", "groq_v3", "groq_turbo", "assemblyai")
 
 
 def _cpu_seconds() -> float:
