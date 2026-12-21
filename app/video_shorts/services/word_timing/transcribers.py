@@ -604,7 +604,7 @@ class DeepInfraWhisperTranscriber(GroqWhisperTranscriber):
         for attempt in range(1, 4):
             try:
                 with path.open("rb") as audio:
-                    data = {"task": "transcribe"}
+                    data = {"task": "transcribe", "chunk_level": "word"}
                     if language_hint and language_hint != "auto":
                         data["language"] = language_hint
                     response = self.client.request(

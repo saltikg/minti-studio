@@ -272,6 +272,7 @@ def test_deepinfra_native_response_mapping_and_chunk_merge(tmp_path, monkeypatch
 
     assert all(method == "POST" and url == DEEPINFRA_ENDPOINT for method, url, _ in session.calls)
     assert session.calls[0][2]["files"]["audio"][2] == "audio/flac"
+    assert session.calls[0][2]["data"]["chunk_level"] == "word"
     assert transcript.text == "Alpha join. Join omega."
     assert [word.text for word in transcript.words] == ["Alpha", "Join", "omega."]
     assert [word.start for word in transcript.words] == pytest.approx([9.0, 10.6, 11.4])
