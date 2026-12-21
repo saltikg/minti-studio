@@ -59,6 +59,7 @@ def test_customer_download_is_unchanged(monkeypatch):
 
 
 def test_demo_partial_failure_falls_back_to_full_download(monkeypatch, tmp_path):
+    monkeypatch.setattr(worker, "DEMO_PARTIAL_DOWNLOAD_ENABLED", True)
     calls = []
     full_path = tmp_path / "full.mp4"
     full_path.write_bytes(b"full")
@@ -113,6 +114,7 @@ def test_demo_partial_hardens_ffmpeg_inputs_without_exposing_proxy_arg(monkeypat
 
 
 def test_demo_partial_success_records_path_and_proxy_bytes(monkeypatch, tmp_path):
+    monkeypatch.setattr(worker, "DEMO_PARTIAL_DOWNLOAD_ENABLED", True)
     partial_path = tmp_path / "partial.mp4"
     partial_path.write_bytes(b"partial")
 
@@ -133,6 +135,94 @@ def test_demo_partial_success_records_path_and_proxy_bytes(monkeypatch, tmp_path
     assert fallback_used is False
     assert metrics["download_path"] == "partial"
     assert metrics["proxy_bytes_downloaded"] == 12345
+
+
+def test_demo_defaults_to_full_download_then_trim_without_partial_attempt(monkeypatch, tmp_path):
+    monkeypatch.setattr(worker, "DEMO_PARTIAL_DOWNLOAD_ENABLED", False)
+    calls = []
+    source_path = tmp_path / "full.mp4"
+    source_path.write_bytes(b"full")
+    trimmed_path = tmp_path / "trimmed.mp4"
+    trimmed_path.write_bytes(b"trimmed")
+
+    def download(*_args, section_end_seconds=None, metrics_out=None, **_kwargs):
+        calls.append(section_end_seconds)
+        metrics_out["proxy_bytes_downloaded"] = 45678
+        return source_path
+
+    trim_calls = []
+
+    def trim(path, *, max_seconds, video_id):
+        trim_calls.append((path, max_seconds, video_id))
+        return trimmed_path
+
+    monkeypatch.setattr(worker, "_download_youtube_video", download)
+    monkeypatch.setattr(worker, "_trim_demo_source_stream_copy", trim)
+    monkeypatch.setattr(worker, "_cleanup_download_path", lambda *_args, **_kwargs: None)
+    app = SimpleNamespace(logger=SimpleNamespace(warning=lambda *_args, **_kwargs: None, info=lambda *_args, **_kwargs: None))
+
+    path, partial_used, fallback_used, metrics = worker._download_youtube_video_for_ingest(
+        app, "https://youtube.test/watch?v=full-only", "full-only", demo_section_seconds=900
+    )
+
+    assert path == trimmed_path
+    assert calls == [None]
+    assert trim_calls == [(source_path, 900.0, "full-only")]
+    assert partial_used is False
+    assert fallback_used is False
+    assert metrics["download_path"] == "full_trimmed"
+    assert metrics["proxy_bytes_downloaded"] == 45678
+
+
+def test_demo_transcription_duration_is_capped_at_fifteen_minutes():
+    assert worker._demo_effective_duration_seconds(901.5, 3600, 900) == 900.0
+    assert worker._demo_effective_duration_seconds(840, 3600, 900) == 840.0
+    assert worker._demo_effective_duration_seconds(None, 3600, 900) == 900.0
+    assert worker._demo_effective_duration_seconds(3600, 3600, None) == 3600.0
+
+
+def test_customer_ingest_bot_check_alerts_immediately(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        worker,
+        "send_discovery_alert_once",
+        lambda key, reason, summary: sent.append((key, reason, summary)) or True,
+    )
+    job = {
+        "id": "customer-job-1",
+        "type": worker.JOB_TYPE_INGEST_YOUTUBE,
+        "attempts": 1,
+        "payload": {
+            "job_origin": worker.render_jobs.CUSTOMER_JOB_ORIGIN,
+            "video_id": "safe-video-id",
+            "video_pk": 123,
+        },
+    }
+
+    assert worker._alert_customer_ingest_bot_check(
+        job, RuntimeError("Sign in to confirm you're not a bot")
+    ) is True
+    assert sent[0][0] == "customer_ingest_bot_check:customer-job-1"
+    assert sent[0][1] == "customer_ingest_youtube_bot_check"
+    assert sent[0][2]["video_pk"] == "123"
+    assert "error" not in sent[0][2]
+
+
+def test_discovery_demo_bot_check_does_not_send_customer_alert(monkeypatch):
+    monkeypatch.setattr(
+        worker,
+        "send_discovery_alert_once",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not alert")),
+    )
+
+    assert worker._alert_customer_ingest_bot_check(
+        {
+            "id": "demo-job",
+            "type": worker.JOB_TYPE_INGEST_YOUTUBE,
+            "payload": {"job_origin": "discovery_demo"},
+        },
+        RuntimeError("Sign in to confirm you're not a bot"),
+    ) is False
 
 
 def test_demo_fallback_trim_is_stream_copy(monkeypatch, tmp_path):

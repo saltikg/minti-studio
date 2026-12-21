@@ -24,6 +24,8 @@ def _report():
             "needs_your_action": 2,
             "legacy_stale_over_30d": 4,
             "root_disk_pct": 61,
+            "demo_ingest_today": {"terminal_jobs": 5, "succeeded": 4, "failed": 1, "success_rate_pct": 80.0},
+            "demo_ingest_7d": {"terminal_jobs": 20, "succeeded": 18, "failed": 2, "success_rate_pct": 90.0},
             "first_email_queue": 0,
         },
         "clicked_today": [{"channel_name": "A Doctor", "category": "Doctors"}],
@@ -39,6 +41,8 @@ def test_render_outreach_report_has_html_and_plain_text():
     assert "Channels discovered | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 28" in rendered["text"]
     assert "A Doctor — Doctors" in rendered["text"]
     assert "Needs your action: 2" in rendered["text"]
+    assert "Demo ingest success today: 80.0% (4/5)" in rendered["text"]
+    assert "Demo ingest success last 7 days: 90.0% (18/20)" in rendered["text"]
     assert rendered["html"].index("Thu 19") < rendered["html"].index("Fri 13")
     assert "Legacy stale (state unchanged &gt;30 days)" in rendered["html"]
     assert "overflow-x:auto" in rendered["html"]

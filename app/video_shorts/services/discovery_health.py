@@ -240,6 +240,45 @@ def _queue_snapshot(now: datetime) -> Dict[str, Any]:
         conn.close()
 
 
+def _demo_ingest_success_snapshot(now: datetime) -> Dict[str, Any]:
+    today_start = datetime.combine(now.astimezone(_PT).date(), datetime.min.time(), tzinfo=_PT).astimezone(timezone.utc)
+    seven_day_start = today_start - timedelta(days=6)
+    conn = get_db_readonly()
+    try:
+        origin = _origin_sql(conn)
+
+        def _period(start: datetime) -> Dict[str, Any]:
+            row = conn.execute(
+                f"""
+                SELECT COUNT(*) FILTER (WHERE j.status IN ('done', 'failed')),
+                       COUNT(*) FILTER (WHERE j.status = 'done'),
+                       COUNT(*) FILTER (WHERE j.status = 'failed')
+                  FROM shorts_render_jobs j
+                 WHERE j.type = 'ingest_youtube'
+                   AND {origin} = 'discovery_demo'
+                   AND j.created_at >= ?
+                   AND j.created_at < ?
+                """,
+                [start, now],
+            ).fetchone()
+            terminal = int((row[0] if row else 0) or 0)
+            succeeded = int((row[1] if row else 0) or 0)
+            failed = int((row[2] if row else 0) or 0)
+            return {
+                "terminal_jobs": terminal,
+                "succeeded": succeeded,
+                "failed": failed,
+                "success_rate_pct": round((succeeded / terminal) * 100.0, 1) if terminal else None,
+            }
+
+        return {
+            "today": _period(today_start),
+            "last_7_days": _period(seven_day_start),
+        }
+    finally:
+        conn.close()
+
+
 def _generating_queue_stalls(now: datetime) -> list[Dict[str, Any]]:
     conn = get_db_readonly()
     try:
@@ -302,6 +341,7 @@ def evaluate_discovery_health(
     usage = shutil.disk_usage("/")
     disk_pct = int(round((usage.used / usage.total) * 100)) if usage.total else 0
     queue = _queue_snapshot(now)
+    demo_ingest_success = _demo_ingest_success_snapshot(now)
     generating = _generating_queue_stalls(now)
     conditions: list[Dict[str, Any]] = []
 
@@ -389,6 +429,7 @@ def evaluate_discovery_health(
         "evaluated_at_pt": now.astimezone(_PT).isoformat(),
         "disk_usage_pct": disk_pct,
         "queue": queue,
+        "demo_ingest_success": demo_ingest_success,
         "generating_queued_over_48h": generating,
         "conditions": conditions,
     }

@@ -168,6 +168,11 @@ def test_health_dry_run_reports_disk_and_queue_conditions(monkeypatch):
         },
     )
     monkeypatch.setattr(discovery_health, "_generating_queue_stalls", lambda _now: [])
+    monkeypatch.setattr(
+        discovery_health,
+        "_demo_ingest_success_snapshot",
+        lambda _now: {"today": {"success_rate_pct": 80.0}, "last_7_days": {"success_rate_pct": 90.0}},
+    )
     monkeypatch.setattr(discovery_health, "_load_alert_state", lambda _key: (None, {}))
     result = discovery_health.evaluate_discovery_health(
         gate_reason=None,
@@ -191,6 +196,11 @@ def test_customer_gate_alert_uses_active_jobs_and_includes_ids(monkeypatch):
         lambda _now: {"queued_over_24h": 0, "oldest_queued_at": None, "processing": 0, "last_activity_at": None},
     )
     monkeypatch.setattr(discovery_health, "_generating_queue_stalls", lambda _now: [])
+    monkeypatch.setattr(
+        discovery_health,
+        "_demo_ingest_success_snapshot",
+        lambda _now: {"today": {"success_rate_pct": 80.0}, "last_7_days": {"success_rate_pct": 90.0}},
+    )
     monkeypatch.setattr(discovery_health, "_load_alert_state", lambda _key: (None, {}))
     monkeypatch.setattr(discovery_health, "get_db_readonly", lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(

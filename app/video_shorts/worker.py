@@ -37,6 +37,7 @@ from app.video_shorts.config import (
     DISCOVERY_IDLE_DISK_USAGE_PCT_MAX,
     DISCOVERY_TEMP_JANITOR_INTERVAL_SECONDS,
     DISCOVERY_TEMP_JANITOR_MAX_AGE_SECONDS,
+    DEMO_PARTIAL_DOWNLOAD_ENABLED,
     DEMO_SOURCE_MAX_MINUTES,
     ORPHAN_PROCESS_JANITOR_INTERVAL_SECONDS,
     ORPHAN_PROCESS_JANITOR_MAX_AGE_SECONDS,
@@ -131,6 +132,7 @@ from app.video_shorts.services.lead_pipeline import record_lead_pipeline_event_f
 from app.video_shorts.services.discovery_health import (
     evaluate_discovery_health,
     reconcile_failed_discovery_downloads,
+    send_discovery_alert_once,
 )
 from app.video_shorts.services.outreach_email_send import process_due_scheduled_outreach_email
 from app.video_shorts.services.email_sequence import process_due_signup_nurture_email
@@ -1453,6 +1455,17 @@ def _demo_download_section_seconds(job_origin: str, duration_seconds: Any) -> Op
     return limit_seconds if duration > limit_seconds else None
 
 
+def _demo_effective_duration_seconds(
+    media_duration_seconds: Any,
+    source_duration_seconds: Any,
+    demo_max_seconds: Optional[float],
+) -> float:
+    duration = float(media_duration_seconds or source_duration_seconds or demo_max_seconds or 0.0)
+    if demo_max_seconds is not None:
+        duration = min(duration, float(demo_max_seconds))
+    return max(0.0, duration)
+
+
 def _classify_demo_download_failure(exc: Exception) -> str:
     """Return a bounded, credential-free reason suitable for logs and job JSON."""
     message = str(exc or "").lower()
@@ -1465,6 +1478,32 @@ def _classify_demo_download_failure(exc: Exception) -> str:
     if "timed out" in message or "timeout" in message:
         return "timeout"
     return type(exc).__name__.lower()[:80] or "download_error"
+
+
+def _alert_customer_ingest_bot_check(job: Dict[str, Any], exc: Exception) -> bool:
+    if str(job.get("type") or "") != JOB_TYPE_INGEST_YOUTUBE:
+        return False
+    payload = job.get("payload") or {}
+    origin = str(payload.get("job_origin") or "").strip().lower()
+    customer_origins = {
+        render_jobs.ADMIN_JOB_ORIGIN,
+        render_jobs.CUSTOMER_JOB_ORIGIN,
+        render_jobs.AUTO_RENDER_JOB_ORIGIN,
+    }
+    if origin not in customer_origins or _classify_demo_download_failure(exc) != "youtube_bot_check":
+        return False
+    job_id = str(job.get("id") or "unknown")
+    return send_discovery_alert_once(
+        f"customer_ingest_bot_check:{job_id}",
+        "customer_ingest_youtube_bot_check",
+        {
+            "job_id": job_id,
+            "job_origin": origin,
+            "video_id": str(payload.get("video_id") or ""),
+            "video_pk": str(payload.get("video_pk") or ""),
+            "attempt": int(job.get("attempts") or 0),
+        },
+    )
 
 
 def _trim_demo_source_stream_copy(source_path: Path, *, max_seconds: float, video_id: str) -> Path:
@@ -1518,6 +1557,33 @@ def _download_youtube_video_for_ingest(
     started_at = time.monotonic()
     proxy_bytes_downloaded = 0
     failure_reasons: list[str] = []
+    if demo_section_seconds is not None and not DEMO_PARTIAL_DOWNLOAD_ENABLED:
+        full_metrics: Dict[str, Any] = {}
+        full_path = _download_youtube_video(
+            video_url,
+            video_id,
+            progress_cb=progress_cb,
+            prefer_1440p=prefer_1440p,
+            metrics_out=full_metrics,
+        )
+        proxy_bytes_downloaded += int(full_metrics.get("proxy_bytes_downloaded") or 0)
+        trimmed_path = _trim_demo_source_stream_copy(
+            full_path,
+            max_seconds=float(demo_section_seconds),
+            video_id=video_id,
+        )
+        _cleanup_download_path(full_path)
+        return (
+            trimmed_path,
+            False,
+            False,
+            {
+                "download_path": "full_trimmed",
+                "failure_reason": "",
+                "proxy_bytes_downloaded": proxy_bytes_downloaded,
+                "download_seconds": round(time.monotonic() - started_at, 3),
+            },
+        )
     # Proxy exits are intentionally rotated: bot checks and 502s are commonly
     # session-specific, while a failed extraction transfers very little data.
     partial_attempts = 5 if demo_section_seconds is not None else 1
@@ -2126,22 +2192,23 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
                 local_path,
                 context=f"youtube_ingest_demo_trim video_pk={video_pk} video_id={video_id}",
             )
+        effective_duration_seconds = _demo_effective_duration_seconds(
+            exact_media_duration,
+            duration_seconds,
+            demo_section_seconds,
+        )
         if demo_section_seconds is not None:
             app.logger.info(
                 "Demo ingest download video_id=%s download_path=%s failure_reason=%s "
-                "proxy_bytes_downloaded=%s download_seconds=%s media_duration_seconds=%s",
+                "proxy_bytes_downloaded=%s download_seconds=%s media_duration_seconds=%s "
+                "transcription_minutes=%s",
                 video_id,
                 demo_download_metrics.get("download_path") or "unknown",
                 demo_download_metrics.get("failure_reason") or "none",
                 int(demo_download_metrics.get("proxy_bytes_downloaded") or 0),
                 float(demo_download_metrics.get("download_seconds") or 0.0),
                 round(float(exact_media_duration or 0.0), 3),
-            )
-        effective_duration_seconds = exact_media_duration or duration_seconds
-        if demo_section_seconds is not None:
-            effective_duration_seconds = min(
-                float(effective_duration_seconds or demo_section_seconds),
-                float(demo_section_seconds),
+                round(float(effective_duration_seconds or 0.0) / 60.0, 3),
             )
         if bill_usage:
             _enforce_source_video_quota(owner_user_id, effective_duration_seconds)
@@ -2335,6 +2402,9 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             "demo_download_failure_reason": demo_download_metrics.get("failure_reason") or None,
             "demo_proxy_bytes_downloaded": int(demo_download_metrics.get("proxy_bytes_downloaded") or 0),
             "demo_download_seconds": float(demo_download_metrics.get("download_seconds") or 0.0),
+            "demo_transcription_minutes": round(float(effective_duration_seconds or 0.0) / 60.0, 3)
+            if demo_section_seconds is not None
+            else None,
         }
         _set_quick_session_state(
             session_id,
@@ -3142,6 +3212,13 @@ def _process_next_job(
         )
         return True
     except Exception as exc:
+        try:
+            _alert_customer_ingest_bot_check(job, exc)
+        except Exception:
+            app.logger.exception(
+                "Customer ingest bot-check alert failed job_id=%s",
+                job.get("id"),
+            )
         if job.get("type") == JOB_TYPE_RENDER_SHORT and _is_oom_killed_media_process(exc):
             if _discovery_oom_fallback_available(job):
                 render_timing.set_metadata(discovery_retry_used=True)

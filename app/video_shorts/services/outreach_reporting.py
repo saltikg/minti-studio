@@ -510,6 +510,9 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
         send_alerts=False,
         now=now_utc,
     )
+    demo_ingest_success = health.get("demo_ingest_success") or {}
+    demo_ingest_today = demo_ingest_success.get("today") or {}
+    demo_ingest_7d = demo_ingest_success.get("last_7_days") or {}
     active_health_reasons = {
         item["reason"] for item in health.get("conditions", []) if item.get("active")
     }
@@ -563,6 +566,8 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
             "needs_your_action": needs_your_action,
             "legacy_stale_over_30d": legacy_stale,
             "root_disk_pct": int(health.get("disk_usage_pct") or 0),
+            "demo_ingest_today": demo_ingest_today,
+            "demo_ingest_7d": demo_ingest_7d,
             "first_email_queue": first_email_queue,
             "hunter_calls": int(hunter_usage.get("calls") or 0),
             "hunter_credits_used": float(hunter_usage.get("credits_used") or 0),
@@ -606,6 +611,16 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
             f"Needs your action: {status.get('needs_your_action', 0)}",
             f"Legacy stale (state unchanged >30 days): {status['legacy_stale_over_30d']}",
             f"Root disk: {status['root_disk_pct']}%",
+            "Demo ingest success today: "
+            + (f"{status.get('demo_ingest_today', {}).get('success_rate_pct')}% "
+               f"({status.get('demo_ingest_today', {}).get('succeeded', 0)}/"
+               f"{status.get('demo_ingest_today', {}).get('terminal_jobs', 0)})"
+               if status.get('demo_ingest_today', {}).get('success_rate_pct') is not None else "n/a"),
+            "Demo ingest success last 7 days: "
+            + (f"{status.get('demo_ingest_7d', {}).get('success_rate_pct')}% "
+               f"({status.get('demo_ingest_7d', {}).get('succeeded', 0)}/"
+               f"{status.get('demo_ingest_7d', {}).get('terminal_jobs', 0)})"
+               if status.get('demo_ingest_7d', {}).get('success_rate_pct') is not None else "n/a"),
             "",
             "Clicked today",
         ]
@@ -647,6 +662,20 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
             ("Needs your action", status.get("needs_your_action", 0)),
             ("Legacy stale (state unchanged >30 days)", status["legacy_stale_over_30d"]),
             ("Root disk", f"{status['root_disk_pct']}%"),
+            (
+                "Demo ingest success today",
+                f"{status.get('demo_ingest_today', {}).get('success_rate_pct')}% "
+                f"({status.get('demo_ingest_today', {}).get('succeeded', 0)}/"
+                f"{status.get('demo_ingest_today', {}).get('terminal_jobs', 0)})"
+                if status.get('demo_ingest_today', {}).get('success_rate_pct') is not None else "n/a",
+            ),
+            (
+                "Demo ingest success last 7 days",
+                f"{status.get('demo_ingest_7d', {}).get('success_rate_pct')}% "
+                f"({status.get('demo_ingest_7d', {}).get('succeeded', 0)}/"
+                f"{status.get('demo_ingest_7d', {}).get('terminal_jobs', 0)})"
+                if status.get('demo_ingest_7d', {}).get('success_rate_pct') is not None else "n/a",
+            ),
         )
     )
     clicked_html = (
