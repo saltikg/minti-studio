@@ -3983,11 +3983,11 @@ def _transcribe_with_word_timing_engine(
                 pass
 
     requested_language = _normalize_whisper_language(spoken_language)
-    if engine_name == "assemblyai":
-        # AssemblyAI performs its own multilingual detection. Do not spend a
-        # separate Whisper request probing a hint that the provider ignores.
+    if engine_name in {"assemblyai", "deepinfra_v3"}:
+        # These providers perform their own multilingual detection. Do not
+        # spend a separate Whisper request probing a hint they do not need.
         transcription_mode = ""
-        _emit("language_probe", "Detecting primary audio language with AssemblyAI.")
+        _emit("language_probe", f"Detecting primary audio language with {engine_name}.")
     elif requested_language and requested_language != "auto":
         transcription_mode = requested_language
         _emit("language_mode", f"Language configured: {transcription_mode}.")

@@ -20,7 +20,7 @@ class _ResultConn:
 
 @pytest.mark.parametrize(
     ("stored", "expected"),
-    [(None, "whisper1"), ("whisper1", "whisper1"), ("groq_v3", "groq_v3"), ("groq_turbo", "groq_turbo"), ("assemblyai", "assemblyai")],
+    [(None, "whisper1"), ("whisper1", "whisper1"), ("groq_v3", "groq_v3"), ("groq_turbo", "groq_turbo"), ("assemblyai", "assemblyai"), ("deepinfra_v3", "deepinfra_v3")],
 )
 def test_user_engine_override_resolves_and_null_uses_global(monkeypatch, stored, expected):
     monkeypatch.setattr(transcription_engines, "WORD_TIMING_ENGINE", "whisper1")

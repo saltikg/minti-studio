@@ -13,6 +13,8 @@ from app.video_shorts.services.word_timing.models import Segment, Transcript
 from app.video_shorts.services.word_timing.transcribers import (
     ASSEMBLYAI_SPEECH_MODEL,
     AssemblyAITranscriber,
+    DEEPINFRA_ENDPOINT,
+    DeepInfraWhisperTranscriber,
     GroqWhisperTranscriber,
     GptTranscribeTranscriber,
     PreparedAudioChunk,
@@ -214,6 +216,112 @@ def test_groq_chunk_merge_offsets_and_deduplicates_overlap(tmp_path):
     assert merged.words[2].start == pytest.approx(11.4)
 
 
+def test_deepinfra_native_response_mapping_and_chunk_merge(tmp_path, monkeypatch):
+    first_path = tmp_path / "one.flac"
+    second_path = tmp_path / "two.flac"
+    first_path.write_bytes(b"one")
+    second_path.write_bytes(b"two")
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+            self.responses = [
+                {
+                    "text": "Alpha join.", "language": "en",
+                    "segments": [{"text": "Alpha join.", "start": 9.0, "end": 10.9}],
+                    "words": [
+                        {"text": "Alpha", "start": 9.0, "end": 9.4},
+                        {"text": "join.", "start": 10.6, "end": 10.9},
+                    ],
+                },
+                {
+                    "text": "Join omega.", "language": "en",
+                    "segments": [{"text": "Join omega.", "start": 0.6, "end": 2.0}],
+                    "words": [
+                        {"text": "Join", "start": 0.6, "end": 0.9},
+                        {"text": "omega.", "start": 1.4, "end": 2.0},
+                    ],
+                },
+            ]
+
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
+            return Response(self.responses.pop(0))
+
+    session = Session()
+    transcriber = DeepInfraWhisperTranscriber(session, sleep_fn=lambda _seconds: None)
+    monkeypatch.setattr(
+        transcriber,
+        "_prepare_chunks",
+        lambda _source, _temp: [
+            PreparedAudioChunk(first_path, 0.0, 11.0),
+            PreparedAudioChunk(second_path, 10.0, 20.0),
+        ],
+    )
+
+    transcript = transcriber.transcribe(first_path)
+
+    assert all(method == "POST" and url == DEEPINFRA_ENDPOINT for method, url, _ in session.calls)
+    assert session.calls[0][2]["files"]["audio"][2] == "audio/flac"
+    assert transcript.text == "Alpha join. Join omega."
+    assert [word.text for word in transcript.words] == ["Alpha", "Join", "omega."]
+    assert [word.start for word in transcript.words] == pytest.approx([9.0, 10.6, 11.4])
+    assert sum(len(segment.words) for segment in transcript.segments) == len(transcript.words)
+    assert transcript.api_cost_usd == pytest.approx(20.0 / 60.0 * 0.00045)
+
+
+def test_deepinfra_balance_error_is_clear(tmp_path):
+    audio = tmp_path / "clip.flac"
+    audio.write_bytes(b"audio")
+
+    class Session:
+        def request(self, *_args, **_kwargs):
+            return SimpleNamespace(status_code=402)
+
+    transcriber = DeepInfraWhisperTranscriber(Session(), sleep_fn=lambda _seconds: None)
+    with pytest.raises(RuntimeError, match="DeepInfra balance empty"):
+        transcriber._request_chunk(audio, None)
+
+
+def test_deepinfra_retries_429_and_5xx(tmp_path):
+    audio = tmp_path / "clip.flac"
+    audio.write_bytes(b"audio")
+
+    class Response:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self.payload = payload or {}
+
+        def json(self):
+            return self.payload
+
+    class Session:
+        def __init__(self):
+            self.responses = [Response(429), Response(503), Response(200, {"text": "ok"})]
+
+        def request(self, *_args, **_kwargs):
+            return self.responses.pop(0)
+
+    sleeps = []
+    transcriber = DeepInfraWhisperTranscriber(
+        Session(), sleep_fn=lambda seconds: sleeps.append(seconds),
+    )
+    response, attempts = transcriber._request_chunk(audio, None)
+
+    assert response["text"] == "ok"
+    assert attempts == 3
+    assert sleeps == [1.0, 2.0]
+
+
 def test_groq_retries_429_up_to_three_requests(tmp_path):
     audio = tmp_path / "clip.flac"
     audio.write_bytes(b"audio")
@@ -289,7 +397,8 @@ def test_factory_default_and_comparison_metrics():
     assert create_engine("groq_v3", client=object()).name == "groq_v3"
     assert create_engine("groq_turbo", client=object()).name == "groq_turbo"
     assert create_engine("assemblyai", client=object()).name == "assemblyai"
-    assert {"groq_v3", "groq_turbo", "assemblyai"}.issubset(set(registered_engines()))
+    assert create_engine("deepinfra_v3", client=object()).name == "deepinfra_v3"
+    assert {"groq_v3", "groq_turbo", "assemblyai", "deepinfra_v3"}.issubset(set(registered_engines()))
     assert WORD_TIMING_ENGINE == "whisper1"
     metrics = compare_words([Word("hello", 1, 2)], [Word("hello", 1.1, 2.2)], {"start": 1, "end": 2})
     assert metrics["wer"] == 0

@@ -20,6 +20,11 @@ GROQ_UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024
 GROQ_CHUNK_OVERLAP_SECONDS = 1.0
 ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com"
 ASSEMBLYAI_SPEECH_MODEL = "assemblyai-stt-3-7"
+DEEPINFRA_ENDPOINT = "https://api.deepinfra.com/v1/inference/openai/whisper-large-v3"
+DEEPINFRA_MODEL = "openai/whisper-large-v3"
+# DeepInfra does not publish a Whisper-specific upload limit. Keep the proven
+# Groq ceiling as a conservative client-side safety limit.
+DEEPINFRA_UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024
 
 
 def _value(item: Any, key: str, default: Any = None) -> Any:
@@ -325,6 +330,7 @@ class PreparedAudioChunk:
 
 class GroqWhisperTranscriber(Transcriber):
     name = "groq-whisper"
+    provider_name = "Groq"
     model_prices_per_hour = {
         "whisper-large-v3": 0.111,
         "whisper-large-v3-turbo": 0.04,
@@ -468,10 +474,166 @@ class GroqWhisperTranscriber(Transcriber):
                 continue
             if chunk_path.stat().st_size > self.upload_limit_bytes:
                 raise RuntimeError(
-                    f"Groq prepared audio chunk exceeds {self.upload_limit_bytes} byte upload limit"
+                    f"{self.provider_name} prepared audio chunk exceeds "
+                    f"{self.upload_limit_bytes} byte upload limit"
                 )
             chunks.append(PreparedAudioChunk(chunk_path, start, end))
         return chunks
+
+
+def _canonicalize_timed_transcript(transcript: Transcript) -> Transcript:
+    ordered_words: list[Word] = []
+    previous_start = 0.0
+    for word in sorted(transcript.words, key=lambda item: (item.start, item.end)):
+        start = max(previous_start, float(word.start))
+        end = max(start, float(word.end))
+        ordered_words.append(Word(word.text, start, end, word.confidence))
+        previous_start = start
+    raw_segments = sorted(transcript.segments, key=lambda item: (item.start, item.end))
+    ranges = []
+    for segment in raw_segments:
+        start = max(0.0, float(segment.start))
+        ranges.append((start, max(start, float(segment.end))))
+    word_buckets: list[list[Word]] = [[] for _segment in raw_segments]
+    for word in ordered_words:
+        midpoint = (word.start + word.end) / 2.0
+        candidates = [
+            index for index, (start, end) in enumerate(ranges)
+            if start <= midpoint <= end
+        ]
+        if candidates:
+            selected = min(
+                candidates,
+                key=lambda index: abs(midpoint - (ranges[index][0] + ranges[index][1]) / 2.0),
+            )
+            word_buckets[selected].append(word)
+    segments: list[Segment] = []
+    for index, segment in enumerate(raw_segments):
+        start, end = ranges[index]
+        words = word_buckets[index]
+        text = str(segment.text or "").strip() or " ".join(word.text for word in words).strip()
+        if text:
+            segments.append(Segment(text, start, end, words))
+    if not segments and ordered_words:
+        segments = [Segment(
+            str(transcript.text or "").strip() or " ".join(word.text for word in ordered_words),
+            ordered_words[0].start,
+            ordered_words[-1].end,
+            ordered_words,
+        )]
+    canonical_text = " ".join(segment.text for segment in segments).strip()
+    transcript.text = canonical_text or str(transcript.text or "").strip()
+    transcript.words = ordered_words
+    transcript.segments = segments
+    return transcript
+
+
+class DeepInfraWhisperTranscriber(GroqWhisperTranscriber):
+    name = "deepinfra_v3"
+    provider_name = "DeepInfra"
+    model = DEEPINFRA_MODEL
+    price_per_minute_usd = 0.00045
+
+    def __init__(
+        self,
+        client: Any = None,
+        *,
+        upload_limit_bytes: int = DEEPINFRA_UPLOAD_LIMIT_BYTES,
+        sleep_fn: Any = time.sleep,
+    ):
+        api_key = (os.getenv("DEEPINFRA_API_KEY") or "").strip()
+        if client is None:
+            if not api_key:
+                raise RuntimeError("DEEPINFRA_API_KEY is not configured")
+            import requests
+
+            client = requests.Session()
+        self.client = client
+        self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.upload_limit_bytes = max(1, int(upload_limit_bytes))
+        self.sleep_fn = sleep_fn
+
+    def estimated_cost(self, audio_seconds: float, request_count: int = 1) -> float:
+        return Transcriber.estimated_cost(self, audio_seconds, request_count)
+
+    def transcribe(self, audio_path: str | Path, language_hint: str | None = None) -> Transcript:
+        started = time.monotonic()
+        request_count = 0
+        with tempfile.TemporaryDirectory(prefix="deepinfra_whisper_") as temp_dir:
+            chunks = self._prepare_chunks(Path(audio_path), Path(temp_dir))
+            chunk_results: list[tuple[PreparedAudioChunk, Transcript]] = []
+            for chunk in chunks:
+                response, attempts = self._request_chunk(chunk.path, language_hint)
+                request_count += attempts
+                segments = _segments(response)
+                words = _words(_value(response, "words", [])) or [
+                    word for segment in segments for word in segment.words
+                ]
+                chunk_results.append((
+                    chunk,
+                    _canonicalize_timed_transcript(Transcript(
+                        text=str(_value(response, "text", "") or "").strip(),
+                        segments=segments,
+                        language=str(_value(response, "language", language_hint or "") or ""),
+                        words=words,
+                        model=self.model,
+                    )),
+                ))
+            transcript = _canonicalize_timed_transcript(
+                _merge_chunk_transcripts(chunk_results, model=self.model)
+            )
+        audio_seconds = max((chunk.end for chunk, _result in chunk_results), default=0.0)
+        wall_seconds = time.monotonic() - started
+        transcript.runtime_seconds = wall_seconds
+        transcript.audio_seconds = audio_seconds
+        transcript.request_count = request_count
+        transcript.api_cost_usd = self.estimated_cost(audio_seconds, request_count)
+        logger.info(
+            "Word timing transcription engine=deepinfra_v3 model=%s audio_minutes=%.3f "
+            "wall_seconds=%.3f request_count=%s estimated_cost_usd=%.6f detected_language=%s",
+            self.model,
+            audio_seconds / 60.0,
+            wall_seconds,
+            request_count,
+            transcript.api_cost_usd,
+            transcript.language or "unknown",
+        )
+        return transcript
+
+    def _request_chunk(self, path: Path, language_hint: str | None) -> tuple[Any, int]:
+        for attempt in range(1, 4):
+            try:
+                with path.open("rb") as audio:
+                    data = {"task": "transcribe"}
+                    if language_hint and language_hint != "auto":
+                        data["language"] = language_hint
+                    response = self.client.request(
+                        "POST",
+                        DEEPINFRA_ENDPOINT,
+                        headers=self.headers,
+                        files={"audio": (path.name, audio, "audio/flac")},
+                        data=data,
+                        timeout=900,
+                    )
+                status = int(getattr(response, "status_code", 0) or 0)
+            except Exception as exc:
+                raise RuntimeError("DeepInfra transcription error: network error") from exc
+            if 200 <= status < 300:
+                return response.json(), attempt
+            if status == 402:
+                raise RuntimeError("DeepInfra balance empty")
+            retryable = status == 429 or status >= 500
+            if retryable and attempt < 3:
+                self.sleep_fn(float(2 ** (attempt - 1)))
+                continue
+            if status == 429:
+                reason = "DeepInfra rate limit"
+            elif status >= 500:
+                reason = f"DeepInfra service error ({status})"
+            else:
+                reason = f"DeepInfra transcription error ({status or 'unknown'})"
+            raise RuntimeError(f"{reason}: attempts={attempt}")
+        raise RuntimeError("DeepInfra transcription failed: attempts=3")
 
 
 def _http_status(exc: Exception) -> int | None:
