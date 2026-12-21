@@ -7211,6 +7211,10 @@
   </div>
 </div>
 
+{% if is_admin and video.engine_used %}
+<div class="mb-2"><span class="badge text-bg-secondary">engine: {{ video.engine_used }}</span></div>
+{% endif %}
+
 {% if not editor_is_admin_operation %}
 {% set delete_video_modal_id = 'deleteSourceVideoModal' %}
 {% set delete_video_modal_label_id = 'deleteSourceVideoModalLabel' %}

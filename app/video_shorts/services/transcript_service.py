@@ -45,6 +45,8 @@ from app.video_shorts.services.db import _ensure_transcript_schema, get_db, get_
 from app.video_shorts.services.media_utils import _extract_audio_segment, _resolve_ffmpeg, run_media_subprocess
 from app.video_shorts.services.transcript_lang_tagging import infer_lang_from_text, tag_segments_with_language
 from app.video_shorts.services.text_case import uppercase_text
+from app.video_shorts.services.transcription_engines import resolve_transcription_engine
+from app.video_shorts.services.word_timing import create_engine
 import re
 
 
@@ -3927,11 +3929,120 @@ def _translate_audio_with_whisper(
             shutil.rmtree(directory, ignore_errors=True)
 
 
+def _record_transcription_engine_used(
+    *,
+    engine_used: str,
+    video_id: str,
+    owner_user_id: Optional[str],
+    video_pk: Optional[int],
+    job_id: Optional[str],
+) -> None:
+    if video_pk is None and not owner_user_id and not job_id:
+        return
+    conn = get_db()
+    try:
+        if video_pk is not None:
+            conn.execute(
+                "UPDATE youtube_videos SET engine_used = ? WHERE id = ?",
+                [engine_used, int(video_pk)],
+            )
+        elif owner_user_id:
+            conn.execute(
+                """
+                UPDATE youtube_videos
+                   SET engine_used = ?
+                 WHERE video_id = ? AND CAST(owner_user_id AS VARCHAR) = ?
+                """,
+                [engine_used, video_id, str(owner_user_id)],
+            )
+        if job_id:
+            conn.execute(
+                "UPDATE shorts_render_jobs SET engine_used = ? WHERE id = ?",
+                [engine_used, str(job_id)],
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _transcribe_with_word_timing_engine(
+    video_path: Path,
+    *,
+    engine_name: str,
+    progress_cb: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
+    spoken_language: str = "auto",
+) -> Tuple[str, List[Dict[str, Any]]]:
+    def _emit(stage: str, message: str, **extra: Any) -> None:
+        if progress_cb:
+            try:
+                progress_cb(stage, message, extra)
+            except Exception:
+                pass
+
+    requested_language = _normalize_whisper_language(spoken_language)
+    if requested_language and requested_language != "auto":
+        transcription_mode = requested_language
+        _emit("language_mode", f"Language configured: {transcription_mode}.")
+    else:
+        _emit("language_probe", "Detecting primary audio language.")
+        transcription_mode = _detect_primary_audio_language(video_path)
+        if transcription_mode:
+            _emit("language_mode", f"Language detected: {transcription_mode}.")
+        else:
+            _emit("language_mode", "Language uncertain. Running auto mode.")
+
+    _emit("transcription_start", f"Transcribing with {engine_name}.")
+    timeline = create_engine(engine_name).build(
+        video_path,
+        padding_s=0,
+        language_hint=transcription_mode or None,
+    )
+    detected_language = str(timeline.language or transcription_mode or "").strip().lower()
+    segments: List[Dict[str, Any]] = []
+    for segment in timeline.segments:
+        segment_words = [
+            {
+                "word": word.text,
+                "start": float(word.start),
+                "end": float(word.end),
+                "probability": word.confidence,
+            }
+            for word in segment.words
+        ]
+        segments.append(
+            {
+                "start": float(segment.start),
+                "end": float(segment.end),
+                "duration": max(0.0, float(segment.end) - float(segment.start)),
+                "lang": detected_language,
+                "label": "speech",
+                "tr_text": segment.text if detected_language == "tr" else None,
+                "ar_text": None,
+                "text": segment.text,
+                "words": segment_words,
+                "word_tags": None,
+            }
+        )
+    full_text = " ".join(str(segment.get("text") or "").strip() for segment in segments).strip()
+    if detected_language == "tr":
+        full_text, segments, _changed = transliterate_turkish_arabic_transcript(
+            full_text,
+            segments,
+            language_hint="tr",
+        )
+    _emit("transcription_done", f"Transcription completed with {engine_name}.", segment_count=len(segments))
+    return full_text, segments
+
+
 def transcribe_for_brand(
     video_path: Path,
     *,
     video_id: str,
     brand_id: Optional[str],
+    owner_user_id: Optional[str] = None,
+    video_pk: Optional[int] = None,
+    job_id: Optional[str] = None,
+    job_origin: str = "",
     progress_cb: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     from app.video_shorts.services.brands import get_brand_language_settings
@@ -3939,6 +4050,11 @@ def transcribe_for_brand(
     conn = get_db_readonly()
     try:
         settings = get_brand_language_settings(conn, brand_id)
+        selected_engine = resolve_transcription_engine(
+            conn,
+            owner_user_id,
+            job_origin=job_origin,
+        )
     finally:
         conn.close()
     direct_english_translation = (
@@ -3946,6 +4062,14 @@ def transcribe_for_brand(
         and settings["spoken_language"] not in {"auto", "en"}
     )
     if direct_english_translation:
+        engine_used = "whisper1"
+        _record_transcription_engine_used(
+            engine_used=engine_used,
+            video_id=video_id,
+            owner_user_id=owner_user_id,
+            video_pk=video_pk,
+            job_id=job_id,
+        )
         full_text_en, segments_en = load_cached_english_track(video_id)
         if not segments_en:
             full_text_en, segments_en = _translate_audio_with_whisper(
@@ -3960,13 +4084,30 @@ def transcribe_for_brand(
             "detected_language": settings["spoken_language"],
             "full_text_en": full_text_en,
             "segments_en": segments_en,
+            "engine_used": engine_used,
             **settings,
         }
-    full_text, segments = _transcribe_with_whisper(
-        video_path,
-        progress_cb=progress_cb,
-        spoken_language=settings["spoken_language"],
+    engine_used = selected_engine
+    _record_transcription_engine_used(
+        engine_used=engine_used,
+        video_id=video_id,
+        owner_user_id=owner_user_id,
+        video_pk=video_pk,
+        job_id=job_id,
     )
+    if engine_used == "whisper1":
+        full_text, segments = _transcribe_with_whisper(
+            video_path,
+            progress_cb=progress_cb,
+            spoken_language=settings["spoken_language"],
+        )
+    else:
+        full_text, segments = _transcribe_with_word_timing_engine(
+            video_path,
+            engine_name=engine_used,
+            progress_cb=progress_cb,
+            spoken_language=settings["spoken_language"],
+        )
     detected_language = next(
         (str(segment.get("lang") or "").strip().lower() for segment in segments if segment.get("lang")),
         "",
@@ -3983,6 +4124,7 @@ def transcribe_for_brand(
         "detected_language": detected_language,
         "full_text_en": full_text_en,
         "segments_en": segments_en,
+        "engine_used": engine_used,
         **settings,
     }
 

@@ -705,6 +705,7 @@ def _ensure_video_crop_schema(conn) -> set:
         ("music_fade_out", "BOOLEAN", True),
         ("creator_name", "VARCHAR", None),
         ("creator_email", "VARCHAR", None),
+        ("engine_used", "VARCHAR", None),
     ]
     for column, col_type, default in definitions:
         if column not in cols:
@@ -818,6 +819,7 @@ def ensure_storage_user_schema(conn):
         ("guest_resume_next", "TEXT"),
         ("guest_resume_action", "VARCHAR"),
         ("guest_resume_clip", "VARCHAR"),
+        ("transcription_engine", "VARCHAR"),
         ("pricing_offer", "TEXT"),
     ]
     for col_name, definition in column_defs:
@@ -970,6 +972,7 @@ def ensure_auth_user_schema(conn) -> None:
         ("guest_resume_next", "TEXT"),
         ("guest_resume_action", "VARCHAR"),
         ("guest_resume_clip", "VARCHAR"),
+        ("transcription_engine", "VARCHAR"),
     ]
     changed = False
     for col_name, definition in column_defs:

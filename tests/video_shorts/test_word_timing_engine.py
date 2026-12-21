@@ -154,6 +154,33 @@ def test_groq_retries_429_up_to_three_requests(tmp_path):
     assert sleeps == [1.0, 2.0]
 
 
+def test_groq_final_rate_limit_error_is_clear(tmp_path):
+    audio = tmp_path / "clip.flac"
+    audio.write_bytes(b"audio")
+
+    class RateLimitError(Exception):
+        status_code = 429
+
+    class AlwaysLimited:
+        calls = 0
+
+        def create(self, **_payload):
+            self.calls += 1
+            raise RateLimitError()
+
+    api = AlwaysLimited()
+    client = SimpleNamespace(audio=SimpleNamespace(transcriptions=api))
+    transcriber = GroqWhisperTranscriber(
+        client,
+        model="whisper-large-v3",
+        sleep_fn=lambda _seconds: None,
+    )
+
+    with pytest.raises(RuntimeError, match="groq rate limit.*attempts=3"):
+        transcriber._request_chunk(audio, "en")
+    assert api.calls == 3
+
+
 def test_clip_windows_are_padded_clamped_and_mapped_to_source_time():
     windows = _windows([{"start": 5, "end": 10}, {"start": 90, "end": 99}], 100, 12)
     assert windows == [

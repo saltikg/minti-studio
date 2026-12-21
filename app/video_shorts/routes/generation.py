@@ -14988,6 +14988,8 @@ def generate_short(video_pk):
         video_sql += ", creator_name"
     if "creator_email" in video_columns:
         video_sql += ", creator_email"
+    if "engine_used" in video_columns:
+        video_sql += ", engine_used"
     if "subtitle_margin_custom" in video_columns:
         video_sql += ", subtitle_margin_custom"
     if "caption_anchor" in video_columns:
@@ -15046,6 +15048,8 @@ def generate_short(video_pk):
         cols.append("creator_name")
     if "creator_email" in video_columns:
         cols.append("creator_email")
+    if "engine_used" in video_columns:
+        cols.append("engine_used")
     if "subtitle_margin_custom" in video_columns:
         cols.append("subtitle_margin_custom")
     if "caption_anchor" in video_columns:
@@ -25112,6 +25116,7 @@ def _load_admin_user_detail(conn, user_id: str) -> Optional[Dict[str, Any]]:
 
     last_login_sql = "last_login_at" if "last_login_at" in user_columns else "NULL"
     last_active_sql = "last_active_at" if "last_active_at" in user_columns else "NULL"
+    transcription_engine_sql = "transcription_engine" if "transcription_engine" in user_columns else "NULL"
     row = conn.execute(
         f"""
         SELECT
@@ -25129,7 +25134,8 @@ def _load_admin_user_detail(conn, user_id: str) -> Optional[Dict[str, Any]]:
           COALESCE(service_mode, ''),
           service_tier,
           {last_login_sql} AS last_login_at,
-          {last_active_sql} AS last_active_at
+          {last_active_sql} AS last_active_at,
+          {transcription_engine_sql} AS transcription_engine
         FROM shorts_users
         WHERE CAST(id AS VARCHAR) = ?
         LIMIT 1
@@ -25456,6 +25462,7 @@ def _load_admin_user_detail(conn, user_id: str) -> Optional[Dict[str, Any]]:
         "service_tier": int(row[12]) if row[12] is not None else None,
         "last_login": _admin_activity_time_display(row[13]),
         "last_active": _admin_activity_time_display(row[14]),
+        "transcription_engine": str(row[15] or "").strip().lower(),
         "signup_source": signup_source,
         "export_resolution_override": export_resolution.override or "auto",
         "export_resolution_effective": export_resolution.resolution,
@@ -26175,6 +26182,42 @@ def admin_update_user_service_mode(user_id: str):
         label = "Autopilot" if result["service_mode"] == "autopilot" else "Self-serve"
         target_label = str(target_row[1] or target_user_id)
         flash(f"Service mode for {target_label} set to {label}.", "success")
+    return redirect(url_for("video_shorts_bp.admin_user_detail", user_id=target_user_id))
+
+
+@video_shorts_bp.route("/admin/users/<user_id>/transcription-engine", methods=["POST"])
+@require_admin
+def admin_update_user_transcription_engine(user_id: str):
+    from app.video_shorts.services.transcription_engines import (
+        USER_TRANSCRIPTION_ENGINES,
+        normalize_transcription_engine,
+    )
+
+    target_user_id = str(user_id or "").strip()
+    if not target_user_id:
+        abort(404)
+    requested = str(request.form.get("transcription_engine") or "").strip().lower()
+    if requested not in {"", *USER_TRANSCRIPTION_ENGINES}:
+        flash("Choose a valid transcription engine.", "danger")
+        return redirect(url_for("video_shorts_bp.admin_user_detail", user_id=target_user_id))
+    value = normalize_transcription_engine(requested, allow_null=True)
+    conn = get_db()
+    try:
+        ensure_auth_user_schema(conn)
+        target = conn.execute(
+            "SELECT 1 FROM shorts_users WHERE CAST(id AS VARCHAR) = ? LIMIT 1",
+            [target_user_id],
+        ).fetchone()
+        if not target:
+            abort(404)
+        conn.execute(
+            "UPDATE shorts_users SET transcription_engine = ?, updated_at = now() WHERE CAST(id AS VARCHAR) = ?",
+            [value, target_user_id],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    flash(f"Transcription engine set to {value or 'global default (whisper1)' }.", "success")
     return redirect(url_for("video_shorts_bp.admin_user_detail", user_id=target_user_id))
 
 
@@ -34811,18 +34854,23 @@ def _run_transcribe_job(video_pk: int, video_id: str, source_path: Path, source_
             )
             scope_conn = get_db_readonly()
             try:
-                brand_row = scope_conn.execute("SELECT brand_id FROM youtube_videos WHERE id = ?", [video_pk]).fetchone()
+                brand_row = scope_conn.execute(
+                    "SELECT brand_id, owner_user_id FROM youtube_videos WHERE id = ?",
+                    [video_pk],
+                ).fetchone()
             finally:
                 scope_conn.close()
             tracks = transcribe_for_brand(
                 source_path,
                 video_id=video_id,
                 brand_id=brand_row[0] if brand_row else None,
+                owner_user_id=brand_row[1] if brand_row else None,
+                video_pk=video_pk,
                 progress_cb=_progress,
             )
             full_text, segments = tracks["full_text"], tracks["segments"]
             if not segments:
-                raise RuntimeError("Whisper did not return any segments.")
+                raise RuntimeError(f"{tracks['engine_used']} did not return any segments.")
 
             _set_transcribe_job_state(
                 video_pk,
@@ -34830,6 +34878,7 @@ def _run_transcribe_job(video_pk: int, video_id: str, source_path: Path, source_
                 running=True,
                 stage="db_write",
                 message="Saving transcript to database.",
+                engine_used=tracks["engine_used"],
                 elapsed_seconds=round(time.monotonic() - start_ts, 1),
             )
             conn = get_db()
@@ -34919,6 +34968,7 @@ def _run_transcribe_job(video_pk: int, video_id: str, source_path: Path, source_
                 stage="completed",
                 message=f"Transcript completed ({len(segments)} segments).",
                 segment_count=len(segments),
+                engine_used=tracks["engine_used"],
                 elapsed_seconds=elapsed,
                 finished_at=datetime.utcnow().isoformat(),
                 error=None,
@@ -35140,10 +35190,16 @@ def transcribe_video(video_pk):
         return _generate_redirect()
 
     try:
-        tracks = transcribe_for_brand(source_path, video_id=vid, brand_id=target_brand_id)
+        tracks = transcribe_for_brand(
+            source_path,
+            video_id=vid,
+            brand_id=target_brand_id,
+            owner_user_id=target_owner_user_id,
+            video_pk=video_pk,
+        )
         full_text, segments = tracks["full_text"], tracks["segments"]
         if not segments:
-            flash("Whisper did not return any segments.", "warning")
+            flash(f"{tracks['engine_used']} did not return any segments.", "warning")
             return _generate_redirect()
 
         conn = get_db()
@@ -35223,9 +35279,9 @@ def transcribe_video(video_pk):
                     "Failed to meter synchronous transcription usage for video_pk=%s",
                     video_pk,
                 )
-        flash("Transkript başarıyla Whisper ile üretildi.", "success")
+        flash(f"Transcript generated with {tracks['engine_used']}.", "success")
     except Exception as e:
-        flash(f"Whisper transcription failed: {e}", "danger")
+        flash(f"Transcription failed: {e}", "danger")
     finally:
         if conn:
             try:

@@ -371,6 +371,22 @@
               </form>
             </dd>
 
+            <dt>Transcription engine</dt>
+            <dd>
+              <form
+                method="post"
+                action="{{ url_for('video_shorts_bp.admin_update_user_transcription_engine', user_id=user_detail.id) }}"
+                class="admin-service-mode-form">
+                <select name="transcription_engine" class="form-select form-select-sm admin-service-mode-select" aria-label="Transcription engine">
+                  <option value="" {% if not user_detail.transcription_engine %}selected{% endif %}>Global default (whisper1)</option>
+                  <option value="whisper1" {% if user_detail.transcription_engine == 'whisper1' %}selected{% endif %}>whisper1</option>
+                  <option value="groq_v3" {% if user_detail.transcription_engine == 'groq_v3' %}selected{% endif %}>groq_v3</option>
+                  <option value="groq_turbo" {% if user_detail.transcription_engine == 'groq_turbo' %}selected{% endif %}>groq_turbo</option>
+                </select>
+                <button type="submit" class="btn btn-sm btn-primary">Update</button>
+              </form>
+            </dd>
+
             <dt>Export quality</dt>
             <dd>
               <form

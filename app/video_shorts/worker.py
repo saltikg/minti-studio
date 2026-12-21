@@ -1860,17 +1860,26 @@ def _brand_transcript_tracks(
     *,
     video_id: str,
     brand_id: str,
+    owner_user_id: str = "",
+    video_pk: Optional[int] = None,
+    job_id: str = "",
+    job_origin: str = "",
     progress_cb=None,
-) -> tuple[str, list[dict], str, str, list[dict]]:
+) -> tuple[str, list[dict], str, str, list[dict], str]:
     tracks = transcribe_for_brand(
         source_path,
         video_id=video_id,
         brand_id=brand_id,
+        owner_user_id=owner_user_id,
+        video_pk=video_pk,
+        job_id=job_id,
+        job_origin=job_origin,
         progress_cb=progress_cb,
     )
     return (
         tracks["full_text"], tracks["segments"], tracks["detected_language"],
         tracks["full_text_en"], tracks["segments_en"],
+        tracks["engine_used"],
     )
 
 
@@ -1919,9 +1928,16 @@ def _execute_admin_proxy_transcript_job(app, job: Dict[str, Any]) -> Dict[str, A
         result["cookies_configured"] = cookies_configured
         result["audio_size_mb"] = round(audio_path.stat().st_size / (1024 * 1024), 2)
         _set_job_progress(job["id"], stage="transcribing", message="Transcribing source audio.", status="processing", extra=result)
-        transcript_text, segments, detected_language, transcript_text_en, segments_en = _brand_transcript_tracks(
-            audio_path, video_id=video_id, brand_id=brand_id
+        transcript_text, segments, detected_language, transcript_text_en, segments_en, engine_used = _brand_transcript_tracks(
+            audio_path,
+            video_id=video_id,
+            brand_id=brand_id,
+            owner_user_id=owner_user_id,
+            video_pk=video_pk,
+            job_id=str(job["id"]),
+            job_origin=job_origin,
         )
+        result["engine_used"] = engine_used
         bill_usage = not _is_unconverted_discovery_demo_transcription(
             owner_user_id=owner_user_id,
             brand_id=brand_id,
@@ -2307,11 +2323,15 @@ def _execute_ingest_youtube_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
             )
             app.logger.info("free_tool_text_cache transcript HIT video_id=%s video_pk=%s", video_id, video_pk)
         else:
-            _set_job_progress(job["id"], stage="transcribing", message="Transcribing with Whisper.", status="processing")
-            transcript_text, segments, detected_language, transcript_text_en, segments_en = _brand_transcript_tracks(
+            _set_job_progress(job["id"], stage="transcribing", message="Transcribing source audio.", status="processing")
+            transcript_text, segments, detected_language, transcript_text_en, segments_en, engine_used = _brand_transcript_tracks(
                 local_path,
                 video_id=video_id,
                 brand_id=brand_id,
+                owner_user_id=owner_user_id,
+                video_pk=video_pk,
+                job_id=str(job["id"]),
+                job_origin=job_origin,
                 progress_cb=_transcription_progress_callback(
                     job["id"],
                     session_id=session_id,
@@ -2458,10 +2478,14 @@ def _execute_transcribe_upload_job(app, job: Dict[str, Any]) -> Dict[str, Any]:
     try:
         get_or_backfill_media_duration_seconds(video_pk, video_id, source_path=source_path)
         _set_job_progress(job["id"], stage="transcribing", message="Preparing your transcript.", status="processing")
-        transcript_text, segments, detected_language, transcript_text_en, segments_en = _brand_transcript_tracks(
+        transcript_text, segments, detected_language, transcript_text_en, segments_en, engine_used = _brand_transcript_tracks(
             source_path,
             video_id=video_id,
             brand_id=brand_id,
+            owner_user_id=owner_user_id,
+            video_pk=video_pk,
+            job_id=str(job["id"]),
+            job_origin=job_origin,
             progress_cb=_transcription_progress_callback(
                 job["id"],
                 session_id=session_id,

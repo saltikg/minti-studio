@@ -221,9 +221,14 @@ class GroqWhisperTranscriber(Transcriber):
                 status = _http_status(exc)
                 retryable = status == 429 or bool(status and status >= 500)
                 if not retryable or attempt >= 3:
-                    label = str(status) if status else "unknown"
+                    if status == 429:
+                        reason = "groq rate limit"
+                    elif status and status >= 500:
+                        reason = f"groq service error ({status})"
+                    else:
+                        reason = f"groq transcription error ({status or 'unknown'})"
                     raise RuntimeError(
-                        f"Groq transcription failed model={self.model} status={label} attempts={attempt}"
+                        f"{reason}: model={self.model} attempts={attempt}"
                     ) from None
                 self.sleep_fn(float(2 ** (attempt - 1)))
         raise RuntimeError(f"Groq transcription failed model={self.model} attempts=3")
