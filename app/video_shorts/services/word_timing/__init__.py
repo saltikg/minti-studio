@@ -1,9 +1,9 @@
 from app.video_shorts.config import WORD_TIMING_ENGINE
 
 from .aligners import Aligner, CtcForcedAligner, WhisperXAligner
-from .engine import WordTimingEngine, create_engine
+from .engine import WordTimingEngine, create_engine, registered_engines
 from .models import Segment, Transcript, Word, WordTimeline
-from .transcribers import GptTranscribeTranscriber, Transcriber, WhisperOneTranscriber
+from .transcribers import GroqWhisperTranscriber, GptTranscribeTranscriber, Transcriber, WhisperOneTranscriber
 
 
 def configured_engine(**kwargs):
@@ -11,7 +11,7 @@ def configured_engine(**kwargs):
 
 
 __all__ = [
-    "Aligner", "CtcForcedAligner", "GptTranscribeTranscriber", "Segment", "Transcript",
+    "Aligner", "CtcForcedAligner", "GroqWhisperTranscriber", "GptTranscribeTranscriber", "Segment", "Transcript",
     "Transcriber", "WhisperOneTranscriber", "WhisperXAligner", "Word", "WordTimeline",
-    "WordTimingEngine", "configured_engine", "create_engine",
+    "WordTimingEngine", "configured_engine", "create_engine", "registered_engines",
 ]

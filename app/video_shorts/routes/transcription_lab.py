@@ -8,7 +8,7 @@ from app.video_shorts import video_shorts_bp
 from app.video_shorts.routes.auth import require_admin
 from app.video_shorts.services.db import get_db
 from app.video_shorts.services.media_access import media_url_for_authorized_asset
-from app.video_shorts.services.transcription_lab import ensure_schema, enqueue_run
+from app.video_shorts.services.transcription_lab import LAB_ENGINE_CHOICES, ensure_schema, enqueue_run
 
 
 def _decoded(value):
@@ -26,8 +26,16 @@ def admin_transcription_lab():
     current_user = getattr(g, "vs_current_user", None) or {}
     if request.method == "POST":
         source = (request.form.get("source") or "").strip()
+        engine_names = [
+            name for name in request.form.getlist("engine_names")
+            if name in LAB_ENGINE_CHOICES
+        ]
         try:
-            result = enqueue_run(source, str(current_user.get("id") or "admin"))
+            result = enqueue_run(
+                source,
+                str(current_user.get("id") or "admin"),
+                engine_names or list(LAB_ENGINE_CHOICES),
+            )
             flash(f"Lab run #{result['run_id']} queued for {result['clip_count']} clips.", "success")
         except Exception as exc:
             flash(str(exc), "danger")
@@ -40,7 +48,9 @@ def admin_transcription_lab():
                    COALESCE(SUM(CASE WHEN v.verdict='left' THEN 1 ELSE 0 END),0),
                    COALESCE(SUM(CASE WHEN v.verdict='right' THEN 1 ELSE 0 END),0),
                    COALESCE(SUM(CASE WHEN v.verdict='same' THEN 1 ELSE 0 END),0),
-                   yv.owner_user_id,yv.brand_id
+                   yv.owner_user_id,yv.brand_id,
+                   (SELECT yt.detected_language FROM youtube_transcripts yt
+                    WHERE yt.video_id=r.source_video_id LIMIT 1)
             FROM transcription_lab_runs r
             JOIN youtube_videos yv ON yv.id=r.video_pk
             LEFT JOIN transcription_lab_verdicts v ON v.run_id=r.id
@@ -53,6 +63,9 @@ def admin_transcription_lab():
         metric_rows = []
         for row in rows:
             result = _decoded(row[4]) or {}
+            stored_language = str(row[13] or "").strip().lower()
+            if stored_language and stored_language not in {"en", "eng", "english"}:
+                continue
             result_language = str((result.get("left") or {}).get("language") or "").strip().lower()
             if result_language and result_language not in {"en", "eng", "english"}:
                 continue
@@ -68,7 +81,14 @@ def admin_transcription_lab():
         conn.commit()
     finally:
         conn.close()
-    return render_template("transcription_lab.html", admin_title="Transcription Lab", runs=runs, averages=averages, metric_count=len(metric_rows))
+    return render_template(
+        "transcription_lab.html",
+        admin_title="Transcription Lab",
+        runs=runs,
+        averages=averages,
+        metric_count=len(metric_rows),
+        engine_choices=LAB_ENGINE_CHOICES,
+    )
 
 
 @video_shorts_bp.route("/admin/transcription-lab/<int:run_id>/verdict", methods=["POST"])

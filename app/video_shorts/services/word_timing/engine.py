@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import resource
+import logging
 import subprocess
 import tempfile
 import time
@@ -9,7 +10,10 @@ from typing import Any, Iterable
 
 from .aligners import Aligner, CtcForcedAligner, WhisperXAligner, audio_duration
 from .models import Segment, Word, WordTimeline
-from .transcribers import GptTranscribeTranscriber, Transcriber, WhisperOneTranscriber
+from .transcribers import GroqWhisperTranscriber, GptTranscribeTranscriber, Transcriber, WhisperOneTranscriber
+
+
+logger = logging.getLogger(__name__)
 
 
 LANGUAGE_CODES = {
@@ -33,7 +37,9 @@ class WordTimingEngine:
         all_words: list[Word] = []
         all_segments: list[Segment] = []
         runtime = api_cost = audio_seconds = align_cpu = alignment_peak_ram = 0.0
+        request_count = 0
         peak_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        cpu_before = _cpu_seconds()
         language = normalize_language(language_hint)
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="word_timing_") as temp_dir:
@@ -46,7 +52,9 @@ class WordTimingEngine:
                 transcript = self.transcriber.transcribe(part, language or None)
                 part_seconds = audio_duration(part)
                 transcript.audio_seconds = part_seconds
-                transcript.api_cost_usd = (part_seconds / 60.0) * self.transcriber.price_per_minute_usd
+                transcript.api_cost_usd = self.transcriber.estimated_cost(
+                    part_seconds, transcript.request_count,
+                )
                 language = normalize_language(transcript.language or language)
                 words = transcript.words
                 if self.aligner:
@@ -59,13 +67,25 @@ class WordTimingEngine:
                 runtime += transcript.runtime_seconds
                 api_cost += transcript.api_cost_usd
                 audio_seconds += part_seconds
+                request_count += int(transcript.request_count or 1)
         peak_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return WordTimeline(
+        timeline = WordTimeline(
             words=all_words, segments=all_segments, language=language, engine_name=self.name,
-            timings={"wall_seconds": time.monotonic() - started, "transcription_seconds": runtime, "audio_seconds": audio_seconds},
-            costs={"api_usd": api_cost}, resources={"alignment_cpu_seconds": align_cpu, "alignment_peak_ram_kb": alignment_peak_ram, "app_peak_ram_delta_kb": max(0.0, peak_after - peak_before)},
+            timings={"wall_seconds": time.monotonic() - started, "transcription_seconds": runtime, "audio_seconds": audio_seconds, "request_count": float(request_count)},
+            costs={"api_usd": api_cost}, resources={"cpu_seconds": max(0.0, _cpu_seconds() - cpu_before), "alignment_cpu_seconds": align_cpu, "alignment_peak_ram_kb": alignment_peak_ram, "app_peak_ram_delta_kb": max(0.0, peak_after - peak_before)},
             windows=windows,
         )
+        logger.info(
+            "Word timing run engine=%s model=%s audio_minutes=%.3f wall_seconds=%.3f "
+            "request_count=%s estimated_cost_usd=%.6f",
+            self.name,
+            getattr(self.transcriber, "model", self.transcriber.name),
+            audio_seconds / 60.0,
+            timeline.timings["wall_seconds"],
+            request_count,
+            api_cost,
+        )
+        return timeline
 
 
 def create_engine(name: str, *, client: Any = None, aligner: str | None = None) -> WordTimingEngine:
@@ -75,7 +95,27 @@ def create_engine(name: str, *, client: Any = None, aligner: str | None = None) 
     if normalized in {"gpt_transcribe+align", "gpt-transcribe+align"}:
         selected: Aligner = CtcForcedAligner() if aligner == "mms_ctc" else WhisperXAligner()
         return WordTimingEngine(GptTranscribeTranscriber(client), selected, name="gpt_transcribe+align")
+    if normalized == "groq_v3":
+        return WordTimingEngine(
+            GroqWhisperTranscriber(client, model="whisper-large-v3"),
+            name="groq_v3",
+        )
+    if normalized == "groq_turbo":
+        return WordTimingEngine(
+            GroqWhisperTranscriber(client, model="whisper-large-v3-turbo"),
+            name="groq_turbo",
+        )
     raise ValueError(f"Unknown word timing engine: {name}")
+
+
+def registered_engines() -> tuple[str, ...]:
+    return ("whisper1", "gpt_transcribe+align", "groq_v3", "groq_turbo")
+
+
+def _cpu_seconds() -> float:
+    own = resource.getrusage(resource.RUSAGE_SELF)
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return own.ru_utime + own.ru_stime + children.ru_utime + children.ru_stime
 
 
 def normalize_language(value: str | None) -> str:

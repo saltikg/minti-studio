@@ -30,6 +30,7 @@ class Transcript:
     runtime_seconds: float = 0.0
     api_cost_usd: float = 0.0
     audio_seconds: float = 0.0
+    request_count: int = 1
 
 
 @dataclass

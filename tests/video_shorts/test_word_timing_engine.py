@@ -3,9 +3,19 @@ from types import SimpleNamespace
 import pytest
 
 from app.video_shorts.services.transcription_lab import compare_words
+from app.video_shorts.config import WORD_TIMING_ENGINE
 from app.video_shorts.services.word_timing import Word
-from app.video_shorts.services.word_timing.engine import _offset_words, _windows, create_engine, normalize_language
-from app.video_shorts.services.word_timing.transcribers import GptTranscribeTranscriber, WhisperOneTranscriber
+from app.video_shorts.services.word_timing.engine import (
+    _offset_words, _windows, create_engine, normalize_language, registered_engines,
+)
+from app.video_shorts.services.word_timing.models import Segment, Transcript
+from app.video_shorts.services.word_timing.transcribers import (
+    GroqWhisperTranscriber,
+    GptTranscribeTranscriber,
+    PreparedAudioChunk,
+    WhisperOneTranscriber,
+    _merge_chunk_transcripts,
+)
 
 
 class _Transcriptions:
@@ -48,6 +58,102 @@ def test_gpt_transcribe_does_not_claim_word_timestamps(tmp_path):
     assert transcript.words == []
 
 
+def test_groq_verbose_response_parses_words_and_segments(tmp_path, monkeypatch):
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"audio")
+    response = SimpleNamespace(
+        text="hello world",
+        language="en",
+        words=[
+            SimpleNamespace(word="hello", start=0.1, end=0.4),
+            SimpleNamespace(word="world", start=0.5, end=0.9),
+        ],
+        segments=[SimpleNamespace(text="hello world", start=0.1, end=0.9, words=[])],
+    )
+    client, calls = _client(response)
+    transcriber = GroqWhisperTranscriber(client, model="whisper-large-v3", sleep_fn=lambda _seconds: None)
+    monkeypatch.setattr(
+        transcriber,
+        "_prepare_chunks",
+        lambda _source, _temp: [PreparedAudioChunk(audio, 0.0, 1.0)],
+    )
+
+    transcript = transcriber.transcribe(audio, "en")
+
+    assert calls.payload["model"] == "whisper-large-v3"
+    assert calls.payload["response_format"] == "verbose_json"
+    assert calls.payload["timestamp_granularities"] == ["word", "segment"]
+    assert transcript.words == [Word("hello", 0.1, 0.4), Word("world", 0.5, 0.9)]
+    assert transcript.segments[0].words == transcript.words
+    assert transcript.request_count == 1
+
+
+def test_groq_chunk_merge_offsets_and_deduplicates_overlap(tmp_path):
+    first = PreparedAudioChunk(tmp_path / "one.flac", 0.0, 11.0)
+    second = PreparedAudioChunk(tmp_path / "two.flac", 10.0, 20.0)
+    merged = _merge_chunk_transcripts(
+        [
+            (
+                first,
+                Transcript(
+                    text="alpha join",
+                    segments=[Segment("alpha join", 9.0, 10.9)],
+                    language="en",
+                    words=[Word("alpha", 9.0, 9.4), Word("join", 10.6, 10.9)],
+                ),
+            ),
+            (
+                second,
+                Transcript(
+                    text="join omega",
+                    segments=[Segment("join omega", 0.6, 2.0)],
+                    language="en",
+                    words=[Word("join", 0.6, 0.9), Word("omega", 1.4, 2.0)],
+                ),
+            ),
+        ],
+        model="whisper-large-v3",
+    )
+
+    assert [word.text for word in merged.words] == ["alpha", "join", "omega"]
+    assert merged.words[1].start == pytest.approx(10.6)
+    assert merged.words[2].start == pytest.approx(11.4)
+
+
+def test_groq_retries_429_up_to_three_requests(tmp_path):
+    audio = tmp_path / "clip.flac"
+    audio.write_bytes(b"audio")
+    response = SimpleNamespace(text="ok", language="en", words=[], segments=[])
+
+    class RateLimitError(Exception):
+        status_code = 429
+
+    class RetryTranscriptions:
+        calls = 0
+
+        def create(self, **_payload):
+            self.calls += 1
+            if self.calls < 3:
+                raise RateLimitError()
+            return response
+
+    api = RetryTranscriptions()
+    client = SimpleNamespace(audio=SimpleNamespace(transcriptions=api))
+    sleeps = []
+    transcriber = GroqWhisperTranscriber(
+        client,
+        model="whisper-large-v3-turbo",
+        sleep_fn=lambda seconds: sleeps.append(seconds),
+    )
+
+    result, attempts = transcriber._request_chunk(audio, "en")
+
+    assert result is response
+    assert attempts == 3
+    assert api.calls == 3
+    assert sleeps == [1.0, 2.0]
+
+
 def test_clip_windows_are_padded_clamped_and_mapped_to_source_time():
     windows = _windows([{"start": 5, "end": 10}, {"start": 90, "end": 99}], 100, 12)
     assert windows == [
@@ -59,8 +165,12 @@ def test_clip_windows_are_padded_clamped_and_mapped_to_source_time():
 
 def test_factory_default_and_comparison_metrics():
     assert create_engine("whisper1", client=object()).name == "whisper1"
+    assert create_engine("groq_v3", client=object()).name == "groq_v3"
+    assert create_engine("groq_turbo", client=object()).name == "groq_turbo"
+    assert {"groq_v3", "groq_turbo"}.issubset(set(registered_engines()))
+    assert WORD_TIMING_ENGINE == "whisper1"
     metrics = compare_words([Word("hello", 1, 2)], [Word("hello", 1.1, 2.2)], {"start": 1, "end": 2})
     assert metrics["wer"] == 0
-    assert metrics["word_delta_max_ms"] == pytest.approx(200)
+    assert metrics["word_delta_max_ms"] == pytest.approx(100)
     assert normalize_language("english") == "en"
     assert normalize_language("hi-IN") == "hi"

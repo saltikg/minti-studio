@@ -15,6 +15,7 @@ from app.video_shorts.services.word_timing import create_engine
 
 LAB_JOB_TYPE = "transcription_lab"
 LAB_JOB_PRIORITY = -120
+LAB_ENGINE_CHOICES = ("groq_v3", "groq_turbo")
 
 
 def ensure_schema(conn) -> None:
@@ -103,7 +104,15 @@ def selected_clips(conn, video: dict[str, Any]) -> list[dict[str, Any]]:
     return clips
 
 
-def enqueue_run(source: str, created_by: str) -> dict[str, Any]:
+def enqueue_run(
+    source: str,
+    created_by: str,
+    engine_names: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    selected_engines = list(dict.fromkeys(engine_names or LAB_ENGINE_CHOICES))
+    invalid = [name for name in selected_engines if name not in LAB_ENGINE_CHOICES]
+    if invalid or not selected_engines:
+        raise ValueError("Choose at least one supported Transcription Lab engine")
     conn = get_db()
     try:
         ensure_schema(conn)
@@ -131,13 +140,24 @@ def enqueue_run(source: str, created_by: str) -> dict[str, Any]:
         digest = hashlib.sha256(f"transcription-lab:{run_id}".encode()).hexdigest()
         queued = enqueue_worker_job(
             user_id=video["owner_user_id"] or created_by, job_type=LAB_JOB_TYPE,
-            payload={"run_id": run_id, "video_pk": video["video_pk"], "video_id": video["video_id"], "job_origin": "discovery_demo"},
+            payload={
+                "run_id": run_id,
+                "video_pk": video["video_pk"],
+                "video_id": video["video_id"],
+                "job_origin": "discovery_demo",
+                "engine_names": selected_engines,
+            },
             input_hash=digest, max_attempts=1, priority=LAB_JOB_PRIORITY,
         )
         job_id = str((queued.get("job") or {}).get("id") or "")
         conn.execute("UPDATE transcription_lab_runs SET job_id=? WHERE id=?", [job_id, run_id])
         conn.commit()
-        return {"run_id": run_id, "job_id": job_id, "clip_count": len(clips)}
+        return {
+            "run_id": run_id,
+            "job_id": job_id,
+            "clip_count": len(clips),
+            "engine_names": selected_engines,
+        }
     finally:
         conn.close()
 
@@ -168,20 +188,55 @@ def execute_run(payload: dict[str, Any]) -> dict[str, Any]:
         if not source_path:
             raise RuntimeError("Source media is not available in storage")
         windows = [{"start": clip["start"], "end": clip["end"]} for clip in clips]
-        left = create_engine("whisper1").build(source_path, windows)
-        language = (left.language or "").lower()
+        baseline = create_engine("whisper1").build(source_path, windows)
+        language = (baseline.language or "").lower()
         if language not in {"en", "eng", "english"}:
             raise RuntimeError(f"Transcription Lab is English-only; detected {language or 'unknown'}")
-        aligner = "whisperx"
-        right = create_engine("gpt_transcribe+align", aligner=aligner).build(
-            source_path, windows, language_hint=language,
-        )
+        selected_engines = list(dict.fromkeys(payload.get("engine_names") or LAB_ENGINE_CHOICES))
+        invalid = [name for name in selected_engines if name not in LAB_ENGINE_CHOICES]
+        if invalid:
+            raise RuntimeError(f"Unsupported Transcription Lab engine: {invalid[0]}")
+        timelines = {"whisper1": baseline}
+        for engine_name in selected_engines:
+            timelines[engine_name] = create_engine(engine_name).build(
+                source_path,
+                windows,
+                language_hint=language,
+            )
+        right_engine = "groq_v3" if "groq_v3" in timelines else selected_engines[0]
         result_clips = []
         for clip in clips:
-            lw = [word for word in left.words if word.end >= clip["start"] and word.start <= clip["end"]]
-            rw = [word for word in right.words if word.end >= clip["start"] and word.start <= clip["end"]]
-            result_clips.append({**clip, "left_words": [word.__dict__ for word in lw], "right_words": [word.__dict__ for word in rw], "metrics": compare_words(lw, rw, clip)})
-        result = {"left": left.to_dict(), "right": right.to_dict(), "clips": result_clips, "aligner": aligner}
+            engine_words = {
+                name: [
+                    word for word in timeline.words
+                    if word.end >= clip["start"] and word.start <= clip["end"]
+                ]
+                for name, timeline in timelines.items()
+            }
+            comparisons = {
+                name: compare_words(engine_words["whisper1"], engine_words[name], clip)
+                for name in selected_engines
+            }
+            result_clips.append({
+                **clip,
+                "engine_words": {
+                    name: [word.__dict__ for word in words]
+                    for name, words in engine_words.items()
+                },
+                "comparisons": comparisons,
+                "left_words": [word.__dict__ for word in engine_words["whisper1"]],
+                "right_words": [word.__dict__ for word in engine_words[right_engine]],
+                "metrics": comparisons[right_engine],
+            })
+        result = {
+            "baseline_engine": "whisper1",
+            "right_engine": right_engine,
+            "engines": {name: timeline.to_dict() for name, timeline in timelines.items()},
+            # Compatibility keys keep existing run rendering and stored analysis working.
+            "left": baseline.to_dict(),
+            "right": timelines[right_engine].to_dict(),
+            "clips": result_clips,
+        }
         conn = get_db()
         conn.execute("UPDATE transcription_lab_runs SET status='done',result_json=?,finished_at=CURRENT_TIMESTAMP,error=NULL WHERE id=?", [_json_value(result), run_id])
         conn.commit()
@@ -205,11 +260,41 @@ def execute_run(payload: dict[str, Any]) -> dict[str, Any]:
 def compare_words(left: list[Any], right: list[Any], clip: dict[str, Any]) -> dict[str, float]:
     a, b = [_norm(w.text) for w in left], [_norm(w.text) for w in right]
     wer = _edit_distance(a, b) / max(1, len(a))
-    pairs = [(x, y) for x, y in zip(left, right) if _norm(x.text) == _norm(y.text)]
-    deltas = sorted([max(abs(x.start-y.start), abs(x.end-y.end)) * 1000 for x, y in pairs])
+    pairs = _aligned_word_pairs(left, right)
+    deltas = sorted([abs(x.start-y.start) * 1000 for x, y in pairs])
     snap_left = (left[0].start, left[-1].end) if left else (clip["start"], clip["end"])
     snap_right = (right[0].start, right[-1].end) if right else (clip["start"], clip["end"])
     return {"wer": wer, "word_delta_mean_ms": sum(deltas)/max(1,len(deltas)), "word_delta_p95_ms": _percentile(deltas, .95), "word_delta_max_ms": max(deltas or [0]), "snap_start_delta_ms": abs(snap_left[0]-snap_right[0])*1000, "snap_end_delta_ms": abs(snap_left[1]-snap_right[1])*1000}
+
+
+def _aligned_word_pairs(left: list[Any], right: list[Any]) -> list[tuple[Any, Any]]:
+    a, b = [_norm(word.text) for word in left], [_norm(word.text) for word in right]
+    rows = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) + 1):
+        rows[i][0] = i
+    for j in range(len(b) + 1):
+        rows[0][j] = j
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            rows[i][j] = min(
+                rows[i - 1][j] + 1,
+                rows[i][j - 1] + 1,
+                rows[i - 1][j - 1] + (a[i - 1] != b[j - 1]),
+            )
+    pairs: list[tuple[Any, Any]] = []
+    i, j = len(a), len(b)
+    while i and j:
+        if a[i - 1] == b[j - 1] and rows[i][j] == rows[i - 1][j - 1]:
+            pairs.append((left[i - 1], right[j - 1]))
+            i, j = i - 1, j - 1
+        elif rows[i][j] == rows[i - 1][j - 1] + 1:
+            i, j = i - 1, j - 1
+        elif rows[i][j] == rows[i - 1][j] + 1:
+            i -= 1
+        else:
+            j -= 1
+    pairs.reverse()
+    return pairs
 
 
 def _norm(value: str) -> str:
