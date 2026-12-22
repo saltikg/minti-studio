@@ -343,6 +343,8 @@ def test_customer_niche_template_has_one_sortable_six_column_table():
     assert "metric==='shorts_per_week'" in template
     assert "sortState.direction=sortState.direction==='desc'?'asc':'desc'" in template
     assert "direction==='desc'?'▼':'▲'" in template
+    assert "views updated daily" in template
+    assert "measured 3 days after the week ends" not in template
     assert "This week's Shorts views vs this channel's average of the 4 weeks before." in template
     assert "Average Shorts published per week over the last 4 weeks." in template
     assert "Reach" not in template
@@ -376,6 +378,24 @@ def test_customer_niche_template_has_one_sortable_six_column_table():
     assert "label.colSpan=6" in template
     assert "Views / sub" not in template
     assert '<a class="customer-niche-short" href="{{ card.url }}" target="_blank"' in template
+
+
+def test_fallback_card_without_baseline_hides_multiplier():
+    cards = customer_niche._top_outlier_cards(
+        [{
+            "youtube_channel_id": "UC1", "video_id": "fallback", "title": "Fallback",
+            "views": 900, "baseline": 0, "outlier_ratio": 0, "speed_ratio": 0,
+            "in_category": True,
+        }],
+        pool_by_channel={"UC1": {"title": "Channel One"}},
+        own_channel_ids=set(),
+        views_floor=1_000,
+    )
+
+    assert len(cards) == 1
+    assert cards[0]["selection_label"] == "Top Shorts this week"
+    assert cards[0]["has_usual"] is False
+    assert cards[0]["ratio_display"] == ""
 
 
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():

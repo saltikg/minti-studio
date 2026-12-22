@@ -24,6 +24,8 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
             "channel-a": [
                 {"video_id": "a1", "title": "Normal one", "published_at": "2026-11-01T18:00:00Z"},
                 {"video_id": "a2", "title": "Normal two", "published_at": "2026-11-05T18:00:00Z"},
+                {"video_id": "a4", "title": "Normal four", "published_at": "2026-10-25T18:00:00Z"},
+                {"video_id": "a5", "title": "Normal five", "published_at": "2026-10-28T18:00:00Z"},
                 {"video_id": "a3", "title": "Normal three", "published_at": "2026-11-10T18:00:00Z"},
                 {"video_id": "hit", "title": "Working now", "published_at": "2026-11-15T18:00:00Z"},
                 {"video_id": "duet", "title": "#Duet with someone", "published_at": "2026-11-16T18:00:00Z"},
@@ -39,6 +41,8 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
         "videos": {
             "a1": {"duration_s": 60, "views": 100, "likes": 1, "comments": 0},
             "a2": {"duration_s": 70, "views": 100, "likes": 1, "comments": 0},
+            "a4": {"duration_s": 60, "views": 100, "likes": 1, "comments": 0},
+            "a5": {"duration_s": 60, "views": 100, "likes": 1, "comments": 0},
             "a3": {"duration_s": 80, "views": 100, "likes": 1, "comments": 0},
             "hit": {"duration_s": 90, "views": 10000, "likes": 400, "comments": 100},
             "duet": {"duration_s": 60, "views": 100000, "likes": 100, "comments": 10},
@@ -59,6 +63,7 @@ def test_compute_niche_outliers_uses_settled_window_median(monkeypatch, tmp_path
         cache_root=tmp_path,
     )
 
+    assert result["channels_with_5_shorts"] == 1
     assert result["channels_with_3_shorts"] == 1
     assert result["outlier_count"] == 3
     weekly_rows = [row for row in result["rows"] if row["signal_type"] == "weekly"]
@@ -84,10 +89,10 @@ def test_zero_view_short_has_no_engagement_ratio():
     baseline_end = windows["run_start"] - niche_outliers.timedelta(days=7)
     uploads = [
         {"video_id": f"base-{index}", "published_at": f"2026-11-0{index + 1}T18:00:00Z"}
-        for index in range(3)
+        for index in range(4)
     ] + [{"video_id": "zero", "published_at": "2026-12-09T18:00:00Z"}]
     videos = {
-        **{f"base-{index}": {"duration_s": 30, "views": 100} for index in range(3)},
+        **{f"base-{index}": {"duration_s": 30, "views": 100} for index in range(4)},
         "zero": {"duration_s": 30, "views": 0, "likes": 0, "comments": 0},
     }
 
@@ -107,6 +112,8 @@ def test_zero_view_short_has_no_engagement_ratio():
     )
 
     zero = next(row for row in rows if row["video_id"] == "zero")
+    assert _ready is False
+    assert zero["baseline"] == 0
     assert zero["engagement"] is None
     assert zero["outlier_ratio"] == 0
 
