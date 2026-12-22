@@ -12,6 +12,7 @@ from .aligners import Aligner, CtcForcedAligner, WhisperXAligner, audio_duration
 from .models import Segment, Word, WordTimeline
 from .transcribers import (
     AssemblyAITranscriber,
+    DeepInfraOpenAIWhisperTranscriber,
     DeepInfraWhisperTranscriber,
     GroqWhisperTranscriber,
     GptTranscribeTranscriber,
@@ -116,13 +117,18 @@ def create_engine(name: str, *, client: Any = None, aligner: str | None = None) 
         return WordTimingEngine(AssemblyAITranscriber(client), name="assemblyai")
     if normalized == "deepinfra_v3":
         return WordTimingEngine(DeepInfraWhisperTranscriber(client), name="deepinfra_v3")
+    if normalized == "deepinfra_v3_openai":
+        return WordTimingEngine(
+            DeepInfraOpenAIWhisperTranscriber(client),
+            name="deepinfra_v3_openai",
+        )
     raise ValueError(f"Unknown word timing engine: {name}")
 
 
 def registered_engines() -> tuple[str, ...]:
     return (
         "whisper1", "gpt_transcribe+align", "groq_v3", "groq_turbo",
-        "assemblyai", "deepinfra_v3",
+        "assemblyai", "deepinfra_v3", "deepinfra_v3_openai",
     )
 
 
