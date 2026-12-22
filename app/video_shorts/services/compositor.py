@@ -1300,8 +1300,34 @@ def _audio_edge_fade_filter(
         CLIP_AUDIO_FADE_OUT_SECONDS if fade_out_seconds is None else max(0.0, float(fade_out_seconds)),
         safe_duration / 2.0,
     )
-    fade_out_start = max(fade_in, safe_duration - fade_out)
-    return f"afade=t=in:st=0:d={fade_in:.3f},afade=t=out:st={fade_out_start:.6f}:d={fade_out:.3f}"
+    filters: list[str] = []
+    if fade_in > 0.001:
+        filters.append(f"afade=t=in:st=0:d={fade_in:.3f}")
+    if fade_out > 0.001:
+        fade_out_start = max(fade_in, safe_duration - fade_out)
+        filters.append(f"afade=t=out:st={fade_out_start:.6f}:d={fade_out:.3f}")
+    return ",".join(filters) or "anull"
+
+
+def _audio_range_join_fades(
+    item: Dict[str, Any],
+    *,
+    index: int,
+    range_count: int,
+    range_duration: float,
+) -> str:
+    filters: list[str] = []
+    if index > 0 and item.get("audio_fade_in_seconds") is not None:
+        fade_in = min(max(0.0, float(item["audio_fade_in_seconds"])), range_duration / 2.0)
+        if fade_in > 0.001:
+            filters.append(f"afade=t=in:st=0:d={fade_in:.6f}")
+    if index < range_count - 1 and item.get("audio_fade_out_seconds") is not None:
+        fade_out = min(max(0.0, float(item["audio_fade_out_seconds"])), range_duration / 2.0)
+        if fade_out > 0.001:
+            filters.append(
+                f"afade=t=out:st={max(0.0, range_duration - fade_out):.6f}:d={fade_out:.6f}"
+            )
+    return "".join(f",{audio_filter}" for audio_filter in filters)
 
 
 def _trim_source_to_keep_ranges(
@@ -5910,13 +5936,12 @@ def _compose_trimmed_with_background(
                     )
                     audio_trim_start = 0.0 if isolated_hook else float(item["start"])
                     audio_trim_end = range_duration if isolated_hook else float(item["end"])
-                    join_fades = ""
-                    if index > 0 and item.get("audio_fade_in_seconds") is not None:
-                        fade_in = min(float(item["audio_fade_in_seconds"]), range_duration / 2.0)
-                        join_fades += f",afade=t=in:st=0:d={fade_in:.6f}"
-                    if index < len(relative_ranges) - 1 and item.get("audio_fade_out_seconds") is not None:
-                        fade_out = min(float(item["audio_fade_out_seconds"]), range_duration / 2.0)
-                        join_fades += f",afade=t=out:st={max(0.0, range_duration - fade_out):.6f}:d={fade_out:.6f}"
+                    join_fades = _audio_range_join_fades(
+                        item,
+                        index=index,
+                        range_count=len(relative_ranges),
+                        range_duration=range_duration,
+                    )
                     filter_parts.append(
                         f"{audio_source_label}atrim=start={audio_trim_start:.6f}:end={audio_trim_end:.6f},"
                         f"asetpts=PTS-STARTPTS,aresample=async=0:first_pts=0{join_fades}[clip_range_a_{index}]"

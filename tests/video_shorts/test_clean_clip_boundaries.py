@@ -6,6 +6,34 @@ from app.video_shorts.routes import generation
 from app.video_shorts.services import compositor
 
 
+def test_zero_duration_audio_edge_fades_are_omitted():
+    assert compositor._audio_edge_fade_filter(
+        10.0,
+        fade_in_seconds=0.0,
+        fade_out_seconds=0.001,
+    ) == "anull"
+
+
+def test_positive_audio_edge_fade_is_unchanged():
+    assert compositor._audio_edge_fade_filter(
+        10.0,
+        fade_in_seconds=0.05,
+        fade_out_seconds=0.08,
+    ) == "afade=t=in:st=0:d=0.050,afade=t=out:st=9.920000:d=0.080"
+
+
+def test_multi_range_zero_fade_is_omitted_from_join_chain():
+    chain = compositor._audio_range_join_fades(
+        {"audio_fade_in_seconds": 0.0, "audio_fade_out_seconds": 0.08},
+        index=1,
+        range_count=3,
+        range_duration=5.0,
+    )
+
+    assert "afade=t=in" not in chain
+    assert chain == ",afade=t=out:st=4.920000:d=0.080000"
+
+
 def test_unselected_word_guards_clamp_shelley_cut_on_both_edges():
     words = [
         {"index": 1695, "start": 661.232, "end": 661.511, "text": "here."},
