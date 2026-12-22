@@ -10,6 +10,7 @@ from flask import current_app, flash, g, jsonify, redirect, render_template, req
 
 from app.video_shorts import video_shorts_bp
 from app.video_shorts.services.auth_protection import RateLimitRule, check_rate_limits
+from app.video_shorts.services.admin_operation_scope import request_admin_operation_scope
 from app.video_shorts.services.brands import current_brand_id, ensure_brand_schema
 from app.video_shorts.services.billing import STRIPE_PUBLISHABLE_KEY, stripe_is_configured
 from app.video_shorts.pricing_catalog import DEFAULT_AUTOPILOT_OFFER, get_autopilot_plans
@@ -935,6 +936,12 @@ def _password_modal_visibility(
     return available, auto_open
 
 
+def _suppress_coachmark_for_magic_link_account(
+    *, has_password: bool, has_google_login: bool, magic_link_session: bool
+) -> bool:
+    return bool(magic_link_session and not has_password and not has_google_login)
+
+
 @video_shorts_bp.route("/my-videos/next-step-event", methods=["POST"])
 def my_videos_next_step_event():
     current_user = getattr(g, "vs_current_user", None)
@@ -949,8 +956,16 @@ def my_videos_next_step_event():
     source = str(payload.get("source") or "my_videos").strip().lower()
     if source not in {"my_videos", "modal", "header_link", "generate"}:
         source = "my_videos"
+    event_user_id = current_user["id"]
+    operation_scope = request_admin_operation_scope()
+    if (
+        operation_scope
+        and str(current_user.get("role") or "").strip().lower() == "admin"
+        and operation_scope.get("workspace_kind") == "customer"
+    ):
+        event_user_id = operation_scope["owner_user_id"]
     track_event(
-        current_user["id"],
+        event_user_id,
         event_name,
         metadata={"source": source, "is_internal": bool(is_internal_request())},
     )
@@ -1332,8 +1347,15 @@ def render_my_videos_page_for_user(
         allow_video_management=True,
         allow_video_title_edit=True,
         delete_video_fallback_url=url_for("video_shorts_bp.my_videos_page"),
-        hide_my_videos_coachmark=load_user_bool_preference(
-            current_user["id"], HIDE_MY_VIDEOS_COACHMARK_PREFERENCE_KEY, default=False
+        hide_my_videos_coachmark=(
+            load_user_bool_preference(
+                current_user["id"], HIDE_MY_VIDEOS_COACHMARK_PREFERENCE_KEY, default=False
+            )
+            or _suppress_coachmark_for_magic_link_account(
+                has_password=has_password,
+                has_google_login=has_google_login,
+                magic_link_session=bool(session.get("vs_magic_link_session")),
+            )
         ),
     )
     context.update(extra_context or {})

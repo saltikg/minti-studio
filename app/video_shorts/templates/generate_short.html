@@ -54,7 +54,7 @@
 {% set has_clips = total_clip_count > 0 %}
 {% set top_state_ready_for_selection = has_transcript and not has_clips %}
 {% set top_state_working = has_transcript and has_clips %}
-{% set schedule_connect_prompt_active = schedule_connect_prompt_enabled and not (youtube_connected or instagram_connected or facebook_connected) %}
+{% set schedule_connect_prompt_active = schedule_connect_prompt_enabled and not publishing_safety_blocked and not (youtube_connected or instagram_connected or facebook_connected) %}
 
 {% macro format_stat(value) %}
   {% if value is none %}
@@ -7435,7 +7435,9 @@
                   data-youtube-connected="{{ '1' if youtube_connected else '0' }}"
                   data-instagram-connected="{{ '1' if instagram_connected else '0' }}"
                   data-facebook-connected="{{ '1' if facebook_connected else '0' }}"
-                  {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}
+                  {% if publishing_safety_blocked %}
+                    disabled title="Publishing and scheduling are disabled for this test account."
+                  {% elif not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}
                     disabled title="Connect a publishing platform first"
                   {% elif not guest_mode and v2_schedule_all_ns.count == 0 %}
                     disabled title="No created clips to schedule yet — use Create clips first."
@@ -7763,7 +7765,9 @@
                   data-youtube-connected="{{ '1' if youtube_connected else '0' }}"
                   data-instagram-connected="{{ '1' if instagram_connected else '0' }}"
                   data-facebook-connected="{{ '1' if facebook_connected else '0' }}"
-                  {% if not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}
+                  {% if publishing_safety_blocked %}
+                    disabled title="Publishing and scheduling are disabled for this test account."
+                  {% elif not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}
                     disabled title="Connect a publishing platform first"
                   {% elif schedule_all_ns.count == 0 %}
                     disabled title="No created clips to schedule yet — use Create clips first."
@@ -8487,7 +8491,8 @@
                                 data-button-label="{% if row.publish_status == 'scheduled' %}Update schedule{% elif row.publish_status == 'uploaded' %}Update upload{% else %}Schedule & publish{% endif %}"
                                 title="{% if schedule_connect_prompt_active %}Connect YouTube to schedule{% elif not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) %}No publishing platform connected{% else %}Schedule{% endif %}"
                                 aria-label="Schedule"
-                                {% if not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}disabled{% endif %}>
+                                {% if publishing_safety_blocked %}disabled
+                                {% elif not guest_mode and not (youtube_connected or instagram_connected or facebook_connected) and not schedule_connect_prompt_enabled %}disabled{% endif %}>
                                 <i class="bi bi-youtube"></i>
                                 Schedule
                               </button>
@@ -8499,7 +8504,8 @@
                                 data-plan-index="{{ row.plan_index }}"
                                 data-title="{{ (row.yt_title or row.title or video.title) | e }}"
                                 data-description="{{ (row.yt_description or '') | replace('\\', '\\\\') | replace('\n', '\\n') | replace('\r', '\\r') | e }}"
-                                data-video-pk="{{ video.id }}">
+                                data-video-pk="{{ video.id }}"
+                                {% if publishing_safety_blocked %}disabled title="Publishing and scheduling are disabled for this test account."{% endif %}>
                                 <i class="bi bi-broadcast" aria-hidden="true"></i>
                                 Publish now (public)
                               </button>
@@ -19025,6 +19031,7 @@ const connectedPublishPlatforms = {
   facebook: {{ facebook_connected | tojson }},
 };
 const scheduleConnectPromptEnabled = {{ schedule_connect_prompt_enabled | tojson }};
+const publishingSafetyBlocked = {{ publishing_safety_blocked | tojson }};
 const scheduleConnectEventUrl = {{ (schedule_connect_event_url or '') | tojson }};
 const hasConnectedPublishPlatform = Object.values(connectedPublishPlatforms).some(Boolean);
 
@@ -19431,9 +19438,12 @@ const updateScheduleAllButtonState = () => {
   const eligibleCount = getScheduleAllEligibleClips().length;
   const createdCount = getScheduleAllCreatedCount();
   button.disabled = scheduleAllState.running ||
+    publishingSafetyBlocked ||
     (!hasConnectedPlatform && !scheduleConnectPromptEnabled) ||
     createdCount === 0;
-  if (!hasConnectedPlatform) {
+  if (publishingSafetyBlocked) {
+    button.title = "Publishing and scheduling are disabled for this test account.";
+  } else if (!hasConnectedPlatform) {
     button.title = scheduleConnectPromptEnabled
       ? "Connect YouTube to schedule"
       : "Connect a publishing platform first";

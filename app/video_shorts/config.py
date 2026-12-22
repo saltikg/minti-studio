@@ -108,6 +108,14 @@ AUTO_SUGGEST_RENDER_USER_IDS = {
     for user_id in str(os.getenv("AUTO_SUGGEST_RENDER_USER_IDS") or "").split(",")
     if user_id.strip()
 }
+PUBLISH_SAFETY_BLOCKED_USER_IDS = {
+    "bb724a27-c3d1-45fd-83f9-268a4eaa05dc",
+    *(
+        user_id.strip()
+        for user_id in str(os.getenv("PUBLISH_SAFETY_BLOCKED_USER_IDS") or "").split(",")
+        if user_id.strip()
+    ),
+}
 AUTO_RENDER_TOP_N = max(0, _env_int("AUTO_RENDER_TOP_N", 3))
 AUTO_RENDER_MIN_SCORE = _env_float("AUTO_RENDER_MIN_SCORE", 50.0)
 CLIP_MIN_DURATION_SECONDS = 5.0

@@ -106,6 +106,23 @@ def test_password_modal_visibility(password, google, magic, seen, expected):
     ) == (False, False)
 
 
+@pytest.mark.parametrize(
+    "password,google,magic,expected",
+    [
+        (False, False, True, True),
+        (True, False, True, False),
+        (False, True, True, False),
+        (False, False, False, False),
+    ],
+)
+def test_magic_link_placeholder_coachmark_suppression(password, google, magic, expected):
+    assert channels._suppress_coachmark_for_magic_link_account(
+        has_password=password,
+        has_google_login=google,
+        magic_link_session=magic,
+    ) is expected
+
+
 @pytest.mark.parametrize("event_name", sorted(channels.MY_VIDEOS_NEXT_STEP_EVENTS))
 def test_next_step_events_are_recorded_server_side(app, monkeypatch, event_name):
     recorded = []
@@ -117,6 +134,22 @@ def test_next_step_events_are_recorded_server_side(app, monkeypatch, event_name)
         response = channels.my_videos_next_step_event()
     assert response == ("", 204)
     assert recorded == [(("user-1", event_name), {"metadata": {"source": "my_videos", "is_internal": True}})]
+
+
+def test_admin_customer_schedule_prompt_event_is_attributed_to_customer(app, monkeypatch):
+    recorded = []
+    monkeypatch.setattr(channels, "is_obvious_bot_request", lambda: False)
+    monkeypatch.setattr(channels, "is_internal_request", lambda: True)
+    monkeypatch.setattr(channels, "track_event", lambda *args, **kwargs: recorded.append((args, kwargs)))
+    with app.test_request_context("/", method="POST", json={"event_name": "schedule_connect_prompt_view", "source": "generate"}):
+        g.vs_current_user = {"id": "admin-1", "role": "admin"}
+        g.vs_admin_operation_scope = {
+            "owner_user_id": "customer-1", "brand_id": "brand-1",
+            "workspace_kind": "customer", "acting_admin_id": "admin-1",
+        }
+        response = channels.my_videos_next_step_event()
+    assert response == ("", 204)
+    assert recorded == [(("customer-1", "schedule_connect_prompt_view"), {"metadata": {"source": "generate", "is_internal": True}})]
 
 
 class _GoogleConnection:

@@ -137,6 +137,7 @@ from app.video_shorts.config import (
     SHORTS_CATEGORY_OPTIONS,
     SHORTS_DIR,
     PRIVATE_STATE_DIR,
+    PUBLISH_SAFETY_BLOCKED_USER_IDS,
     SIGNUP_ALIAS_ALLOWLIST,
     SIGNUPS_ENABLED,
     STATIC_FONTS_DIR,
@@ -13608,6 +13609,22 @@ def _editor_url(endpoint: str, *, video_pk: Any, **values: Any) -> str:
     return url_for(endpoint_name, video_pk=video_pk, **values)
 
 
+def _schedule_connect_prompt_state(
+    *, owner_user_id: object, guest_mode: bool, editor_context: Dict[str, Any]
+) -> Tuple[bool, bool]:
+    safety_blocked = str(owner_user_id or "") in PUBLISH_SAFETY_BLOCKED_USER_IDS
+    customer_admin_operation = bool(
+        editor_context.get("is_admin_operation")
+        and editor_context.get("workspace_kind") == "customer"
+    )
+    enabled = bool(
+        not guest_mode
+        and not safety_blocked
+        and (not editor_context.get("is_admin_operation") or customer_admin_operation)
+    )
+    return safety_blocked, enabled
+
+
 def _resolve_brand_subscribe_overlay_path(brand_id: Optional[str]) -> Optional[Path]:
     candidates: List[Path] = []
     if brand_id:
@@ -16879,8 +16896,14 @@ def generate_short(video_pk):
             facebook_connected = _validate_facebook_page_connection(facebook_info)
     else:
         instagram_connected = False
-    schedule_connect_prompt_enabled = bool(
-        not guest_mode and not editor_context["is_admin_operation"]
+    publishing_safety_blocked, schedule_connect_prompt_enabled = _schedule_connect_prompt_state(
+        owner_user_id=editor_owner_user_id,
+        guest_mode=guest_mode,
+        editor_context=editor_context,
+    )
+    customer_admin_operation = bool(
+        editor_context["is_admin_operation"]
+        and editor_context.get("workspace_kind") == "customer"
     )
     published_created_clip_count = len(
         [
@@ -17183,12 +17206,23 @@ def generate_short(video_pk):
         tiktok_connected=tiktok_connected,
         tiktok_enabled=tiktok_enabled(),
         facebook_connected=facebook_connected,
+        publishing_safety_blocked=publishing_safety_blocked,
         schedule_connect_prompt_enabled=schedule_connect_prompt_enabled,
         schedule_connect_url=url_for(
             "video_shorts_bp.youtube_authorize",
             next=request.full_path,
+            **({
+                "admin_operation_brand": editor_context["brand_id"],
+                "admin_operation_kind": editor_context["workspace_kind"],
+            } if customer_admin_operation else {}),
         ),
-        schedule_connect_event_url=url_for("video_shorts_bp.my_videos_next_step_event"),
+        schedule_connect_event_url=url_for(
+            "video_shorts_bp.my_videos_next_step_event",
+            **({
+                "admin_operation_brand": editor_context["brand_id"],
+                "admin_operation_kind": editor_context["workspace_kind"],
+            } if customer_admin_operation else {}),
+        ),
         user_time_zone_label=user_tz_label,
         user_time_zone=user_tz,
         timezone_options=TIMEZONE_OPTIONS,
@@ -34356,6 +34390,8 @@ def upload_clip_to_youtube():
     editor_context = _active_editor_context()
     owner_user_id = editor_context["owner_user_id"]
     brand_id = editor_context["brand_id"]
+    if str(owner_user_id or "") in PUBLISH_SAFETY_BLOCKED_USER_IDS:
+        return _ajax_fail("Publishing and scheduling are disabled for this test account.", status=403)
     fixed_schedule_text = fixed_description_for_brand(owner_user_id, brand_id)
     if youtube_enabled and not has_refresh_token(owner_user_id, brand_id=brand_id):
         message = "YouTube bağlantısı yok; önce bağlantı kurun."
