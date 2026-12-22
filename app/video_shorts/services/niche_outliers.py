@@ -41,6 +41,7 @@ WEEKLY_COMPLETION_STATE_PREFIX = f"{SCHEDULER_STATE_NAME}:completed:"
 DAILY_STATE_NAME = "niche_outliers:daily_early_signal"
 EXCLUDED_TITLE_TERMS = ("#duet", "duet with", "#stitch", "stitch with", "repost")
 MIN_SHORT_DURATION_SECONDS = 15
+MIN_BASELINE_SHORTS = 5
 SETTLE_WEEKDAY = 2  # Wednesday
 SETTLE_DELAY_DAYS = 3
 TOPIC_STATUSES = {"on_topic", "adjacent", "off_topic"}
@@ -581,7 +582,7 @@ def _compute_channel_outlier_rows(
         item for item in shorts
         if baseline_start <= item["published_at_value"].astimezone(PACIFIC) < baseline_end
     ]
-    baseline_ready = len(baseline_shorts) >= 3
+    baseline_ready = len(baseline_shorts) >= MIN_BASELINE_SHORTS
     baseline = (
         float(median(int(item["views"]) for item in baseline_shorts))
         if baseline_ready else 0.0
@@ -702,6 +703,9 @@ def compute_niche_outlier_shorts(
         "niche": str(niche),
         "niche_id": niche_row["id"],
         "as_of": as_of_date.isoformat(),
+        "channels_with_5_shorts": eligible_channels,
+        # Retain the legacy key for research scripts and older callers while
+        # applying the new five-Short minimum to its value.
         "channels_with_3_shorts": eligible_channels,
         "outlier_count": len(output),
         "cohort_start": cohort_start.date().isoformat(),

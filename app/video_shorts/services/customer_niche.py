@@ -337,6 +337,10 @@ def _top_outlier_cards(
     cards = []
     for row in eligible:
         channel_id = str(row.get("youtube_channel_id") or "")
+        # Persisted outlier rows always include baseline. Treat an omitted
+        # value as legacy/caller-provided data, while an explicit zero means
+        # the channel did not meet the baseline sample minimum.
+        has_usual = row.get("baseline") is None or float(row.get("baseline") or 0) > 0
         cards.append(
             {
                 "video_id": str(row.get("video_id") or ""),
@@ -350,8 +354,11 @@ def _top_outlier_cards(
                 "views": int(row.get("views") or 0),
                 "views_display": compact_number(row.get("views")),
                 "ratio": float(row.get("outlier_ratio") or 0),
-                "ratio_display": _ratio_display(row.get("outlier_ratio")),
+                "ratio_display": (
+                    _ratio_display(row.get("outlier_ratio")) if has_usual else ""
+                ),
                 "speed_ratio": float(row.get("speed_ratio") or 0),
+                "has_usual": has_usual,
                 "age_days": float(row.get("age_days") or 0),
                 "duration_s": int(row.get("duration_s") or 0),
                 "thumbnail_url": f"https://i.ytimg.com/vi/{row.get('video_id')}/hqdefault.jpg",
