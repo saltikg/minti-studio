@@ -30,6 +30,16 @@ def test_followup_footer_omits_empty_address_separator(monkeypatch):
     assert "Minti Studio<br>" in html
 
 
+def test_outreach_kill_switch_blocks_claim_seed_and_direct_send(monkeypatch):
+    monkeypatch.setenv("OUTREACH_SENDING_ENABLED", "false")
+    assert outreach_email_send.outreach_sending_enabled() is False
+    assert outreach_email_send.claim_due_scheduled_outreach_email(None) is None
+    assert outreach_email_send.process_daily_outreach_seed_emails(None) is False
+    assert outreach_email_send.send_share_link_outreach_email(
+        None, share_link_id=1, stage="first", language="EN"
+    ) == {"ok": False, "error": "outreach_sending_paused"}
+
+
 def test_due_followups_use_total_capacity_before_first_touch():
     assert outreach_email_send.outreach_send_capacity(
         first_sent=0,

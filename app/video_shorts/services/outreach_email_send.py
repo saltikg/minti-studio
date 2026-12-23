@@ -68,6 +68,11 @@ def outreach_daily_total_cap() -> int:
     return _positive_env_int("OUTREACH_DAILY_TOTAL_CAP", OUTREACH_DAILY_TOTAL_CAP_DEFAULT)
 
 
+def outreach_sending_enabled() -> bool:
+    value = str(os.getenv("OUTREACH_SENDING_ENABLED", "true") or "").strip().lower()
+    return value not in {"0", "false", "no", "off", "paused"}
+
+
 def is_outreach_send_day(value: date | datetime) -> bool:
     day = value.date() if isinstance(value, datetime) else value
     return day.weekday() < 5 and (day.month, day.day) not in OUTREACH_BLOCKED_MONTH_DAYS
@@ -1145,6 +1150,8 @@ def send_share_link_outreach_email(
     sending_mailbox_override: str = "",
     schedule_id: int | None = None,
 ) -> dict[str, Any]:
+    if not outreach_sending_enabled():
+        return {"ok": False, "error": "outreach_sending_paused"}
     normalized_stage = normalize_outreach_template_stage(stage)
     normalized_sequence = _normalize_outreach_sequence_number(sequence_number, stage=normalized_stage)
     if schedule_id is not None:
@@ -1443,6 +1450,8 @@ def cancel_scheduled_outreach_email(conn, *, schedule_id: int, share_link_id: in
 
 
 def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
+    if not outreach_sending_enabled():
+        return None
     ensure_outreach_scheduled_email_schema(conn)
     now_utc = datetime.now(timezone.utc)
     if not is_outreach_send_day(now_utc.astimezone(OUTREACH_PACIFIC_ZONE)):
@@ -1745,6 +1754,8 @@ def outreach_seed_addresses() -> list[str]:
 
 
 def process_daily_outreach_seed_emails(conn, *, now: datetime | None = None) -> bool:
+    if not outreach_sending_enabled():
+        return False
     now_utc = _as_utc(now) if now is not None else datetime.now(timezone.utc)
     now_pacific = now_utc.astimezone(OUTREACH_PACIFIC_ZONE)
     if not (OUTREACH_SEND_WINDOW_START_HOUR_PT <= now_pacific.hour < OUTREACH_SEND_WINDOW_END_HOUR_PT):
