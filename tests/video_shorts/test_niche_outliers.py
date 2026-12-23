@@ -743,7 +743,11 @@ def test_topic_classification_uses_one_call_per_short(monkeypatch, tmp_path):
             calls.append(kwargs)
             in_category = "First" in kwargs["messages"][1]["content"]
             message = type(
-                "Message", (), {"content": json.dumps({"in_category": in_category})}
+                "Message", (), {"content": json.dumps({
+                    "in_category": in_category,
+                    "reason": "The Short itself matches the core topic." if in_category
+                    else "The Short itself is outside the core topic.",
+                })}
             )()
             choice = type("Choice", (), {"message": message})()
             usage = type("Usage", (), {"prompt_tokens": 50, "completion_tokens": 5})()
@@ -776,6 +780,8 @@ def test_topic_classification_uses_one_call_per_short(monkeypatch, tmp_path):
     assert "Video description: " in calls[0]["messages"][1]["content"]
     assert "Hashtags: HRT, #menopause" in calls[0]["messages"][1]["content"]
     assert "Judge the title first" in calls[0]["messages"][0]["content"]
+    assert "Short's own main subject" in calls[0]["messages"][0]["content"]
+    assert result["rows"][0]["topic_reason"] == "The Short itself matches the core topic."
     description_line = next(
         line for line in calls[0]["messages"][1]["content"].splitlines()
         if line.startswith("Video description:")

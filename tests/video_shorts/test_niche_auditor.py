@@ -138,6 +138,9 @@ def test_approval_recommendation_uses_new_judge_verdict_and_stale_audit():
     assert niche_auditor.approval_recommendation(
         "", "passed", audit_is_stale=True,
     ) == "needs_decision"
+    assert niche_auditor.approval_recommendation(
+        "IN", "passed", prior_admin_reject=True,
+    ) == "needs_decision"
 
 
 def test_reject_recommendation_requires_explicit_approval_override_reason():
@@ -184,7 +187,7 @@ def test_approval_queue_marks_old_audit_stale_and_keeps_versions():
             return [(
                 "UCtest", "Test channel", 12000, 3, "mid", .6, 88, "passed", "Old audit",
                 True, True, True, False, True, 1, 2, "OUT", "New judge reason", 2,
-                True, "Commercial app brand.",
+                True, "Commercial app brand.", False, "", "",
             )]
 
     class Connection:
@@ -204,7 +207,9 @@ def test_approval_queue_marks_old_audit_stale_and_keeps_versions():
     assert queue[0]["judge_identity_version"] == 2
     assert queue[0]["shorts_90d"] == 3
     assert queue[0]["brand_channel"] is True
+    assert queue[0]["prior_admin_reject"] is False
     assert "audit_run.identity_version" in connection.sql
+    assert "prior_reject.label='OUT'" in connection.sql
     assert "COALESCE(judge_run.run_type,'')<>'test'" in connection.sql
 
 

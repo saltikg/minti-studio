@@ -750,10 +750,10 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
             ).fetchall()
         }
         preserved_topics = {
-            str(row[0]): (row[1], row[2], str(row[3]) if row[3] else None)
+            str(row[0]): (row[1], row[2], str(row[3]) if row[3] else None, str(row[4] or ""))
             for row in conn.execute(
-                """SELECT video_id,in_category,on_topic,topic_status FROM (
-                       SELECT video_id,in_category,on_topic,topic_status,
+                """SELECT video_id,in_category,on_topic,topic_status,topic_reason FROM (
+                       SELECT video_id,in_category,on_topic,topic_status,topic_reason,
                               ROW_NUMBER() OVER (PARTITION BY video_id ORDER BY as_of DESC) AS row_number
                        FROM niche_outlier_shorts
                        WHERE niche_id=? AND in_category IS NOT NULL
@@ -775,9 +775,10 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
                     str(row.get("topic_status") or (
                         "on_topic" if row.get("on_topic") else "off_topic"
                     )),
+                    str(row.get("topic_reason") or ""),
                 )
                 if type(current_topic) is bool
-                else preserved_topics.get(str(row.get("video_id") or ""), (None, None, None))
+                else preserved_topics.get(str(row.get("video_id") or ""), (None, None, None, ""))
             )
             conn.execute(
                 """
@@ -786,8 +787,8 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
                     published_at, duration_s, views, baseline, outlier_ratio,
                     engagement, baseline_engagement, signal_type, cohort_start,
                     age_days, speed_ratio, theme_label, format_label,
-                    in_category, on_topic, topic_status, computed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    in_category, on_topic, topic_status, topic_reason, computed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
                 [
                     row["niche_id"], row["as_of"], row["youtube_channel_id"],
@@ -920,7 +921,8 @@ def load_latest_niche_outliers(
     )
     extra_columns = ", ".join(
         f"outlier.{name}" for name in (
-            "signal_type", "cohort_start", "theme_label", "format_label", "age_days", "speed_ratio"
+            "signal_type", "cohort_start", "theme_label", "format_label", "age_days", "speed_ratio",
+            "topic_reason",
         ) if name in outlier_columns
     )
     cohort_clause = " AND outlier.cohort_start = ?" if cohort_start and "cohort_start" in outlier_columns else ""
@@ -1265,7 +1267,7 @@ def _cached_video_snippets(
     return snippets
 
 
-def _in_category(value: Any) -> bool:
+def _topic_decision(value: Any) -> tuple[bool, str]:
     text = str(value or "").strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
@@ -1276,7 +1278,12 @@ def _in_category(value: Any) -> bool:
     result = parsed.get("in_category") if isinstance(parsed, dict) else None
     if type(result) is not bool:
         raise NicheOutlierError("topic classifier must return an in_category boolean")
-    return result
+    reason = " ".join(str(parsed.get("reason") or "").split())[:300]
+    return result, reason
+
+
+def _in_category(value: Any) -> bool:
+    return _topic_decision(value)[0]
 
 
 def _topic_overrides(niche_id: Any) -> dict[str, str]:
@@ -1346,16 +1353,19 @@ def classify_niche_outlier_topics(
         response = selected_client.chat.completions.create(
             model=OPENAI_MODEL,
             temperature=0,
-            max_tokens=30,
+            max_tokens=90,
             response_format={"type": "json_object"},
             messages=[
                 {
                     "role": "system",
                     "content": (
                         "Decide whether this Short belongs in the supplied category definition. "
-                        "Return JSON only: {\"in_category\":true|false}. Use the definition as "
-                        "the sole taxonomy source; core and adjacent topics count only when this specific "
-                        "Short is actually about one of them. Judge the title first. The creator or channel "
+                        "Return JSON only: {\"in_category\":true|false,\"reason\":\"one short sentence\"}. "
+                        "Use the definition as the sole taxonomy source. The Short's own main subject must "
+                        "directly belong to the identity's core topics or core terms, or clearly address the "
+                        "identity's audience about those core topics. Adjacent or general health subjects do "
+                        "not qualify merely because the same channel or audience may care about them. Judge "
+                        "the title first. The creator or channel "
                         "being niche-relevant is never enough. Description and tags may clarify an ambiguous "
                         "title, but must not override a title that clearly names a subject outside the supplied "
                         "definition. Reject any merely adjacent or creator-associated subject unless the stored "
@@ -1374,7 +1384,7 @@ def classify_niche_outlier_topics(
             ],
         )
         content = response.choices[0].message.content if response.choices else ""
-        llm_in_category = _in_category(content)
+        llm_in_category, topic_reason = _topic_decision(content)
         previous_in_category = row.get("in_category", row.get("on_topic")) is not False
         override = str(row.get("topic_override") or overrides.get(video_id) or "")
         effective_in_category = (
@@ -1383,6 +1393,7 @@ def classify_niche_outlier_topics(
             else llm_in_category
         )
         row["llm_in_category"] = llm_in_category
+        row["topic_reason"] = topic_reason
         row["topic_override"] = override or None
         row["in_category"] = effective_in_category
         row["on_topic"] = effective_in_category
@@ -1400,6 +1411,7 @@ def classify_niche_outlier_topics(
                 "title": str(row.get("title") or ""),
                 "previous_in_category": previous_in_category,
                 "llm_in_category": llm_in_category,
+                "reason": topic_reason,
                 "topic_override": override or None,
                 "in_category": effective_in_category,
             }
@@ -1422,12 +1434,13 @@ def persist_niche_outlier_topics(result: dict[str, Any]) -> None:
             conn.execute(
                 """
                 UPDATE niche_outlier_shorts
-                SET in_category = ?, on_topic = ?, topic_status = ?
+                SET in_category = ?, on_topic = ?, topic_status = ?, topic_reason = ?
                 WHERE niche_id = ? AND as_of = ? AND video_id = ?
                 """,
                 [
                     row.get("llm_in_category"), row.get("on_topic"),
-                    "on_topic" if row.get("llm_in_category") else "off_topic", result["niche_id"],
+                    "on_topic" if row.get("llm_in_category") else "off_topic",
+                    str(row.get("topic_reason") or ""), result["niche_id"],
                     result["as_of"], row["video_id"],
                 ],
             )

@@ -660,8 +660,11 @@ def publish_blocked_audit(niche_id: Any, run_id: str) -> int:
 
 def approval_recommendation(
     judge_verdict: str, audit_status: str, *, audit_is_stale: bool = False,
+    prior_admin_reject: bool = False,
 ) -> str:
     """Return the admin action recommended by the newest available evidence."""
+    if prior_admin_reject:
+        return "needs_decision"
     verdict = str(judge_verdict or "").strip().upper()
     audit = str(audit_status or "").strip().lower()
     if verdict == "OUT":
@@ -692,7 +695,11 @@ def _approval_override_values(
 
 def _latest_channel_recommendation(conn: Any, niche_id: Any, channel_id: str) -> str:
     row = conn.execute(
-        """SELECT judgment.final_verdict,nc.audit_status
+        """SELECT judgment.final_verdict,nc.audit_status,
+                  EXISTS(SELECT 1 FROM niche_labels prior_reject
+                         WHERE prior_reject.niche_id=nc.niche_id
+                           AND prior_reject.youtube_channel_id=nc.youtube_channel_id
+                           AND prior_reject.label='OUT')
              FROM niche_channels nc
              LEFT JOIN niche_channel_judgments judgment ON judgment.id=(
                   SELECT newer.id FROM niche_channel_judgments newer
@@ -707,7 +714,9 @@ def _latest_channel_recommendation(conn: Any, niche_id: Any, channel_id: str) ->
     ).fetchone()
     if not row:
         return "needs_decision"
-    return approval_recommendation(str(row[0] or ""), str(row[1] or ""))
+    return approval_recommendation(
+        str(row[0] or ""), str(row[1] or ""), prior_admin_reject=bool(row[2]),
+    )
 
 
 def recommended_approval_rows(rows: list[dict[str, Any]], decision: str) -> list[dict[str, Any]]:
@@ -727,7 +736,21 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
                            NULLIF(judgment.judge_a_reason,''),NULLIF(judgment.decision_reason,''),''),
                   (SELECT MAX(ni.version) FROM niche_identity ni
                     WHERE ni.niche_id=nc.niche_id),COALESCE(nc.brand_channel,FALSE),
-                  COALESCE(nc.brand_channel_reason,'')
+                  COALESCE(nc.brand_channel_reason,''),
+                  EXISTS(SELECT 1 FROM niche_labels prior_reject
+                         WHERE prior_reject.niche_id=nc.niche_id
+                           AND prior_reject.youtube_channel_id=nc.youtube_channel_id
+                           AND prior_reject.label='OUT'),
+                  COALESCE((SELECT prior_reject.note FROM niche_labels prior_reject
+                            WHERE prior_reject.niche_id=nc.niche_id
+                              AND prior_reject.youtube_channel_id=nc.youtube_channel_id
+                              AND prior_reject.label='OUT'
+                            ORDER BY prior_reject.created_at DESC LIMIT 1),''),
+                  COALESCE((SELECT prior_reject.source FROM niche_labels prior_reject
+                            WHERE prior_reject.niche_id=nc.niche_id
+                              AND prior_reject.youtube_channel_id=nc.youtube_channel_id
+                              AND prior_reject.label='OUT'
+                            ORDER BY prior_reject.created_at DESC LIMIT 1),'')
            FROM niche_channels nc
            LEFT JOIN niche_audit_runs audit_run ON audit_run.id=nc.audit_run_id
            LEFT JOIN niche_channel_judgments judgment ON judgment.id=(
@@ -756,6 +779,7 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
         judge_verdict = str(row[16] or "").upper()
         recommendation = approval_recommendation(
             judge_verdict, str(row[7] or ""), audit_is_stale=audit_is_stale,
+            prior_admin_reject=bool(row[21]),
         )
         queue.append({
             "channel_id": str(row[0]), "name": str(row[1] or row[0]),
@@ -770,6 +794,9 @@ def load_approval_queue(conn: Any, niche_id: Any) -> list[dict[str, Any]]:
             "judge_reason": str(row[17] or ""), "latest_identity_version": latest_version,
             "audit_is_stale": audit_is_stale, "recommendation": recommendation,
             "brand_channel": bool(row[19]), "brand_channel_reason": str(row[20] or ""),
+            "prior_admin_reject": bool(row[21]),
+            "prior_admin_reject_reason": str(row[22] or ""),
+            "prior_admin_reject_source": str(row[23] or ""),
         })
     return queue
 
