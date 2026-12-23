@@ -42,7 +42,7 @@ def niche_views_floor(niche: dict[str, Any] | None) -> int:
     """Return the effective Shorts floor for Minti- and brand-owned niches."""
     definition = niche or {}
     if str(definition.get("owner_type") or "minti") == "brand":
-        return 1_000
+        return int(definition.get("shorts_views_floor") or 1_000)
     return int(definition.get("shorts_views_floor") or 10_000)
 
 

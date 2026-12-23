@@ -33,8 +33,9 @@ def test_brand_owned_niche_includes_every_non_removed_channel():
     assert is_final_niche_pool_row({**unclassified, "admin_exclude": True}, niche) is False
 
 
-def test_brand_owned_niche_uses_one_thousand_view_floor():
-    assert niche_views_floor({"owner_type": "brand", "shorts_views_floor": 10_000}) == 1_000
+def test_brand_owned_niche_uses_its_configured_view_floor():
+    assert niche_views_floor({"owner_type": "brand", "shorts_views_floor": 3_000}) == 3_000
+    assert niche_views_floor({"owner_type": "brand"}) == 1_000
     assert niche_views_floor({"owner_type": "minti", "shorts_views_floor": 50_000}) == 50_000
 
 
