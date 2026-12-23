@@ -7154,7 +7154,12 @@ def build_auto_suggest_render_status_payload(video_pk: int, current_user: Option
         )
     finally:
         conn.close()
-    plan_entries = _load_plan_entries(video_id, video_pk=video_pk) or []
+    plan_entries = _load_plan_entries(
+        video_id,
+        video_pk=video_pk,
+        owner_user_id=owner_user_id,
+        brand_id=brand_id,
+    ) or []
     clip_count = len(plan_entries)
     rendered_entries: list[tuple[float, int, str]] = []
     active_render_count = sum(

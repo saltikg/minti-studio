@@ -1,7 +1,7 @@
 from flask import Flask
 
 from app import create_app
-from app.video_shorts.routes import quick_short as quick_short_routes
+from app.video_shorts.routes import generation, quick_short as quick_short_routes
 from app.video_shorts.services import error_capture
 from app.video_shorts.youtube_api import (
     YOUTUBE_INPUT_MESSAGES,
@@ -176,3 +176,41 @@ def test_logged_in_plan_free_over_30_uses_shared_quota_result(monkeypatch):
     assert payload["logged_in"] is True
     assert payload["quota"]["allowed"] is True
     assert [event[0] for event in tracked] == ["free_tool_lookup"]
+
+
+def test_auto_render_status_passes_persisted_tenant_to_plan_loader(monkeypatch):
+    captured = {}
+
+    class _Connection:
+        def close(self):
+            return None
+
+    monkeypatch.setattr(generation, "get_db_readonly", lambda: _Connection())
+    monkeypatch.setattr(
+        generation,
+        "_fetch_scoped_video_row",
+        lambda *args, **kwargs: (8587, "jNQXAC9IVRw", "done", "downloaded", "guest-user", "guest-brand"),
+    )
+    monkeypatch.setattr(generation, "_auto_suggest_render_state_for_video", lambda *args, **kwargs: {})
+    monkeypatch.setattr(
+        generation,
+        "_load_plan_entries",
+        lambda video_id, **kwargs: captured.update({"video_id": video_id, **kwargs}) or [],
+    )
+    monkeypatch.setattr(generation, "_is_discovery_demo_scope", lambda *args, **kwargs: False)
+    app = Flask(__name__)
+
+    with app.test_request_context("/tools/youtube-to-shorts/status/8587"):
+        payload, status = generation.build_auto_suggest_render_status_payload(
+            8587,
+            {"id": "guest-user", "is_guest": True},
+        )
+
+    assert status == 200
+    assert payload["success"] is True
+    assert captured == {
+        "video_id": "jNQXAC9IVRw",
+        "video_pk": 8587,
+        "owner_user_id": "guest-user",
+        "brand_id": "guest-brand",
+    }
