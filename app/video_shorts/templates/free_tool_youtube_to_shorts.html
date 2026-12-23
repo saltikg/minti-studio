@@ -31,6 +31,18 @@
 {% block title %}{{ page_title }}{% endblock %}
 {% block meta_description %}{{ page_description }}{% endblock %}
 
+{% block marketing_login_link %}
+  {% if free_tool_logged_in %}
+    <a class="vs-marketing-login" href="{{ url_for('video_shorts_bp.my_videos_page') }}">My Videos</a>
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}
+
+{% block marketing_cta %}
+  {% if not free_tool_logged_in %}{{ super() }}{% endif %}
+{% endblock %}
+
 {% block seo_meta %}
   {{ super() }}
   <link rel="canonical" href="{{ site_origin }}{{ canonical_path }}">
@@ -55,6 +67,7 @@
       display: grid;
       gap: 1.2rem;
       text-align: center;
+      min-width: 0;
     }
     .free-tool-hero h1 {
       margin: 0;
@@ -82,10 +95,12 @@
       background: rgba(15, 23, 42, 0.68);
       box-shadow: 0 22px 58px rgba(0, 0, 0, 0.26);
       text-align: left;
+      min-width: 0;
     }
     .free-tool-form {
       display: grid;
       gap: 0.8rem;
+      min-width: 0;
     }
     .free-tool-processing-card {
       display: grid;
@@ -204,9 +219,11 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       gap: 12px;
+      min-width: 0;
     }
     .mv-url-field {
       position: relative;
+      min-width: 0;
     }
     .mv-url-field .bi {
       position: absolute;
@@ -260,6 +277,10 @@
       border-radius: 14px;
       background: rgba(8, 13, 21, 0.74);
       color: rgba(226, 232, 240, 0.78);
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      overflow: hidden;
     }
     .mv-youtube-preview.is-visible {
       display: flex;
@@ -284,7 +305,9 @@
       object-fit: cover;
     }
     .mv-youtube-preview-body {
+      flex: 1 1 0;
       min-width: 0;
+      max-width: 100%;
     }
     .mv-youtube-preview-title {
       overflow: hidden;
@@ -308,6 +331,12 @@
     }
     .mv-youtube-preview-limit a {
       color: #5dd8c7;
+    }
+    .free-tool-length-gate-note {
+      margin-top: -0.35rem;
+      color: rgba(203, 213, 225, 0.76);
+      font-size: 0.84rem;
+      text-align: center;
     }
     .mv-youtube-preview-spinner {
       width: 18px;
@@ -547,7 +576,11 @@
     <section class="free-tool-hero">
       <h1>{{ page_h1 }}</h1>
       <p class="free-tool-subhead">
-        {{ "Bir YouTube bağlantısı yapıştır — Minti en güçlü anı bulur ve düzenlemeye hazır bir Short’a dönüştürür." if is_tr else "Paste a YouTube video URL and let Minti's AI identify promising clips, generate a captioned Short, and open it for caption and vertical-framing adjustments. Free to try, no sign-up to start." }}
+        {% if free_tool_logged_in %}
+          {{ "Bir YouTube bağlantısı yapıştır — Minti en güçlü anı bulur ve düzenlemeye hazır bir Short’a dönüştürür." if is_tr else "Paste a YouTube video URL and let Minti's AI identify promising clips, generate a captioned Short, and open it for caption and vertical-framing adjustments." }}
+        {% else %}
+          {{ "Bir YouTube bağlantısı yapıştır — Minti en güçlü anı bulur ve düzenlemeye hazır bir Short’a dönüştürür." if is_tr else "Paste a YouTube video URL and let Minti's AI identify promising clips, generate a captioned Short, and open it for caption and vertical-framing adjustments. Free to try, no sign-up to start." }}
+        {% endif %}
       </p>
       <div class="free-tool-card" id="free-tool-paste-box">
         {% if processing_context %}
@@ -558,7 +591,7 @@
             {{ error }}
             {% if upgrade_url %}
               · <a href="{{ upgrade_url }}">{{ "Planı yükselt" if is_tr else "Upgrade" }}</a>
-            {% elif register_url %}
+            {% elif register_url and not free_tool_logged_in %}
               · <a href="{{ register_url }}">{{ "Ücretsiz hesap oluştur" if is_tr else "Create a free account" }}</a>
             {% endif %}
           </div>
@@ -574,9 +607,14 @@
             input_required=True,
             aria_label=("YouTube bağlantısı" if is_tr else "YouTube URL")
           ) }}
+          <div id="free-tool-length-gate-note" class="free-tool-length-gate-note d-none"></div>
           {% include "_turnstile_widget.html" %}
           <div class="free-tool-note">
-            {{ "30 dakikaya kadar videolar · kayıt gerekmez" if is_tr else "Videos up to 30 min · no sign-up to start" }}
+            {% if free_tool_logged_in %}
+              {{ "Hesabının plan limitleri geçerlidir" if is_tr else "Your account plan limits apply" }}
+            {% else %}
+              {{ "30 dakikaya kadar videolar · kayıt gerekmez" if is_tr else "Videos up to 30 min · no sign-up to start" }}
+            {% endif %}
           </div>
         </form>
         {% endif %}
@@ -589,9 +627,9 @@
           <h2 id="free-tool-how-title">Nasıl çalışır?</h2>
         </div>
         <ol class="free-tool-content-grid">
-          <li class="free-tool-content-card"><strong>YouTube linkini yapıştır</strong> — Video herkese açık olmalı, en fazla 30 dakika.</li>
+          <li class="free-tool-content-card"><strong>YouTube linkini yapıştır</strong> — {{ "Video herkese açık olmalı; hesap planının limitleri geçerlidir." if free_tool_logged_in else "Video herkese açık olmalı, en fazla 30 dakika." }}</li>
           <li class="free-tool-content-card"><strong>Yapay zekâ en güçlü anları bulur</strong> — Konuşmayı yazıya döker, tek başına anlam taşıyan ve dikkat çeken bölümleri seçip puanlar.</li>
-          <li class="free-tool-content-card"><strong>Düzenle ve indir</strong> — İlk Short otomatik hazırlanır. Altyazıyı ve kadrajı editörde düzenle, ücretsiz hesapla filigransız indir.</li>
+          <li class="free-tool-content-card"><strong>Düzenle ve indir</strong> — İlk Short otomatik hazırlanır. Altyazıyı ve kadrajı editörde düzenle, {{ "hesabından filigransız indir" if free_tool_logged_in else "ücretsiz hesapla filigransız indir" }}.</li>
         </ol>
       </section>
 
@@ -613,9 +651,9 @@
           <h2 id="free-tool-how-title">How this YouTube clip maker works</h2>
         </div>
         <ol class="free-tool-content-grid">
-          <li class="free-tool-content-card"><strong>Paste a YouTube link</strong> — Any public video up to 30 minutes.</li>
+          <li class="free-tool-content-card"><strong>Paste a YouTube link</strong> — {{ "Any public video within your account plan limits." if free_tool_logged_in else "Any public video up to 30 minutes." }}</li>
           <li class="free-tool-content-card"><strong>AI finds the best moments</strong> — It transcribes the video, then picks and scores the moments that work on their own.</li>
-          <li class="free-tool-content-card"><strong>Get your Shorts</strong> — Your first Short is made automatically: vertical and captioned. Fine-tune it in the editor, then download it with a free account.</li>
+          <li class="free-tool-content-card"><strong>Get your Shorts</strong> — Your first Short is made automatically: vertical and captioned. Fine-tune it in the editor, then download it {{ "from your account" if free_tool_logged_in else "with a free account" }}.</li>
         </ol>
       </section>
 
@@ -639,7 +677,7 @@
           ('auto_awesome', 'En iyi anı bulma' if is_tr else 'Best-moment detection', 'AI, hook gücü yüksek ve tek başına anlaşılır anları puanlar.' if is_tr else 'Hooks and standalone moments, scored by AI.'),
           ('subtitles', 'Doğru altyazılar' if is_tr else 'Accurate captions', "YouTube'un otomatik altyazısı değil; kendi altyazı sistemimizi kullanıyoruz. Kelime kelime düzenle." if is_tr else "Our own transcription, not YouTube's auto-captions. Edit word by word."),
           ('crop_9_16', 'Akıllı dikey kadraj' if is_tr else 'Smart vertical framing', 'Yüz odaklı 9:16 yerleşimler ya da orijinal 16:9 görüntü.' if is_tr else 'Face-aware 9:16 layouts, or keep the original 16:9.'),
-          ('event_available', 'Her yerde planla' if is_tr else 'Schedule everywhere', 'Ücretsiz hesapla YouTube, Instagram ve Facebook için planla.' if is_tr else 'With a free account, schedule to YouTube, Instagram and Facebook.')
+          ('event_available', 'Her yerde planla' if is_tr else 'Schedule everywhere', ('Hesabından YouTube, Instagram ve Facebook için planla.' if is_tr else 'From your account, schedule to YouTube, Instagram and Facebook.') if free_tool_logged_in else ('Ücretsiz hesapla YouTube, Instagram ve Facebook için planla.' if is_tr else 'With a free account, schedule to YouTube, Instagram and Facebook.'))
         ] %}
         {% for icon, title, copy in features %}
           <article class="free-tool-feature-card">
@@ -651,7 +689,8 @@
       </div>
     </section>
 
-    <section class="free-tool-section" aria-labelledby="free-tool-compare-title">
+      {% if not free_tool_logged_in %}
+      <section class="free-tool-section" aria-labelledby="free-tool-compare-title">
       <div class="free-tool-section-head">
         <h2 id="free-tool-compare-title">{{ "Ücretsiz araç ve ücretsiz hesap" if is_tr else "Free AI Video Clipping Tool vs Free Account" }}</h2>
       </div>
@@ -667,7 +706,9 @@
         </article>
       </div>
     </section>
+      {% endif %}
 
+    {% if not free_tool_logged_in %}
     <section class="free-tool-section" id="faq" aria-labelledby="free-tool-faq-title">
       <div class="free-tool-section-head">
         <h2 id="free-tool-faq-title">{{ "Sık sorulan sorular" if is_tr else "FAQ" }}</h2>
@@ -691,6 +732,7 @@
         {% endfor %}
       </div>
     </section>
+    {% endif %}
   </main>
 {% endblock %}
 
@@ -728,6 +770,7 @@
   <script>
     document.addEventListener("DOMContentLoaded", function () {
       const isTurkish = {{ 'true' if is_tr else 'false' }};
+      const loggedIn = {{ 'true' if free_tool_logged_in else 'false' }};
       const maxFreeDurationSeconds = 30 * 60;
       const registerUrl = {{ url_for('video_shorts_bp.register', next=request.path) | tojson }};
       fetch({{ url_for('video_shorts_bp.free_tool_event') | tojson }}, {
@@ -744,10 +787,20 @@
       const youtubeUrlInput = document.getElementById("mv-youtube-url");
       const youtubeSubmit = document.getElementById("mv-youtube-submit");
       const youtubePreview = document.getElementById("mv-youtube-preview");
+      const lengthGateNote = document.getElementById("free-tool-length-gate-note");
       const processingCard = document.getElementById("free-tool-processing-card");
       let youtubePreviewTimer = null;
       let youtubePreviewRequestId = 0;
       let youtubePreviewController = null;
+      let lengthGateBucket = "";
+      const defaultSubmitLabel = youtubeSubmit ? youtubeSubmit.textContent : "";
+
+      function resetSubmitAction() {
+        lengthGateBucket = "";
+        if (youtubeSubmit) youtubeSubmit.textContent = defaultSubmitLabel;
+        lengthGateNote?.classList.add("d-none");
+        if (lengthGateNote) lengthGateNote.textContent = "";
+      }
 
       function setSubmitDisabled(disabled) {
         if (youtubeSubmit) {
@@ -762,10 +815,12 @@
         youtubePreview.classList.toggle("is-over-limit", state === "over-limit");
         if (!state) {
           youtubePreview.innerHTML = "";
+          resetSubmitAction();
           setSubmitDisabled(false);
           return;
         }
         if (state === "loading") {
+          resetSubmitAction();
           setSubmitDisabled(true);
           youtubePreview.innerHTML = `
             <span class="mv-youtube-preview-spinner" aria-hidden="true"></span>
@@ -774,6 +829,7 @@
           return;
         }
         if (state === "error") {
+          resetSubmitAction();
           setSubmitDisabled(true);
           youtubePreview.textContent = payload.message || (isTurkish ? "Bu YouTube videosunu okuyamadık." : "We could not read that YouTube video yet.");
           return;
@@ -784,7 +840,10 @@
         const durationLabel = String(video.duration_label || "");
         const channelTitle = String(video.channel_title || "");
         const durationSeconds = Number(video.duration_seconds || 0);
-        const overLimit = durationSeconds > maxFreeDurationSeconds;
+        const durationBucket = durationSeconds < 30 * 60 ? "<30" : (durationSeconds < 60 * 60 ? "30-60" : "60+");
+        const overGuestLimit = !loggedIn && durationSeconds > maxFreeDurationSeconds;
+        const quota = payload.quota || {};
+        const quotaBlocked = loggedIn && quota.allowed === false;
         const metaParts = [durationLabel, channelTitle].filter(Boolean);
         youtubePreview.innerHTML = "";
         const thumb = document.createElement("div");
@@ -805,24 +864,42 @@
         metaNode.className = "mv-youtube-preview-meta";
         metaNode.textContent = metaParts.join(" · ") || (isTurkish ? "Video bilgileri hazır" : "Video details ready");
         body.append(titleNode, metaNode);
-        if (overLimit) {
+        if (overGuestLimit) {
           const limitNode = document.createElement("div");
           limitNode.className = "mv-youtube-preview-limit";
-          limitNode.append(
-            document.createTextNode(isTurkish ? "Bu video 30 dakikadan uzun — daha uzun videolar için " : "This video is longer than 30 min — "),
-          );
-          const link = document.createElement("a");
-          link.href = registerUrl;
-          link.textContent = isTurkish ? "ücretsiz hesap oluştur" : "sign up free for longer videos";
-          limitNode.appendChild(link);
-          if (isTurkish) {
-            limitNode.appendChild(document.createTextNode("."));
+          limitNode.textContent = isTurkish ? "Bu video 30 dakikadan uzun." : "This video is longer than 30 min.";
+          body.appendChild(limitNode);
+          lengthGateBucket = durationBucket;
+          if (youtubeSubmit) {
+            youtubeSubmit.textContent = isTurkish
+              ? "Bu videoyu kullanmak için ücretsiz kaydol"
+              : "Sign up free to use this video";
+          }
+          if (lengthGateNote) {
+            lengthGateNote.textContent = isTurkish
+              ? "Ücretsiz hesap · kredi kartı yok · linkin kaybolmaz"
+              : "Free account · no credit card · we'll keep your link";
+            lengthGateNote.classList.remove("d-none");
+          }
+        } else {
+          resetSubmitAction();
+        }
+        if (quotaBlocked) {
+          const limitNode = document.createElement("div");
+          limitNode.className = "mv-youtube-preview-limit";
+          limitNode.append(document.createTextNode(String(quota.message || "This video is not available on your current plan.")));
+          if (quota.upgrade_url) {
+            limitNode.append(document.createTextNode(" · "));
+            const link = document.createElement("a");
+            link.href = String(quota.upgrade_url);
+            link.textContent = "Upgrade";
+            limitNode.appendChild(link);
           }
           body.appendChild(limitNode);
         }
         youtubePreview.append(thumb, body);
-        setSubmitDisabled(overLimit);
-        youtubePreview.classList.toggle("is-over-limit", overLimit);
+        setSubmitDisabled(quotaBlocked);
+        youtubePreview.classList.toggle("is-over-limit", overGuestLimit || quotaBlocked);
       }
 
       async function loadYoutubePreview(videoUrl) {
@@ -840,7 +917,7 @@
               "Content-Type": "application/json",
               "X-Requested-With": "XMLHttpRequest",
             },
-            body: JSON.stringify({ video_url: videoUrl }),
+            body: JSON.stringify({ video_url: videoUrl, source: "free_tool" }),
             signal: youtubePreviewController.signal,
           });
           let payload = {};
@@ -854,8 +931,7 @@
             setYoutubePreview("error", { message: payload.message || payload.error || (isTurkish ? "Geçerli bir YouTube bağlantısı girin." : "Enter a valid YouTube video URL.") });
             return;
           }
-          const durationSeconds = Number(payload.video && payload.video.duration_seconds || 0);
-          setYoutubePreview(durationSeconds > maxFreeDurationSeconds ? "over-limit" : "ready", payload);
+          setYoutubePreview("ready", payload);
         } catch (error) {
           if (error && error.name === "AbortError") return;
           if (requestId !== youtubePreviewRequestId) return;
@@ -890,6 +966,23 @@
           scheduleYoutubePreview();
         }
       }
+
+      youtubeSubmit?.addEventListener("click", function (event) {
+        if (!lengthGateBucket) return;
+        event.preventDefault();
+        fetch({{ url_for('video_shorts_bp.free_tool_event') | tojson }}, {
+          method: "POST",
+          credentials: "same-origin",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event: "free_tool_length_gate_click",
+            duration_bucket: lengthGateBucket,
+          }),
+        }).catch(function () {}).finally(function () {
+          window.location.href = registerUrl;
+        });
+      });
 
       function updateProcessingCard(payload) {
         if (!processingCard || !payload || !payload.ok) return;

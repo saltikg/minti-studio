@@ -117,6 +117,11 @@ from app.video_shorts.services.free_tool_analytics import (
     attribution_metadata as free_tool_attribution_metadata,
     track_free_tool_event,
 )
+from app.video_shorts.services.free_tool_pending import (
+    pending_free_tool_landing_path,
+    persist_pending_free_tool_video,
+    sync_pending_free_tool_video_after_auth,
+)
 from app.video_shorts.services.feature_flags import tiktok_enabled
 from app.video_shorts.services.autopilot_leads import (
     autopilot_leads_table_ready,
@@ -395,6 +400,10 @@ def _build_auth_route_kwargs(*, include_next: bool = False) -> dict[str, object]
         route_kwargs["offer"] = choice["offer"]
     if include_next:
         route_kwargs.update(_guest_resume_route_kwargs(request.args, include_next=True))
+        if not route_kwargs.get("next") and not route_kwargs.get("action") and not route_kwargs.get("clip"):
+            pending_landing = pending_free_tool_landing_path()
+            if pending_landing:
+                route_kwargs["next"] = pending_landing
     return route_kwargs
 
 
@@ -2086,7 +2095,11 @@ def login():
                 offer=str(choice["offer"] or ""),
             )
     if _is_authenticated() and not _is_guest_user():
-        nxt = _normalize_next_url(request.args.get("next")) or url_for("video_shorts_bp.my_videos_page")
+        nxt = (
+            _normalize_next_url(request.args.get("next"))
+            or pending_free_tool_landing_path()
+            or url_for("video_shorts_bp.my_videos_page")
+        )
         return redirect(nxt)
     error = None
     prefill_email = _normalize_auth_email(session.get(AUTH_EMAIL_SESSION_KEY) or "")
@@ -2179,6 +2192,12 @@ def login():
                 )
                 record_successful_login(row[0], "password")
                 g.vs_current_user = None
+                pending_conn = get_db()
+                try:
+                    sync_pending_free_tool_video_after_auth(pending_conn, row[0])
+                    pending_conn.commit()
+                finally:
+                    pending_conn.close()
                 if post_choice["intent"]:
                     persist_conn = get_db()
                     try:
@@ -2198,7 +2217,12 @@ def login():
                 claimed_from_guest = bool(guest_user_id) or int(row[5] or 0) > 0
                 welcome_prefix = "Welcome" if first_account_login or claimed_from_guest else "Welcome back"
                 flash(f"{welcome_prefix}, {_email_local_name(row[1] or row[3] or '')}!", "success")
-                nxt = resume["next"] or _normalize_next_url(request.args.get("next")) or url_for("video_shorts_bp.my_videos_page")
+                nxt = (
+                    resume["next"]
+                    or _normalize_next_url(request.args.get("next"))
+                    or pending_free_tool_landing_path()
+                    or url_for("video_shorts_bp.my_videos_page")
+                )
                 return redirect(_append_resume_params(nxt, action=resume["action"], clip=resume["clip"]))
     if error:
         flash(error, "danger")
@@ -2217,7 +2241,7 @@ def register():
                 offer=str(choice["offer"] or ""),
             )
     if _is_authenticated() and not _is_guest_user():
-        return redirect(url_for("video_shorts_bp.my_videos_page"))
+        return redirect(pending_free_tool_landing_path() or url_for("video_shorts_bp.my_videos_page"))
     error = None
     pending_email = ""
     signups_enabled = _signups_enabled()
@@ -2386,6 +2410,7 @@ def register():
                         name=f"{name} Workspace",
                         make_default=True,
                     )
+                persist_pending_free_tool_video(conn, user_id)
                 conn.commit()
                 persisted = conn.execute(
                     """
@@ -3329,9 +3354,15 @@ def google_login():
     authorization_url, state = flow.authorization_url(prompt="consent")
     session["google_oauth_state"] = state
     session["google_oauth_code_verifier"] = flow.code_verifier
-    session["google_login_next"] = _normalize_next_url(request.args.get("next")) or url_for("video_shorts_bp.my_videos_page")
-    session["google_login_action"] = _normalize_guest_resume_action(request.args.get("action"))
-    session["google_login_clip"] = _normalize_guest_resume_clip(request.args.get("clip"))
+    action = _normalize_guest_resume_action(request.args.get("action"))
+    clip = _normalize_guest_resume_clip(request.args.get("clip"))
+    session["google_login_next"] = (
+        _normalize_next_url(request.args.get("next"))
+        or (pending_free_tool_landing_path() if not action and not clip else "")
+        or url_for("video_shorts_bp.my_videos_page")
+    )
+    session["google_login_action"] = action
+    session["google_login_clip"] = clip
     link_source = str(request.args.get("link") or "").strip().lower()
     current_user = _current_user()
     if link_source in {"welcome_card", "password_modal"} and current_user and not _is_guest_user(current_user):
@@ -3596,6 +3627,7 @@ def google_oauth_callback():
                     status="existing_account",
                     metadata=_free_tool_claim_metadata(mode=claim_result.get("mode"), method="google"),
                 )
+        sync_pending_free_tool_video_after_auth(conn, user_id)
         conn.commit()
     else:
         if not _signups_enabled():
@@ -3666,6 +3698,7 @@ def google_oauth_callback():
                     normalize_pricing_offer(session.get("vs_pending_pricing_offer")) or None,
                 ],
             )
+        sync_pending_free_tool_video_after_auth(conn, user_id)
         conn.commit()
     ensure_brand_schema(conn)
     brand = ensure_brand_for_user(conn, user_id=user_id, user_name=name or _email_local_name(email))

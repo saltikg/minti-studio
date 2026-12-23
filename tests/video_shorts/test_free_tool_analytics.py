@@ -163,3 +163,11 @@ def test_clean_client_event_records_session_and_referrer(monkeypatch) -> None:
     assert metadata["utm_source"] == "organic-test"
     assert metadata["referrer"] == "https://search.example/results"
     assert metadata["client_tracked"] is True
+
+
+def test_device_type_is_mobile_or_desktop() -> None:
+    app = _app()
+    with app.test_request_context("/", headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) Mobile"}):
+        assert analytics.request_device_type() == "mobile"
+    with app.test_request_context("/", headers={"User-Agent": "Mozilla/5.0 (Macintosh) Chrome/131"}):
+        assert analytics.request_device_type() == "desktop"

@@ -79,6 +79,13 @@ def is_obvious_bot_request() -> bool:
     return bool(BOT_USER_AGENT_RE.search(str(request.headers.get("User-Agent") or "")))
 
 
+def request_device_type() -> str:
+    if not has_request_context():
+        return "desktop"
+    user_agent = str(request.headers.get("User-Agent") or "")
+    return "mobile" if re.search(r"(android|iphone|ipad|ipod|mobile)", user_agent, re.IGNORECASE) else "desktop"
+
+
 def _resolved_current_user(current_user: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
     if current_user is not None:
         return current_user

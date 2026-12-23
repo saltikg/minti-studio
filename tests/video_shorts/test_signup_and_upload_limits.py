@@ -102,6 +102,7 @@ from app.video_shorts.routes import auth as auth_routes
 from app.video_shorts.routes import quick_short as quick_short_routes
 from app.video_shorts.services import db as db_service
 from app.video_shorts.services import usage_metering
+from app.video_shorts.services.free_tool_pending import PENDING_FREE_TOOL_SESSION_KEY
 from app.video_shorts.services.quick_short_flow import create_session, ensure_quick_short_schema
 
 
@@ -338,6 +339,137 @@ def test_existing_google_user_can_sign_in_when_signups_disabled(monkeypatch, tmp
     finally:
         conn.close()
     assert row[0] == "google-sub-1"
+
+
+def test_pending_free_tool_url_survives_google_signup(monkeypatch, tmp_path):
+    _configure_duckdb(monkeypatch, tmp_path, "google_pending_free_tool.duckdb")
+    monkeypatch.setenv("SIGNUPS_ENABLED", "true")
+    monkeypatch.setattr(auth_routes, "GOOGLE_OAUTH_CLIENT_ID", "client-id")
+    monkeypatch.setattr(auth_routes, "GOOGLE_OAUTH_CLIENT_SECRET", "client-secret")
+    monkeypatch.setattr(auth_routes, "ensure_brand_for_user", lambda *args, **kwargs: {"id": "brand-1"})
+    monkeypatch.setattr(auth_routes, "send_membership_activated_emails", lambda **kwargs: None)
+
+    class _FakeFlow:
+        def __init__(self):
+            self.code_verifier = "verifier"
+            self.credentials = SimpleNamespace(id_token="token")
+
+        def authorization_url(self, prompt):
+            return "https://accounts.example.test/authorize", "state-123"
+
+        def fetch_token(self, authorization_response):
+            return None
+
+    monkeypatch.setattr(auth_routes, "_build_google_flow", lambda state=None: _FakeFlow())
+    monkeypatch.setattr(
+        auth_routes.id_token,
+        "verify_oauth2_token",
+        lambda *args, **kwargs: {
+            "sub": "google-pending-sub",
+            "email": "google-pending@example.com",
+            "name": "Pending Google",
+        },
+    )
+
+    app = create_app()
+    app.secret_key = "test-secret"
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session[PENDING_FREE_TOOL_SESSION_KEY] = {
+            "video_url": "https://www.youtube.com/watch?v=abc12345678",
+            "locale": "en",
+            "expires_at": "2099-01-01T00:00:00+00:00",
+        }
+
+    start = client.get("/video_shorts/login/google")
+    assert start.status_code == 302
+    with client.session_transaction() as session:
+        assert session["google_login_next"] == "/tools/youtube-to-shorts"
+
+    callback = client.get("/video_shorts/login/google/callback?state=state-123&code=test-code")
+    assert callback.status_code == 302
+    assert callback.headers["Location"].endswith("/tools/youtube-to-shorts")
+
+    conn = db_service.get_db()
+    try:
+        row = conn.execute(
+            "SELECT pending_free_tool_url, pending_free_tool_locale FROM shorts_users WHERE lower(email) = lower(?)",
+            ["google-pending@example.com"],
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row == ("https://www.youtube.com/watch?v=abc12345678", "en")
+
+
+def test_pending_free_tool_url_survives_email_verification_and_login(monkeypatch, tmp_path):
+    _configure_duckdb(monkeypatch, tmp_path, "email_pending_free_tool.duckdb")
+    monkeypatch.setenv("SIGNUPS_ENABLED", "true")
+    monkeypatch.setenv("FREE_TOOL_ENABLED", "true")
+    monkeypatch.setattr(auth_routes, "_verify_turnstile_or_fail", lambda: True)
+    monkeypatch.setattr(auth_routes, "create_brand_record", lambda *args, **kwargs: {"id": "brand-test"})
+    monkeypatch.setattr(auth_routes, "ensure_brand_for_user", lambda *args, **kwargs: {"id": "brand-test"})
+    monkeypatch.setattr(auth_routes, "send_membership_activated_emails", lambda **kwargs: None)
+    verification = {}
+    monkeypatch.setattr(
+        auth_routes,
+        "send_verification_email",
+        lambda **kwargs: verification.update(kwargs),
+    )
+
+    app = create_app()
+    app.secret_key = "test-secret"
+    signup_client = app.test_client()
+    video_url = "https://www.youtube.com/watch?v=abc12345678"
+    with signup_client.session_transaction() as session:
+        session[PENDING_FREE_TOOL_SESSION_KEY] = {
+            "video_url": video_url,
+            "locale": "tr",
+            "expires_at": "2099-01-01T00:00:00+00:00",
+        }
+
+    response = signup_client.post(
+        "/video_shorts/register",
+        data={
+            "email": "pending-email@example.com",
+            "password": "StrongPassword123!",
+            "password_confirm": "StrongPassword123!",
+            "next": "/tr/araclar/youtube-shorts",
+        },
+    )
+    assert response.status_code == 302
+    assert verification["verify_token"]
+
+    conn = db_service.get_db()
+    try:
+        pending_row = conn.execute(
+            "SELECT pending_free_tool_url, pending_free_tool_locale FROM shorts_users WHERE lower(email) = lower(?)",
+            ["pending-email@example.com"],
+        ).fetchone()
+    finally:
+        conn.close()
+    assert pending_row == (video_url, "tr")
+
+    other_browser = app.test_client()
+    verified = other_browser.get(f"/video_shorts/verify-email?token={verification['verify_token']}")
+    assert verified.status_code == 302
+    assert "next=/tr/araclar/youtube-shorts" in verified.headers["Location"]
+
+    logged_in = other_browser.post(
+        verified.headers["Location"],
+        data={
+            "username": "pending-email@example.com",
+            "password": "StrongPassword123!",
+            "next": "/tr/araclar/youtube-shorts",
+        },
+    )
+    assert logged_in.status_code == 302
+    assert logged_in.headers["Location"].endswith("/tr/araclar/youtube-shorts")
+    with other_browser.session_transaction() as session:
+        assert session[PENDING_FREE_TOOL_SESSION_KEY]["video_url"] == video_url
+
+    landing = other_browser.get("/tr/araclar/youtube-shorts")
+    assert landing.status_code == 200
+    assert video_url in landing.get_data(as_text=True)
 
 
 def test_direct_upload_rejects_oversized_file_before_temp_write(monkeypatch, tmp_path):

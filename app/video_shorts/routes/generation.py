@@ -27508,7 +27508,10 @@ PIPELINE_STATE_LABELS = {
 
 FREE_TOOL_ADMIN_EVENTS = [
     "free_tool_landing_view",
+    "free_tool_lookup",
     "free_tool_submit",
+    "free_tool_length_gate_shown",
+    "free_tool_length_gate_click",
     "free_tool_top1_ready",
     "free_tool_gate_shown",
     "free_tool_claim",

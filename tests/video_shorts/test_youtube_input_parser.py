@@ -100,3 +100,79 @@ def test_ingest_logs_sanitized_rejection_but_preview_does_not(monkeypatch):
     _, kwargs = events[0]
     assert kwargs["status"] == "url_rejected"
     assert kwargs["metadata"]["sanitized_input"] == "https://youtube.com/playlist?list=PL123"
+
+
+def test_guest_over_30_preview_keeps_url_and_tracks_length_gate(monkeypatch):
+    tracked = []
+    monkeypatch.setattr(quick_short_routes, "_require_quick_user", lambda: (None, object()))
+    monkeypatch.setattr(quick_short_routes, "_free_tool_metadata_preview_visible", lambda: True)
+    monkeypatch.setattr(quick_short_routes, "_free_tool_metadata_rate_limit_allowed", lambda: (True, 0))
+    monkeypatch.setattr(
+        quick_short_routes,
+        "fetch_video_metadata",
+        lambda video_id: {
+            "video_id": video_id,
+            "title": "A very long guest video",
+            "duration_seconds": 31 * 60,
+            "channel_title": "Test Channel",
+        },
+    )
+    monkeypatch.setattr(
+        quick_short_routes,
+        "track_free_tool_event",
+        lambda event_name, **kwargs: tracked.append((event_name, kwargs)),
+    )
+    app = create_app()
+    app.secret_key = "test-secret"
+
+    with app.test_request_context(
+        "/video_shorts/shorts/quick/api/youtube-metadata",
+        method="POST",
+        json={"video_url": "https://youtu.be/abc12345678", "source": "free_tool"},
+        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) Mobile"},
+    ):
+        response = quick_short_routes.quick_short_youtube_metadata()
+        payload = response.get_json()
+        assert payload["ok"] is True
+        assert payload["logged_in"] is False
+        assert payload["quota"]["allowed"] is True
+        assert [event[0] for event in tracked] == ["free_tool_lookup", "free_tool_length_gate_shown"]
+        assert tracked[0][1]["metadata"] == {
+            "duration_bucket": "30-60",
+            "logged_in": False,
+            "device": "mobile",
+        }
+        assert quick_short_routes.session["pending_free_tool_video"]["video_url"].endswith("abc12345678")
+
+
+def test_logged_in_plan_free_over_30_uses_shared_quota_result(monkeypatch):
+    tracked = []
+    monkeypatch.setattr(
+        quick_short_routes,
+        "_require_quick_user",
+        lambda: ({"id": "plan-free-user", "is_guest": False}, None),
+    )
+    monkeypatch.setattr(
+        quick_short_routes,
+        "fetch_video_metadata",
+        lambda video_id: {"video_id": video_id, "title": "Long source", "duration_seconds": 45 * 60},
+    )
+    monkeypatch.setattr(quick_short_routes, "source_video_quota_error", lambda user_id, duration: None)
+    monkeypatch.setattr(
+        quick_short_routes,
+        "track_free_tool_event",
+        lambda event_name, **kwargs: tracked.append((event_name, kwargs)),
+    )
+    app = create_app()
+    app.secret_key = "test-secret"
+
+    with app.test_request_context(
+        "/video_shorts/shorts/quick/api/youtube-metadata",
+        method="POST",
+        json={"video_url": "https://youtu.be/abc12345678", "source": "free_tool"},
+    ):
+        payload = quick_short_routes.quick_short_youtube_metadata().get_json()
+
+    assert payload["logged_in"] is True
+    assert payload["quota"]["allowed"] is True
+    assert [event[0] for event in tracked] == ["free_tool_lookup"]

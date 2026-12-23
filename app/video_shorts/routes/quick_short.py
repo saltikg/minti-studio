@@ -67,6 +67,8 @@ from app.video_shorts.services.storage import (
 )
 from app.video_shorts.services.user_events import track_event
 from app.video_shorts.services.usage_metering import check_source_video_quota
+from app.video_shorts.services.free_tool_analytics import request_device_type, track_free_tool_event
+from app.video_shorts.services.free_tool_pending import store_pending_free_tool_video
 from app.video_shorts.services.youtube_oauth import has_refresh_token
 from app.video_shorts.routes import generation
 from app.video_shorts.youtube_api import (
@@ -96,6 +98,18 @@ class SourceVideoQuotaError(ValueError):
         super().__init__(message)
         self.code = code
         self.status_code = status_code
+
+
+def free_tool_duration_bucket(duration_seconds: Any) -> str:
+    try:
+        seconds = float(duration_seconds or 0)
+    except (TypeError, ValueError):
+        seconds = 0
+    if seconds < 30 * 60:
+        return "<30"
+    if seconds < 60 * 60:
+        return "30-60"
+    return "60+"
 
 
 def _normalize_timestamp(value):
@@ -484,7 +498,7 @@ def _validate_upload_duration(*, duration_seconds: Optional[int], limits: Dict[s
     return None
 
 
-def _source_video_quota_error(user_id: str, duration_seconds: Any) -> Optional[SourceVideoQuotaError]:
+def source_video_quota_error(user_id: str, duration_seconds: Any) -> Optional[SourceVideoQuotaError]:
     quota = check_source_video_quota(user_id, duration_seconds)
     if quota.get("allowed", False):
         return None
@@ -1117,7 +1131,7 @@ def create_youtube_ingest_session_for_user(
     meta = dict(meta or {})
     meta["video_id"] = video_id
     if not bool((job_payload_extra or {}).get("quota_exempt")):
-        quota_error = _source_video_quota_error(user_id, meta.get("duration_seconds"))
+        quota_error = source_video_quota_error(user_id, meta.get("duration_seconds"))
         if quota_error:
             raise quota_error
     _ensure_quick_schema()
@@ -1283,6 +1297,7 @@ def quick_short_youtube_metadata():
             return response, 429
     data = request.get_json(silent=True) if request.is_json else request.form
     video_url = str((data.get("video_url") if data else "") or "").strip()
+    is_free_tool_lookup = str((data.get("source") if data else "") or "").strip().lower() == "free_tool"
     parsed_input = parse_youtube_video_input(video_url)
     video_id = parsed_input.video_id
     if not video_id:
@@ -1299,9 +1314,43 @@ def quick_short_youtube_metadata():
         current_app.logger.exception("YouTube metadata preview failed video_id=%s", video_id)
         return _json_error("We couldn't read that YouTube video right now.")
     duration = meta.get("duration_seconds")
+    logged_in = bool(current_user and not current_user.get("is_guest"))
+    duration_bucket = free_tool_duration_bucket(duration)
+    if is_free_tool_lookup:
+        canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+        locale = "tr" if str(session.get("free_tool_lang") or "").strip().lower() == "tr" else "en"
+        store_pending_free_tool_video(canonical_url, locale=locale)
+        analytics_metadata = {
+            "duration_bucket": duration_bucket,
+            "logged_in": logged_in,
+            "device": request_device_type(),
+        }
+        track_free_tool_event(
+            "free_tool_lookup",
+            current_user=current_user,
+            video_id=video_id,
+            status=duration_bucket,
+            metadata=analytics_metadata,
+        )
+        if not logged_in and duration is not None and float(duration) > 30 * 60:
+            track_free_tool_event(
+                "free_tool_length_gate_shown",
+                current_user=current_user,
+                video_id=video_id,
+                status=duration_bucket,
+                metadata=analytics_metadata,
+            )
+    quota_error = source_video_quota_error(str(current_user["id"]), duration) if logged_in else None
     return jsonify(
         {
             "ok": True,
+            "logged_in": logged_in,
+            "quota": {
+                "allowed": quota_error is None,
+                "message": str(quota_error or ""),
+                "code": quota_error.code if quota_error else "",
+                "upgrade_url": url_for("video_shorts_bp.shorts_storage_plans") if quota_error else "",
+            },
             "video": {
                 "video_id": video_id,
                 "title": meta.get("title") or f"https://www.youtube.com/watch?v={video_id}",

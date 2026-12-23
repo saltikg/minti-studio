@@ -20,6 +20,11 @@ from app.video_shorts.routes.quick_short import (
     build_quick_short_session_status_payload,
     create_youtube_ingest_session_for_user,
 )
+from app.video_shorts.services.free_tool_pending import (
+    clear_pending_free_tool_video,
+    clear_persisted_pending_free_tool_video,
+    pending_free_tool_video,
+)
 from app.video_shorts.config import FREE_TOOL_DAILY_VIDEO_CAP, FREE_TOOL_GUEST_MIN_FREE_DISK_GB
 from app.video_shorts.services.disk_guard import free_disk_below_bytes
 from app.video_shorts.services.brands import current_brand_id, ensure_brand_for_user, ensure_brand_schema
@@ -29,6 +34,7 @@ from app.video_shorts.services.quick_short_flow import (
 )
 from app.video_shorts.services.free_tool_analytics import (
     capture_first_touch,
+    request_device_type,
     track_free_tool_event,
 )
 from app.video_shorts.services.client_ga4 import (
@@ -46,6 +52,7 @@ def _render_free_tool_template(**context):
     context.setdefault("vs_turnstile_site_key", turnstile_site_key())
     context.setdefault("upgrade_url", "")
     current_user = _current_user()
+    context.setdefault("free_tool_logged_in", bool(current_user and not current_user.get("is_guest")))
     context.setdefault("vs_ga4_events_enabled", client_ga4_events_enabled(current_user))
     context.setdefault("vs_pending_ga4_events", pop_client_ga4_events())
     return render_template("free_tool_youtube_to_shorts.html", **context)
@@ -376,6 +383,7 @@ def free_tool_event():
         "free_tool_landing_view",
         "free_tool_gate_shown",
         "free_tool_gate_click",
+        "free_tool_length_gate_click",
     }
     if event_name not in allowed_events:
         return jsonify(ok=False, message="Unknown event."), 400
@@ -388,6 +396,15 @@ def free_tool_event():
         "locale": str(payload.get("locale") or "").strip(),
         "client_tracked": event_name == "free_tool_landing_view",
     }
+    if event_name == "free_tool_length_gate_click":
+        duration_bucket = str(payload.get("duration_bucket") or "").strip()
+        metadata.update(
+            {
+                "duration_bucket": duration_bucket if duration_bucket in {"<30", "30-60", "60+"} else "",
+                "logged_in": bool(current_user and not current_user.get("is_guest")),
+                "device": request_device_type(),
+            }
+        )
     status = metadata.get("locale") if event_name == "free_tool_landing_view" else metadata.get("choice")
     _track_free_tool_event(event_name, current_user=current_user, status=status or "", metadata=metadata)
     return jsonify(ok=True)
@@ -400,7 +417,8 @@ def render_free_tool_landing(locale: str = "en"):
     session["free_tool_lang"] = locale
     current_user = _current_user()
     error = ""
-    video_url = ""
+    pending_video = pending_free_tool_video()
+    video_url = str(pending_video.get("video_url") or "")
     processing_context = _processing_context_for_guest(current_user) if request.method == "GET" else None
     if request.method == "POST":
         video_url = str(request.form.get("video_url") or request.form.get("youtube_url") or "").strip()
@@ -440,7 +458,19 @@ def render_free_tool_landing(locale: str = "en"):
                         },
                     )
                     duration = meta.get("duration_seconds")
-                    if duration is not None and float(duration) > FREE_TOOL_MAX_VIDEO_SECONDS:
+                    clear_pending_free_tool_video()
+                    if current_user and not current_user.get("is_guest"):
+                        pending_conn = get_db()
+                        try:
+                            clear_persisted_pending_free_tool_video(pending_conn, str(current_user["id"]))
+                            pending_conn.commit()
+                        finally:
+                            pending_conn.close()
+                    if (
+                        duration is not None
+                        and float(duration) > FREE_TOOL_MAX_VIDEO_SECONDS
+                        and (not current_user or current_user.get("is_guest"))
+                    ):
                         landing_next = "/tr/araclar/youtube-shorts" if locale == "tr" else "/tools/youtube-to-shorts"
                         register_url = url_for("video_shorts_bp.register", next=landing_next)
                         return _render_free_tool_template(

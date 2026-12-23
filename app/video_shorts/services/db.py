@@ -820,6 +820,9 @@ def ensure_storage_user_schema(conn):
         ("guest_resume_action", "VARCHAR"),
         ("guest_resume_clip", "VARCHAR"),
         ("transcription_engine", "VARCHAR"),
+        ("pending_free_tool_url", "TEXT"),
+        ("pending_free_tool_locale", "VARCHAR"),
+        ("pending_free_tool_expires_at", "TIMESTAMP"),
         ("pricing_offer", "TEXT"),
     ]
     for col_name, definition in column_defs:
@@ -973,6 +976,9 @@ def ensure_auth_user_schema(conn) -> None:
         ("guest_resume_action", "VARCHAR"),
         ("guest_resume_clip", "VARCHAR"),
         ("transcription_engine", "VARCHAR"),
+        ("pending_free_tool_url", "TEXT"),
+        ("pending_free_tool_locale", "VARCHAR"),
+        ("pending_free_tool_expires_at", "TIMESTAMP"),
     ]
     changed = False
     for col_name, definition in column_defs:
