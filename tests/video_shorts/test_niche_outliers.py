@@ -118,6 +118,47 @@ def test_zero_view_short_has_no_engagement_ratio():
     assert zero["outlier_ratio"] == 0
 
 
+def test_persist_normalizes_missing_engagement_for_zero_view_rows(monkeypatch):
+    inserted = []
+
+    class Result:
+        @staticmethod
+        def fetchall():
+            return []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if "INSERT INTO niche_outlier_shorts" in sql:
+                inserted.append(params)
+            return Result()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(niche_outliers, "get_db", Connection)
+    monkeypatch.setattr(niche_outliers, "table_columns", lambda *_args: {"id"})
+    niche_outliers.persist_niche_outlier_shorts({
+        "niche_id": 1,
+        "as_of": "2026-12-22",
+        "rows": [{
+            "niche_id": 1, "as_of": "2026-12-22", "youtube_channel_id": "UC1",
+            "video_id": "zero", "title": "Zero", "published_at": "2026-12-18T00:00:00Z",
+            "duration_s": 30, "views": 0, "baseline": 4, "outlier_ratio": 0,
+            "engagement": None, "baseline_engagement": None, "signal_type": "early",
+            "cohort_start": "2026-12-07", "age_days": 4, "speed_ratio": 0,
+            "llm_in_category": False, "on_topic": False, "topic_status": "off_topic",
+        }],
+    })
+
+    assert inserted[0][10:12] == [0.0, 0.0]
+
+
 def test_bad_channel_does_not_fail_entire_niche(monkeypatch, tmp_path):
     monkeypatch.setattr(
         niche_outliers,
