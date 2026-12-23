@@ -107,6 +107,43 @@ def load_niche_definition(conn, *, niche_id: Any = None, slug: str = "") -> dict
     result["sensitive_domain"] = str(result.get("sensitive_domain") or "none")
     result["sensitive_domain_override"] = bool(result.get("sensitive_domain_override"))
     result["pattern_banned_labels"] = _list_value(result.get("pattern_banned_labels"))
+    # Growth-built niches keep their authoritative taxonomy in versioned
+    # niche_identity rows. Overlay the latest version so every downstream
+    # classifier uses the same identity as judges and the auditor.
+    if table_columns(conn, "niche_identity"):
+        identity_row = conn.execute(
+            """SELECT version,payload_json FROM niche_identity
+               WHERE niche_id=? ORDER BY version DESC LIMIT 1""",
+            [result["id"]],
+        ).fetchone()
+        if identity_row:
+            payload = identity_row[1]
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    payload = {}
+            payload = payload if isinstance(payload, dict) else {}
+            topics = []
+            for item in payload.get("topics") or []:
+                name = item.get("name") if isinstance(item, dict) else item
+                if str(name or "").strip():
+                    topics.append(" ".join(str(name).split()))
+            core_terms = _list_value(payload.get("core_terms"))
+            exclusions = _list_value(payload.get("exclusions"))
+            summary = " ".join(str(payload.get("summary") or "").split())
+            audience = " ".join(str(payload.get("audience") or "").split())
+            if summary or topics or core_terms or exclusions:
+                result["description"] = summary or result["description"]
+                if audience:
+                    result["description"] = (
+                        f"{result['description']} Audience: {audience}".strip()
+                    )
+                result["core_topics"] = list(dict.fromkeys([*topics, *core_terms]))
+                result["excluded_topics"] = exclusions
+                result["definition_version"] = int(identity_row[0])
+                result["identity_version"] = int(identity_row[0])
+                result["identity_payload"] = payload
     return result
 
 
@@ -126,6 +163,9 @@ def definition_prompt(definition: dict[str, Any]) -> str:
             "channel_type_options": definition.get("channel_type_options"),
             "allowed_channel_types": definition.get("allowed_channel_types"),
             "sensitive_domain": definition.get("sensitive_domain") or "none",
+            "identity_version": definition.get("identity_version"),
+            "audience": (definition.get("identity_payload") or {}).get("audience"),
+            "person_types": (definition.get("identity_payload") or {}).get("person_types") or [],
         },
         ensure_ascii=False,
     )

@@ -14,11 +14,13 @@ from app.video_shorts.services.niche_outliers import (
     customer_visible_outlier_rows,
     load_latest_niche_outliers,
 )
+from app.video_shorts.services.niche_definitions import load_niche_definition
 from app.video_shorts.services.niches import niche_views_floor
 
 
 IDEAS_TABLE = "niche_brand_short_ideas"
 TRANSCRIPTS_TABLE = "niche_short_transcripts"
+ATTEMPTS_TABLE = "niche_short_idea_attempts"
 CHAT_MODEL = "gpt-4.1"
 WHISPER_USD_PER_MINUTE = 0.006
 CHAT_INPUT_PER_MILLION = 2.0
@@ -33,6 +35,15 @@ NUMBER_WORDS = {
 
 class NicheShortIdeasError(RuntimeError):
     pass
+
+
+class NicheShortIdeaValidationError(NicheShortIdeasError):
+    def __init__(self, message: str, *, flags: dict[str, Any] | None = None,
+                 input_tokens: int = 0, output_tokens: int = 0):
+        super().__init__(message)
+        self.flags = flags or {}
+        self.input_tokens = int(input_tokens or 0)
+        self.output_tokens = int(output_tokens or 0)
 
 
 def _usage(response: Any) -> tuple[int, int]:
@@ -458,6 +469,10 @@ def _generate_idea(
             "language": language,
             "description": str(niche.get("description") or ""),
             "core_topics": niche.get("core_topics") or [],
+            "exclusions": niche.get("excluded_topics") or [],
+            "audience": (niche.get("identity_payload") or {}).get("audience"),
+            "person_types": (niche.get("identity_payload") or {}).get("person_types") or [],
+            "identity_version": niche.get("identity_version"),
             "sensitive_domain": sensitive_domain,
         },
         "brand": brand,
@@ -470,6 +485,7 @@ def _generate_idea(
     }
     total_input = total_output = 0
     last_reason = ""
+    validation_flags: dict[str, Any] = {}
     for attempt in range(2):
         payload = dict(request_data)
         if attempt:
@@ -510,13 +526,24 @@ def _generate_idea(
         )
         unsupported_details = topic_check.get("unsupported_details") or []
         last_reason = " ".join(str(topic_check.get("reason") or "").split())
+        validation_flags = {
+            "same_topic": same_topic,
+            "fits_niche": fits_niche,
+            "no_invented_facts": no_invented_facts,
+            "sensitive_safe_structure": sensitive_safe_structure,
+            "unsupported_details": unsupported_details,
+            "reason": last_reason,
+        }
         if (
             not same_topic or not fits_niche or not no_invented_facts
             or not sensitive_safe_structure or unsupported_details
         ):
             if attempt == 0:
                 continue
-            raise NicheShortIdeasError("brand idea failed topic/niche/grounding validation after regeneration")
+            raise NicheShortIdeaValidationError(
+                "brand idea failed topic/niche/grounding validation after regeneration",
+                flags=validation_flags, input_tokens=total_input, output_tokens=total_output,
+            )
         try:
             generated = _validate_generated_idea(
                 parsed, transcript["transcript"], niche_language=language
@@ -549,6 +576,7 @@ def _generate_idea(
             raise NicheShortIdeasError(last_reason)
         return {
             **generated,
+            "validation_flags": validation_flags,
             "regeneration_count": attempt,
             "llm_input_tokens": total_input,
             "llm_output_tokens": total_output,
@@ -557,8 +585,61 @@ def _generate_idea(
     raise NicheShortIdeasError("brand idea generation failed")
 
 
+def _idea_definition(niche: dict[str, Any]) -> dict[str, Any]:
+    conn = get_db_readonly()
+    try:
+        definition = load_niche_definition(conn, niche_id=niche["id"])
+    finally:
+        conn.close()
+    if not definition:
+        return niche
+    return {
+        **niche,
+        "description": definition.get("description") or niche.get("description") or "",
+        "core_topics": definition.get("core_topics") or [],
+        "excluded_topics": definition.get("excluded_topics") or [],
+        "identity_version": definition.get("identity_version"),
+        "identity_payload": definition.get("identity_payload") or {},
+    }
+
+
+def _persist_attempts(niche_id: Any, as_of: str, attempts: list[dict[str, Any]]) -> None:
+    if not attempts:
+        return
+    conn = get_db()
+    try:
+        if not table_columns(conn, ATTEMPTS_TABLE):
+            raise NicheShortIdeasError("niche short idea attempts migration has not been applied")
+        json_sql = "CAST(? AS JSONB)" if getattr(conn, "backend_name", "") == "postgres" else "?"
+        for item in attempts:
+            conn.execute(
+                f"""INSERT INTO {ATTEMPTS_TABLE}
+                    (niche_id,as_of,brand_id,source_video_id,identity_version,status,
+                     validation_flags,error,llm_input_tokens,llm_output_tokens,llm_cost_usd,computed_at)
+                    VALUES (?,?,?,?,?,?,{json_sql},?,?,?,?,CURRENT_TIMESTAMP)
+                    ON CONFLICT(niche_id,as_of,brand_id,source_video_id) DO UPDATE SET
+                      identity_version=EXCLUDED.identity_version,status=EXCLUDED.status,
+                      validation_flags=EXCLUDED.validation_flags,error=EXCLUDED.error,
+                      llm_input_tokens=EXCLUDED.llm_input_tokens,
+                      llm_output_tokens=EXCLUDED.llm_output_tokens,
+                      llm_cost_usd=EXCLUDED.llm_cost_usd,computed_at=CURRENT_TIMESTAMP""",
+                [niche_id, as_of, item["brand_id"], item["source_video_id"],
+                 item.get("identity_version"), item["status"],
+                 json.dumps(item.get("validation_flags") or {}, ensure_ascii=False),
+                 item.get("error"), int(item.get("llm_input_tokens") or 0),
+                 int(item.get("llm_output_tokens") or 0), float(item.get("llm_cost_usd") or 0)],
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def compute_niche_short_ideas(niche_slug: str, *, client: Any = None) -> dict[str, Any]:
     niche, as_of, sources = _source_rows(niche_slug)
+    niche = _idea_definition(niche)
     if not as_of:
         raise NicheShortIdeasError("niche has no settled weekly results")
     brands = _brand_profiles(niche["id"])
@@ -566,7 +647,8 @@ def compute_niche_short_ideas(niche_slug: str, *, client: Any = None) -> dict[st
         raise NicheShortIdeasError("niche has no brands")
     conn = get_db_readonly()
     try:
-        if not table_columns(conn, IDEAS_TABLE) or not table_columns(conn, TRANSCRIPTS_TABLE):
+        if (not table_columns(conn, IDEAS_TABLE) or not table_columns(conn, TRANSCRIPTS_TABLE)
+                or not table_columns(conn, ATTEMPTS_TABLE)):
             raise NicheShortIdeasError("niche short ideas migration has not been applied")
     finally:
         conn.close()
@@ -594,30 +676,64 @@ def compute_niche_short_ideas(niche_slug: str, *, client: Any = None) -> dict[st
         raise NicheShortIdeasError("OpenAI client is not configured")
     language = str(niche.get("language") or "en")
     generated_rows = []
+    attempt_rows = []
+    failures = []
     whisper_cost = llm_cost = 0.0
     whisper_minutes = 0.0
     cache_hits = 0
     source_transcripts = {}
-    for source in sources:
-        video_id = str(source.get("video_id") or "")
-        transcript = _cached_transcript(video_id)
-        if transcript:
-            cache_hits += 1
-        else:
-            transcript = _transcribe_source(video_id, int(source.get("duration_s") or 0), language)
-            _persist_transcript(video_id, transcript)
-            whisper_minutes += transcript["whisper_minutes"]
-            whisper_cost += transcript["whisper_cost_usd"]
-        source_transcripts[video_id] = transcript
     for brand in brands:
         for rank, source in enumerate(sources, start=1):
             video_id = str(source.get("video_id") or "")
-            idea = _generate_idea(source, source_transcripts[video_id], niche, brand, selected_client)
-            llm_cost += idea["llm_cost_usd"]
-            generated_rows.append({
-                **source, **idea, "selected_rank": rank, "brand_id": brand["brand_id"],
-                "brand_name": brand["brand_name"],
-            })
+            try:
+                transcript = source_transcripts.get(video_id)
+                if transcript is None:
+                    transcript = _cached_transcript(video_id)
+                    if transcript:
+                        cache_hits += 1
+                    else:
+                        transcript = _transcribe_source(
+                            video_id, int(source.get("duration_s") or 0), language,
+                        )
+                        _persist_transcript(video_id, transcript)
+                        whisper_minutes += transcript["whisper_minutes"]
+                        whisper_cost += transcript["whisper_cost_usd"]
+                    source_transcripts[video_id] = transcript
+                idea = _generate_idea(source, transcript, niche, brand, selected_client)
+                llm_cost += idea["llm_cost_usd"]
+                generated_rows.append({
+                    **source, **idea, "selected_rank": rank, "brand_id": brand["brand_id"],
+                    "brand_name": brand["brand_name"],
+                })
+                attempt_rows.append({
+                    "brand_id": brand["brand_id"], "source_video_id": video_id,
+                    "identity_version": niche.get("identity_version"), "status": "generated",
+                    "validation_flags": idea.get("validation_flags") or {},
+                    "llm_input_tokens": idea.get("llm_input_tokens"),
+                    "llm_output_tokens": idea.get("llm_output_tokens"),
+                    "llm_cost_usd": idea.get("llm_cost_usd"),
+                })
+            except Exception as exc:
+                flags = getattr(exc, "flags", {}) or {}
+                used_input = int(getattr(exc, "input_tokens", 0) or 0)
+                used_output = int(getattr(exc, "output_tokens", 0) or 0)
+                failed_cost = _chat_cost(used_input, used_output)
+                llm_cost += failed_cost
+                error = " ".join(str(exc).split())[:1000]
+                failures.append({
+                    "brand_id": brand["brand_id"], "source_video_id": video_id,
+                    "source_title": str(source.get("title") or ""), "error": error,
+                    "validation_flags": flags,
+                })
+                attempt_rows.append({
+                    "brand_id": brand["brand_id"], "source_video_id": video_id,
+                    "identity_version": niche.get("identity_version"), "status": "failed",
+                    "validation_flags": flags, "error": error,
+                    "llm_input_tokens": used_input, "llm_output_tokens": used_output,
+                    "llm_cost_usd": failed_cost,
+                })
+                continue
+    _persist_attempts(niche["id"], as_of, attempt_rows)
     conn = get_db()
     try:
         conn.execute(f"DELETE FROM {IDEAS_TABLE} WHERE niche_id=? AND as_of=?", [niche["id"], as_of])
@@ -655,6 +771,8 @@ def compute_niche_short_ideas(niche_slug: str, *, client: Any = None) -> dict[st
         "whisper_cost_usd": whisper_cost,
         "llm_cost_usd": llm_cost,
         "total_cost_usd": whisper_cost + llm_cost,
+        "failure_count": len(failures),
+        "failures": failures,
         "ideas": [{
             "source_video_id": str(item.get("video_id") or ""),
             "brand_id": item["brand_id"],
@@ -716,13 +834,15 @@ def enqueue_niche_short_ideas(niche_slug: str, *, run_key: str) -> dict[str, Any
         conn.close()
     if not row:
         raise NicheShortIdeasError("niche has no brand owner for worker job")
-    _niche, as_of, sources = _source_rows(niche_slug)
+    niche, as_of, sources = _source_rows(niche_slug)
     if not as_of:
         raise NicheShortIdeasError("niche has no settled weekly results")
     source_ids = sorted({str(row.get("video_id") or "") for row in sources if row.get("video_id")})
     signature = ",".join(source_ids) or "none"
+    definition = _idea_definition(niche)
+    identity_version = int(definition.get("identity_version") or 0)
     digest = hashlib.sha256(
-        f"niche-short-ideas:v2:{niche_slug}:{as_of}:{signature}".encode()
+        f"niche-short-ideas:v3:{niche_slug}:{as_of}:identity-{identity_version}:{signature}".encode()
     ).hexdigest()
     return enqueue_worker_job(
         user_id=str(row[0]),
@@ -733,6 +853,7 @@ def enqueue_niche_short_ideas(niche_slug: str, *, run_key: str) -> dict[str, Any
             "ideas_as_of": as_of,
             "standout_source_ids": source_ids,
             "trigger_key": run_key,
+            "identity_version": identity_version,
         },
         input_hash=digest,
         max_attempts=1,

@@ -1528,6 +1528,7 @@ def persist_cohort_metadata(result: dict[str, Any]) -> None:
 def classify_and_persist_latest_topics(
     niche: str,
     *,
+    signal_type: str = "weekly",
     cache_root: Path | None = None,
     client=None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -1538,7 +1539,9 @@ def classify_and_persist_latest_topics(
         ).fetchone()
         if not niche_row:
             raise NicheOutlierError(f"unknown niche: {niche}")
-        as_of, rows = load_latest_niche_outliers(conn, niche_row[0])
+        as_of, rows = load_latest_niche_outliers(
+            conn, niche_row[0], signal_type=signal_type,
+        )
     finally:
         conn.close()
     if not as_of:

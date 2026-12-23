@@ -359,6 +359,9 @@ def test_enqueue_hash_changes_with_standout_set_not_trigger_key(monkeypatch):
     monkeypatch.setattr(
         niche_short_ideas, "_source_rows", lambda _slug: ({"id": 7}, "2026-12-07", sources)
     )
+    monkeypatch.setattr(
+        niche_short_ideas, "_idea_definition", lambda niche: {**niche, "identity_version": 4}
+    )
 
     def enqueue(**kwargs):
         captured.append(kwargs)
@@ -374,3 +377,72 @@ def test_enqueue_hash_changes_with_standout_set_not_trigger_key(monkeypatch):
     assert captured[0]["input_hash"] == captured[1]["input_hash"]
     assert captured[2]["input_hash"] != captured[1]["input_hash"]
     assert captured[0]["payload"]["standout_source_ids"] == ["a", "b"]
+    assert captured[0]["payload"]["identity_version"] == 4
+
+
+def test_compute_ideas_keeps_success_when_another_source_fails(monkeypatch):
+    sources = [
+        {"video_id": "bad", "title": "Bad", "source_channel_title": "One",
+         "youtube_channel_id": "c1", "duration_s": 30, "views": 1000, "outlier_ratio": 5},
+        {"video_id": "good", "title": "Good", "source_channel_title": "Two",
+         "youtube_channel_id": "c2", "duration_s": 30, "views": 2000, "outlier_ratio": 4},
+    ]
+    attempts = []
+
+    class Connection:
+        backend_name = "postgres"
+
+        def execute(self, *_args, **_kwargs):
+            return None
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        niche_short_ideas, "_source_rows", lambda _slug: ({"id": 7, "language": "en"}, "2026-12-07", sources)
+    )
+    monkeypatch.setattr(
+        niche_short_ideas, "_idea_definition",
+        lambda niche: {**niche, "identity_version": 5, "description": "Midlife", "core_topics": ["HRT"]},
+    )
+    monkeypatch.setattr(
+        niche_short_ideas, "_brand_profiles",
+        lambda _niche_id: [{"brand_id": "brand", "brand_name": "Brand"}],
+    )
+    monkeypatch.setattr(niche_short_ideas, "get_db_readonly", Connection)
+    monkeypatch.setattr(niche_short_ideas, "get_db", Connection)
+    monkeypatch.setattr(niche_short_ideas, "table_columns", lambda *_args: {"id"})
+    monkeypatch.setattr(
+        niche_short_ideas, "_cached_transcript", lambda _video_id: {"transcript": "source"}
+    )
+    monkeypatch.setattr(
+        niche_short_ideas, "_persist_attempts", lambda _niche, _as_of, rows: attempts.extend(rows)
+    )
+
+    def generate(source, *_args, **_kwargs):
+        if source["video_id"] == "bad":
+            raise niche_short_ideas.NicheShortIdeaValidationError(
+                "off topic", flags={"fits_niche": False}, input_tokens=10, output_tokens=2,
+            )
+        return {
+            "why_it_worked": "Clear hook", "idea_title": "Useful idea", "first_line": "Start here",
+            "beats": ["One", "Two", "Three"], "ideal_length": "30–40 seconds",
+            "format_tag": "Tip", "regeneration_count": 0, "llm_input_tokens": 20,
+            "llm_output_tokens": 5, "llm_cost_usd": .001,
+            "validation_flags": {"fits_niche": True},
+        }
+
+    monkeypatch.setattr(niche_short_ideas, "_generate_idea", generate)
+
+    result = niche_short_ideas.compute_niche_short_ideas("test", client=object())
+
+    assert result["idea_count"] == 1
+    assert result["failure_count"] == 1
+    assert [item["status"] for item in attempts] == ["failed", "generated"]
+    assert attempts[0]["validation_flags"] == {"fits_niche": False}
