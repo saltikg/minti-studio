@@ -1776,6 +1776,14 @@ def _run_daily_early_refresh(instant: datetime) -> dict[str, Any] | None:
             result = refresh_compute_and_persist(slug, as_of)
             early_rows = [row for row in result["rows"] if row.get("signal_type") == "early"]
             results[slug] = {**result, "rows": early_rows}
+            try:
+                from app.video_shorts.services.niche_short_ideas import enqueue_niche_short_ideas
+                results[slug]["short_ideas_job"] = enqueue_niche_short_ideas(
+                    slug, run_key=f"daily:{as_of.isoformat()}"
+                )
+            except Exception as exc:
+                logger.exception("Daily niche ideas enqueue failed niche=%s", slug)
+                results[slug]["warnings"] = [f"short_ideas: {exc}"]
         except Exception as exc:
             logger.exception("Daily niche early-signal refresh failed niche=%s: %s", slug, exc)
             results[slug] = {"error": str(exc)}

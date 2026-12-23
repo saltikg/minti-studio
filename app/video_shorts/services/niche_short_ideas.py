@@ -317,13 +317,16 @@ def _source_rows(niche_slug: str) -> tuple[dict[str, Any], str, list[dict[str, A
         as_of, rows = load_latest_niche_outliers(conn, niche["id"], signal_type="weekly")
     finally:
         conn.close()
-    eligible = customer_visible_outlier_rows(
+    visible = customer_visible_outlier_rows(
         [
             row for row in rows
             if str(row.get("youtube_channel_id") or "") in pool_by_channel
         ],
         views_floor=niche_views_floor(niche),
-    )[:2]
+    )
+    # Ideas follow the actual standout set. "Top Shorts this week" rows are
+    # display fallbacks and must not create recommendations of their own.
+    eligible = [row for row in visible if not str(row.get("selection_label") or "").strip()][:3]
     for row in eligible:
         channel = pool_by_channel.get(str(row.get("youtube_channel_id") or "")) or {}
         row["source_channel_title"] = str(channel.get("title") or "Untitled channel")
@@ -555,12 +558,9 @@ def _generate_idea(
 
 
 def compute_niche_short_ideas(niche_slug: str, *, client: Any = None) -> dict[str, Any]:
-    selected_client = client or _openai_client
-    if selected_client is None:
-        raise NicheShortIdeasError("OpenAI client is not configured")
     niche, as_of, sources = _source_rows(niche_slug)
-    if not as_of or not sources:
-        raise NicheShortIdeasError("niche has no qualifying weekly winners")
+    if not as_of:
+        raise NicheShortIdeasError("niche has no settled weekly results")
     brands = _brand_profiles(niche["id"])
     if not brands:
         raise NicheShortIdeasError("niche has no brands")
@@ -570,6 +570,28 @@ def compute_niche_short_ideas(niche_slug: str, *, client: Any = None) -> dict[st
             raise NicheShortIdeasError("niche short ideas migration has not been applied")
     finally:
         conn.close()
+    if not sources:
+        conn = get_db()
+        try:
+            conn.execute(f"DELETE FROM {IDEAS_TABLE} WHERE niche_id=? AND as_of=?", [niche["id"], as_of])
+            conn.commit()
+        finally:
+            conn.close()
+        return {
+            "niche": niche_slug,
+            "as_of": as_of,
+            "brand_count": len(brands),
+            "idea_count": 0,
+            "cache_hits": 0,
+            "whisper_minutes": 0.0,
+            "whisper_cost_usd": 0.0,
+            "llm_cost_usd": 0.0,
+            "total_cost_usd": 0.0,
+            "ideas": [],
+        }
+    selected_client = client or _openai_client
+    if selected_client is None:
+        raise NicheShortIdeasError("OpenAI client is not configured")
     language = str(niche.get("language") or "en")
     generated_rows = []
     whisper_cost = llm_cost = 0.0
@@ -694,11 +716,24 @@ def enqueue_niche_short_ideas(niche_slug: str, *, run_key: str) -> dict[str, Any
         conn.close()
     if not row:
         raise NicheShortIdeasError("niche has no brand owner for worker job")
-    digest = hashlib.sha256(f"niche-short-ideas:{niche_slug}:{run_key}".encode()).hexdigest()
+    _niche, as_of, sources = _source_rows(niche_slug)
+    if not as_of:
+        raise NicheShortIdeasError("niche has no settled weekly results")
+    source_ids = sorted({str(row.get("video_id") or "") for row in sources if row.get("video_id")})
+    signature = ",".join(source_ids) or "none"
+    digest = hashlib.sha256(
+        f"niche-short-ideas:v2:{niche_slug}:{as_of}:{signature}".encode()
+    ).hexdigest()
     return enqueue_worker_job(
         user_id=str(row[0]),
         job_type=JOB_TYPE_NICHE_SHORT_IDEAS,
-        payload={"niche_slug": niche_slug, "job_origin": "niche_weekly"},
+        payload={
+            "niche_slug": niche_slug,
+            "job_origin": "niche_weekly",
+            "ideas_as_of": as_of,
+            "standout_source_ids": source_ids,
+            "trigger_key": run_key,
+        },
         input_hash=digest,
         max_attempts=1,
         priority=-20,

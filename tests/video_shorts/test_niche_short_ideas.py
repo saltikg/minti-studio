@@ -306,3 +306,71 @@ def test_transcription_rotates_proxy_session_before_whisper(monkeypatch, tmp_pat
     assert len(attempts) == 3
     assert result["transcript"] == "Original transcript"
     assert result["whisper_cost_usd"] == pytest.approx(0.006)
+
+
+def test_source_rows_use_only_three_real_standouts(monkeypatch):
+    pool = [
+        {"youtube_channel_id": f"channel-{index}", "title": f"Channel {index}"}
+        for index in range(1, 6)
+    ]
+    rows = [
+        {
+            "video_id": f"video-{index}",
+            "youtube_channel_id": f"channel-{index}",
+            "selection_label": "" if index <= 4 else "Top Shorts this week",
+        }
+        for index in range(1, 6)
+    ]
+
+    class Connection:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(niche_short_ideas, "_current_pool", lambda _slug: ({"id": 7}, pool))
+    monkeypatch.setattr(niche_short_ideas, "get_db_readonly", Connection)
+    monkeypatch.setattr(
+        niche_short_ideas, "load_latest_niche_outliers", lambda *_args, **_kwargs: ("2026-12-07", rows)
+    )
+    monkeypatch.setattr(niche_short_ideas, "niche_views_floor", lambda _niche: 1000)
+    monkeypatch.setattr(niche_short_ideas, "customer_visible_outlier_rows", lambda value, **_kwargs: value)
+
+    _niche, _as_of, selected = niche_short_ideas._source_rows("test")
+
+    assert [row["video_id"] for row in selected] == ["video-1", "video-2", "video-3"]
+    assert [row["source_channel_title"] for row in selected] == ["Channel 1", "Channel 2", "Channel 3"]
+
+
+def test_enqueue_hash_changes_with_standout_set_not_trigger_key(monkeypatch):
+    captured = []
+
+    class Result:
+        def fetchone(self):
+            return ("owner-1",)
+
+    class Connection:
+        def execute(self, *_args, **_kwargs):
+            return Result()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(niche_short_ideas, "get_db_readonly", Connection)
+    sources = [{"video_id": "b"}, {"video_id": "a"}]
+    monkeypatch.setattr(
+        niche_short_ideas, "_source_rows", lambda _slug: ({"id": 7}, "2026-12-07", sources)
+    )
+
+    def enqueue(**kwargs):
+        captured.append(kwargs)
+        return {"kind": "queued"}
+
+    monkeypatch.setattr("app.video_shorts.services.render_jobs.enqueue_worker_job", enqueue)
+
+    niche_short_ideas.enqueue_niche_short_ideas("test", run_key="weekly")
+    niche_short_ideas.enqueue_niche_short_ideas("test", run_key="daily")
+    sources.append({"video_id": "c"})
+    niche_short_ideas.enqueue_niche_short_ideas("test", run_key="daily-2")
+
+    assert captured[0]["input_hash"] == captured[1]["input_hash"]
+    assert captured[2]["input_hash"] != captured[1]["input_hash"]
+    assert captured[0]["payload"]["standout_source_ids"] == ["a", "b"]
