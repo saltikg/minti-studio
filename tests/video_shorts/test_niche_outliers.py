@@ -533,6 +533,30 @@ def test_early_fallback_uses_speed_multiplier():
     assert all(row["selection_label"] == "Top Shorts this week" for row in selected)
 
 
+def test_early_standout_requires_three_x_speed_and_view_floor_then_sorts_groups():
+    rows = [
+        {"youtube_channel_id": "fallback-high", "video_id": "fallback-high",
+         "views": 8_000, "speed_ratio": 2.9, "in_category": True},
+        {"youtube_channel_id": "standout-low", "video_id": "standout-low",
+         "views": 3_000, "speed_ratio": 3.0, "in_category": True},
+        {"youtube_channel_id": "standout-high", "video_id": "standout-high",
+         "views": 4_000, "speed_ratio": 4.0, "in_category": True},
+        {"youtube_channel_id": "under-floor", "video_id": "under-floor",
+         "views": 2_999, "speed_ratio": 9.0, "in_category": True},
+    ]
+
+    selected = niche_outliers.customer_visible_outlier_rows(
+        rows, score_key="speed_ratio", views_floor=3_000,
+    )
+
+    assert [row["video_id"] for row in selected] == [
+        "standout-high", "standout-low", "under-floor", "fallback-high",
+    ]
+    assert [row["selection_label"] for row in selected] == [
+        "", "", "Top Shorts this week", "Top Shorts this week",
+    ]
+
+
 def test_views_phase_fills_six_after_multiplier_fill():
     rows = [
         {"youtube_channel_id": str(index), "video_id": str(index), "views": 10_000 - index,

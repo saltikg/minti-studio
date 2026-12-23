@@ -410,6 +410,7 @@ def test_customer_niche_template_has_one_sortable_six_column_table():
     assert "label.colSpan=6" in template
     assert "Views / sub" not in template
     assert '<a class="customer-niche-short" href="{{ card.url }}" target="_blank"' in template
+    assert template.count("{% if card.show_multiplier %}") == 2
 
 
 def test_fallback_card_without_baseline_hides_multiplier():
@@ -427,7 +428,38 @@ def test_fallback_card_without_baseline_hides_multiplier():
     assert len(cards) == 1
     assert cards[0]["selection_label"] == "Top Shorts this week"
     assert cards[0]["has_usual"] is False
+    assert cards[0]["show_multiplier"] is False
     assert cards[0]["ratio_display"] == ""
+
+
+def test_cards_hide_multipliers_below_one_point_five_for_weekly_and_early():
+    rows = [
+        {"youtube_channel_id": "low", "video_id": "low", "title": "Low",
+         "views": 1_000, "baseline": 100, "outlier_ratio": 1.4,
+         "speed_ratio": 1.4, "in_category": True},
+        {"youtube_channel_id": "edge", "video_id": "edge", "title": "Edge",
+         "views": 900, "baseline": 100, "outlier_ratio": 1.5,
+         "speed_ratio": 1.5, "in_category": True},
+    ]
+    pool = {"low": {"title": "Low"}, "edge": {"title": "Edge"}}
+
+    weekly = customer_niche._top_outlier_cards(
+        [dict(row) for row in rows], pool_by_channel=pool,
+        own_channel_ids=set(), views_floor=5_000,
+    )
+    early = customer_niche._top_outlier_cards(
+        [dict(row) for row in rows], pool_by_channel=pool,
+        own_channel_ids=set(), early=True, views_floor=5_000,
+    )
+
+    weekly_by_id = {card["video_id"]: card for card in weekly}
+    early_by_id = {card["video_id"]: card for card in early}
+    assert weekly_by_id["low"]["show_multiplier"] is False
+    assert weekly_by_id["low"]["ratio_display"] == ""
+    assert weekly_by_id["edge"]["show_multiplier"] is True
+    assert weekly_by_id["edge"]["ratio_display"] == "1.5"
+    assert early_by_id["low"]["show_multiplier"] is False
+    assert early_by_id["edge"]["show_multiplier"] is True
 
 
 def test_display_short_title_strips_hashtags_and_keeps_nonempty_fallback():
@@ -503,11 +535,11 @@ def test_top_outlier_cards_filters_promoted_and_caps_channels():
         own_channel_ids={"UC1"},
     )
 
-    assert [card["video_id"] for card in cards] == ["one", "two", "small", "promoted"]
+    assert [card["video_id"] for card in cards] == ["one", "two", "promoted", "small"]
     assert [card["channel_name"] for card in cards] == [
         "You", "You", "Channel Two", "Channel Two",
     ]
-    assert cards[-1]["selection_label"] == "Top Shorts this week"
+    assert cards[2]["selection_label"] == "Top Shorts this week"
 
 
 def test_condensed_ladder_includes_nearby_future_and_dot_gaps():

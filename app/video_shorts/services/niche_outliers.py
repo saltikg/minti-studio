@@ -968,14 +968,21 @@ def _short_score(row: dict[str, Any], score_key: str) -> float:
     return float(row.get(score_key) or 0)
 
 
-def short_selection_label(
-    row: dict[str, Any], *, score_key: str = "outlier_ratio", views_floor: int = 5_000,
-) -> str:
-    is_standout = (
+def _is_standout_short(
+    row: dict[str, Any], *, score_key: str, views_floor: int,
+) -> bool:
+    return (
         int(row.get("views") or 0) >= int(views_floor)
         and _short_score(row, score_key) >= 3.0
     )
-    return "" if is_standout else "Top Shorts this week"
+
+
+def short_selection_label(
+    row: dict[str, Any], *, score_key: str = "outlier_ratio", views_floor: int = 5_000,
+) -> str:
+    return "" if _is_standout_short(
+        row, score_key=score_key, views_floor=views_floor,
+    ) else "Top Shorts this week"
 
 
 def _append_with_channel_cap(
@@ -1030,8 +1037,9 @@ def select_niche_short_rows(
     )
     standouts = [
         row for row in by_score
-        if int(row.get("views") or 0) >= int(views_floor)
-        and _short_score(row, score_key) >= 3.0
+        if _is_standout_short(
+            row, score_key=score_key, views_floor=views_floor,
+        )
     ]
     output: list[dict[str, Any]] = []
     _append_with_channel_cap(output, standouts, limit=6)
@@ -1050,6 +1058,11 @@ def select_niche_short_rows(
         ),
     )
     _append_with_channel_cap(output, by_views, limit=6)
+    output.sort(key=lambda row: (
+        0 if str(row.get("video_id") or "") in selected_standout_ids else 1,
+        -_short_score(row, score_key), -int(row.get("views") or 0),
+        str(row.get("video_id") or ""),
+    ))
     selected = output
     for row in selected:
         row["selection_label"] = (
