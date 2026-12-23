@@ -701,13 +701,12 @@ def execute_niche_build(niche_id: Any, revision: int) -> dict[str, Any]:
         message="Computing standout Shorts and patterns.",
     )
     from app.video_shorts.services.niche_outliers import (
-        NicheOutlierError, classify_cohort_metadata, classify_niche_outlier_topics,
+        NicheOutlierError, classify_cohort_metadata,
         generate_niche_outlier_pattern,
-        persist_cohort_metadata, persist_niche_outlier_pattern, persist_niche_outlier_topics,
+        persist_cohort_metadata, persist_niche_outlier_pattern,
         refresh_compute_and_persist,
     )
     result = refresh_compute_and_persist(str(niche[0]), _pacific_today())
-    classify_niche_outlier_topics(result); persist_niche_outlier_topics(result)
     optional_errors = []
     try:
         classify_cohort_metadata(result); persist_cohort_metadata(result)

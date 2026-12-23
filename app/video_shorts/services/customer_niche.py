@@ -45,6 +45,8 @@ RANKING_OPTIONS = (
     ("weekly_views", "Shorts views"),
     ("growth", "Change"),
 )
+CHANGE_MIN_CURRENT_VIEWS = 1_000
+CHANGE_MIN_PREVIOUS_AVERAGE = 200
 
 
 def compact_number(value: Any) -> str:
@@ -113,6 +115,12 @@ def _ranking_key(value: Any) -> str:
     return key if key in {item[0] for item in RANKING_OPTIONS} else "subscribers"
 
 
+def _change_rank_eligible(growth: dict[str, Any]) -> bool:
+    if "rank_eligible" in growth:
+        return growth.get("rank_eligible") is True
+    return growth.get("status") == "measured"
+
+
 def _rank_pool(
     rows: list[dict[str, Any]], ranking: str, weekly_views: dict[str, int],
     growth_metrics: dict[str, dict[str, Any]] | None = None,
@@ -124,7 +132,13 @@ def _rank_pool(
         views = int(weekly_views.get(channel_id, 0))
         short_count = int((four_week_short_counts or {}).get(channel_id, 0))
         growth = (growth_metrics or {}).get(channel_id) or {}
-        measured = growth.get("status") == "measured"
+        measured = (
+            growth.get("status") == "measured"
+            and (
+                ranking not in {"change", "growth"}
+                or _change_rank_eligible(growth)
+            )
+        )
         is_change = ranking in {"change", "growth"}
         primary = (
             subscribers if ranking == "subscribers"
@@ -152,9 +166,9 @@ def _rank_map(
             if int(weekly_views.get(str(row.get("youtube_channel_id") or ""), 0)) > 0
             and (
                 ranking not in {"change", "growth"}
-                or (growth_metrics or {}).get(
+                or _change_rank_eligible((growth_metrics or {}).get(
                     str(row.get("youtube_channel_id") or ""), {}
-                ).get("status") == "measured"
+                ))
             )
         ]
     return {
@@ -190,14 +204,20 @@ def _channel_growth_metrics(
                 status, value = "new", None
             else:
                 status, value = "measured", current / average - 1
+        previous_average = sum(previous) / len(previous) if previous else None
+        rank_eligible = bool(
+            status == "measured"
+            and current >= CHANGE_MIN_CURRENT_VIEWS
+            and previous_average is not None
+            and previous_average >= CHANGE_MIN_PREVIOUS_AVERAGE
+        )
         metrics[channel_id] = {
             "status": status,
             "value": value,
+            "rank_eligible": rank_eligible,
             "weeks": len(previous),
             "previous_views": previous,
-            "previous_average": (
-                sum(previous) / len(previous) if previous else None
-            ),
+            "previous_average": previous_average,
         }
     return metrics
 
@@ -264,6 +284,7 @@ def _display_rank_row(
         "growth_display": growth_display,
         "growth_weeks": int(growth.get("weeks") or 0),
         "growth_previous_average": growth.get("previous_average"),
+        "growth_rank_eligible": growth.get("rank_eligible") is True,
         "growth_reason": {
             "no_shorts": "No Shorts this week",
             "insufficient": "Not enough history",

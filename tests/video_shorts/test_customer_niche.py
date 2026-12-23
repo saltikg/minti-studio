@@ -281,6 +281,36 @@ def test_growth_rank_map_includes_below_one_thousand_views():
     assert under["growth_status"] == "measured"
 
 
+def test_change_rank_requires_current_and_previous_volume_but_keeps_value():
+    rows = [
+        {"youtube_channel_id": "qualified", "title": "Qualified", "subscriber_count": 1},
+        {"youtube_channel_id": "low-current", "title": "Low current", "subscriber_count": 1},
+        {"youtube_channel_id": "low-previous", "title": "Low previous", "subscriber_count": 1},
+    ]
+    views = {"qualified": 1_000, "low-current": 999, "low-previous": 5_000}
+    metrics = customer_niche._channel_growth_metrics(
+        list(views), views, [
+            {"exact": True, "views": {
+                "qualified": 200, "low-current": 500, "low-previous": 199,
+            }},
+            {"exact": True, "views": {
+                "qualified": 200, "low-current": 500, "low-previous": 199,
+            }},
+        ],
+    )
+
+    assert metrics["qualified"]["rank_eligible"] is True
+    assert metrics["low-current"]["rank_eligible"] is False
+    assert metrics["low-previous"]["rank_eligible"] is False
+    assert customer_niche._rank_map(rows, "growth", views, metrics) == {"qualified": 1}
+    display = customer_niche._display_rank_row(
+        rows[2], 2, set(), weekly_views=views, growth_metrics=metrics,
+    )
+    assert display["growth_value"] is not None
+    assert display["growth_display"] == ">+999%"
+    assert display["growth_rank_eligible"] is False
+
+
 def test_zero_previous_average_displays_new_and_is_not_change_ranked():
     rows = [{
         "youtube_channel_id": "new", "title": "New channel",
@@ -369,6 +399,8 @@ def test_customer_niche_template_has_one_sortable_six_column_table():
     assert "channels had no Shorts / not enough history" in template
     assert "https://youtube.com/channel/" in template
     assert "growth_status==='new'?'New'" in template
+    assert "growth_rank_eligible===true" in template
+    assert "customer-niche-growth.is-unranked" in template
     assert "growth_display" in template
     assert "growth_status==='under_minimum'" not in template
     assert "data-niche-growth-empty" not in template

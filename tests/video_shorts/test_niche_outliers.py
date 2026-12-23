@@ -437,7 +437,7 @@ def test_customer_visible_rows_fail_closed_when_topic_verdict_is_missing():
     assert niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000) == []
 
 
-def test_topic_fallback_is_not_empty_when_every_weekly_short_is_off_topic():
+def test_topic_fallback_is_empty_when_every_weekly_short_is_off_topic():
     rows = [{
         "youtube_channel_id": "channel-1", "video_id": "only-short",
         "views": 800, "outlier_ratio": 1.2, "in_category": False,
@@ -445,8 +445,7 @@ def test_topic_fallback_is_not_empty_when_every_weekly_short_is_off_topic():
 
     selected = niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000)
 
-    assert [row["video_id"] for row in selected] == ["only-short"]
-    assert selected[0]["selection_label"] == "Top Shorts this week"
+    assert selected == []
 
 
 def test_fallback_prefers_multiplier_then_views_and_labels_fillers():
@@ -697,6 +696,92 @@ def test_topic_classification_uses_one_call_per_short(monkeypatch, tmp_path):
     assert len(description_line.removeprefix("Video description: ")) == 500
     assert usage["input_tokens"] == 100
     assert usage["output_tokens"] == 10
+
+
+def test_refresh_classifies_full_pool_before_caps_and_fallback(monkeypatch):
+    rows = [
+        {
+            "signal_type": "weekly", "youtube_channel_id": "off", "video_id": "off",
+            "views": 100_000, "outlier_ratio": 100, "engagement": .05,
+            "baseline_engagement": .02,
+        },
+        *[
+            {
+                "signal_type": "weekly", "youtube_channel_id": f"on-{index}",
+                "video_id": f"on-{index}", "views": views, "outlier_ratio": ratio,
+                "engagement": .05, "baseline_engagement": .02,
+            }
+            for index, (views, ratio) in enumerate([
+                (8_000, 4.0), (7_000, 3.5), (2_000, 2.0),
+                (1_500, 1.8), (900, 1.2), (800, 1.1),
+            ])
+        ],
+    ]
+    computed = {
+        "niche": "test", "niche_id": 7, "as_of": "2026-12-22",
+        "views_floor": 3_000, "rows": rows,
+    }
+    classified_ids = []
+    persisted = []
+
+    monkeypatch.setattr(
+        niche_outliers, "refresh_niche_outlier_cache", lambda *_args, **_kwargs: {},
+    )
+    monkeypatch.setattr(
+        niche_outliers, "compute_niche_outlier_shorts",
+        lambda *_args, **_kwargs: computed,
+    )
+
+    def classify(result, **_kwargs):
+        for row in result["rows"]:
+            classified_ids.append(row["video_id"])
+            value = row["video_id"] != "off"
+            row.update(
+                llm_in_category=value, in_category=value, on_topic=value,
+                topic_status="on_topic" if value else "off_topic",
+            )
+        return {"decisions": len(result["rows"])}
+
+    monkeypatch.setattr(niche_outliers, "classify_niche_outlier_topics", classify)
+    monkeypatch.setattr(
+        niche_outliers, "persist_niche_outlier_shorts",
+        lambda result: persisted.extend(result["rows"]),
+    )
+
+    result = niche_outliers.refresh_compute_and_persist("test", "2026-12-22")
+
+    assert classified_ids == [row["video_id"] for row in rows]
+    assert len(persisted) == len(rows)
+    assert all(type(row["in_category"]) is bool for row in persisted)
+    assert result["selected_count"] == 5
+    assert result["outlier_count"] == 5
+
+
+def test_topic_selection_uses_full_on_topic_pool_for_fallback():
+    rows = [
+        {
+            "youtube_channel_id": "off", "video_id": "off", "views": 100_000,
+            "outlier_ratio": 100, "in_category": False,
+        },
+        *[
+            {
+                "youtube_channel_id": f"on-{index}", "video_id": f"on-{index}",
+                "views": views, "outlier_ratio": ratio, "in_category": True,
+            }
+            for index, (views, ratio) in enumerate([
+                (8_000, 4.0), (7_000, 3.5), (2_000, 2.0),
+                (1_500, 1.8), (900, 1.2), (800, 1.1),
+            ])
+        ],
+    ]
+
+    selected = niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000)
+
+    assert len(selected) == 5
+    assert "off" not in {row["video_id"] for row in selected}
+    assert {row["video_id"] for row in selected} == {
+        "on-0", "on-1", "on-2", "on-3", "on-4",
+    }
 
 
 def test_whole_percentile_interpolates():

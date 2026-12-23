@@ -642,6 +642,7 @@ def compute_niche_outlier_shorts(
     *,
     cache_root: Path | None = None,
     include_non_pool: bool = False,
+    select_rows: bool = True,
 ) -> dict[str, Any]:
     as_of_date = _as_of_date(as_of)
     manifest = _load_manifest(str(niche), as_of_date, cache_root)
@@ -688,17 +689,19 @@ def compute_niche_outlier_shorts(
                 niche,
                 channel_id,
             )
+    candidate_count = len(output)
     views_floor = niche_views_floor(niche_row)
-    output = [
-        row
-        for signal_type, score_key in (("weekly", "outlier_ratio"), ("early", "speed_ratio"))
-        for row in select_niche_short_rows(
-            [item for item in output if item["signal_type"] == signal_type],
-            score_key=score_key,
-            views_floor=views_floor,
-            require_topic=False,
-        )
-    ]
+    if select_rows:
+        output = [
+            row
+            for signal_type, score_key in (("weekly", "outlier_ratio"), ("early", "speed_ratio"))
+            for row in select_niche_short_rows(
+                [item for item in output if item["signal_type"] == signal_type],
+                score_key=score_key,
+                views_floor=views_floor,
+                require_topic=False,
+            )
+        ]
     return {
         "niche": str(niche),
         "niche_id": niche_row["id"],
@@ -707,6 +710,7 @@ def compute_niche_outlier_shorts(
         # Retain the legacy key for research scripts and older callers while
         # applying the new five-Short minimum to its value.
         "channels_with_3_shorts": eligible_channels,
+        "candidate_count": candidate_count,
         "outlier_count": len(output),
         "cohort_start": cohort_start.date().isoformat(),
         "cohort_end": (cohort_end.date() - timedelta(days=1)).isoformat(),
@@ -763,6 +767,18 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
         )
         for row in result.get("rows") or []:
             theme_label, format_label = _cohort_metadata_values(row, preserved_metadata)
+            current_topic = row.get("llm_in_category")
+            topic_values = (
+                (
+                    current_topic,
+                    row.get("on_topic"),
+                    str(row.get("topic_status") or (
+                        "on_topic" if row.get("on_topic") else "off_topic"
+                    )),
+                )
+                if type(current_topic) is bool
+                else preserved_topics.get(str(row.get("video_id") or ""), (None, None, None))
+            )
             conn.execute(
                 """
                 INSERT INTO niche_outlier_shorts (
@@ -782,7 +798,7 @@ def persist_niche_outlier_shorts(result: dict[str, Any]) -> None:
                     row.get("signal_type", "weekly"), row.get("cohort_start"),
                     row.get("age_days"), row.get("speed_ratio"),
                     theme_label, format_label,
-                    *preserved_topics.get(str(row.get("video_id") or ""), (None, None, None)),
+                    *topic_values,
                 ],
             )
         conn.commit()
@@ -806,7 +822,28 @@ def refresh_compute_and_persist(
         cache_root=cache_root,
         max_units=max_units,
     )
-    computed = compute_niche_outlier_shorts(niche, as_of, cache_root=cache_root)
+    # Classify the full signal-window pool before applying any display caps.
+    # Otherwise off-topic Shorts can consume the global/per-channel limits and
+    # fallback cannot reach valid on-topic candidates.
+    computed = compute_niche_outlier_shorts(
+        niche, as_of, cache_root=cache_root, select_rows=False,
+    )
+    topic_usage = classify_niche_outlier_topics(computed, cache_root=cache_root)
+    if any(type(row.get("in_category")) is not bool for row in computed.get("rows") or []):
+        raise NicheOutlierError("topic classifier left an undecided niche candidate")
+    selected_rows = [
+        row
+        for signal_type, score_key in (("weekly", "outlier_ratio"), ("early", "speed_ratio"))
+        for row in select_niche_short_rows(
+            [item for item in computed["rows"] if item["signal_type"] == signal_type],
+            score_key=score_key,
+            views_floor=int(computed.get("views_floor") or 5_000),
+            require_topic=True,
+        )
+    ]
+    computed["outlier_count"] = len(selected_rows)
+    computed["selected_count"] = len(selected_rows)
+    computed["topic_classification"] = topic_usage
     persist_niche_outlier_shorts(computed)
     return {**refresh, **computed, "rows": computed["rows"]}
 
@@ -968,16 +1005,10 @@ def select_niche_short_rows(
     """Select standouts, then deterministic fallback cards for a signal window."""
     eligible = list(rows)
     if require_topic and any("in_category" in row or "on_topic" in row for row in eligible):
-        on_topic = [
+        eligible = [
             row for row in eligible
             if row.get("in_category", row.get("on_topic")) is True
         ]
-        if on_topic:
-            eligible = on_topic
-        elif not any(
-            row.get("in_category", row.get("on_topic")) is False for row in eligible
-        ):
-            return []
     if not eligible:
         return []
     strong_engagement = [
@@ -1405,7 +1436,12 @@ def classify_cohort_metadata(
     result: dict[str, Any], *, client=None
 ) -> dict[str, Any]:
     """Label one weekly cohort in one titles-only model call."""
-    rows = [row for row in result.get("rows") or [] if row.get("signal_type") == "weekly"]
+    rows = select_niche_short_rows(
+        [row for row in result.get("rows") or [] if row.get("signal_type") == "weekly"],
+        score_key="outlier_ratio",
+        views_floor=int(result.get("views_floor") or 5_000),
+        require_topic=True,
+    )
     if not rows:
         return {"input_tokens": 0, "output_tokens": 0, "estimated_cost_usd": 0.0}
     selected_client = client or _openai_client
@@ -1480,6 +1516,8 @@ def persist_cohort_metadata(result: dict[str, Any]) -> None:
     try:
         for row in result.get("rows") or []:
             if row.get("signal_type") != "weekly":
+                continue
+            if "theme_label" not in row and "format_label" not in row:
                 continue
             conn.execute(
                 """UPDATE niche_outlier_shorts SET theme_label=?, format_label=?
@@ -1744,10 +1782,7 @@ def _run_daily_early_refresh(instant: datetime) -> dict[str, Any] | None:
         try:
             result = refresh_compute_and_persist(slug, as_of)
             early_rows = [row for row in result["rows"] if row.get("signal_type") == "early"]
-            early_result = {**result, "rows": early_rows}
-            usage = classify_niche_outlier_topics(early_result)
-            persist_niche_outlier_topics(early_result)
-            results[slug] = {**result, "rows": early_rows, "topic_classification": usage}
+            results[slug] = {**result, "rows": early_rows}
         except Exception as exc:
             logger.exception("Daily niche early-signal refresh failed niche=%s: %s", slug, exc)
             results[slug] = {"error": str(exc)}
@@ -1812,9 +1847,6 @@ def run_weekly_refresh_if_due(now: datetime | None = None) -> dict[str, Any] | N
         _set_scheduler_state(state_name, "niche_outlier_weekly_started")
         try:
             result = refresh_compute_and_persist(niche_slug, as_of)
-            topic_usage = classify_niche_outlier_topics(result)
-            persist_niche_outlier_topics(result)
-            result["topic_classification"] = topic_usage
             metadata_usage = classify_cohort_metadata(result)
             persist_cohort_metadata(result)
             result["cohort_metadata"] = metadata_usage
