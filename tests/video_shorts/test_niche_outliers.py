@@ -781,6 +781,7 @@ def test_topic_classification_uses_one_call_per_short(monkeypatch, tmp_path):
     assert "Hashtags: HRT, #menopause" in calls[0]["messages"][1]["content"]
     assert "Judge the title first" in calls[0]["messages"][0]["content"]
     assert "Short's own main subject" in calls[0]["messages"][0]["content"]
+    assert "When the title's own topic is ambiguous, return false" in calls[0]["messages"][0]["content"]
     assert result["rows"][0]["topic_reason"] == "The Short itself matches the core topic."
     description_line = next(
         line for line in calls[0]["messages"][1]["content"].splitlines()
