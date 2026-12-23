@@ -67,24 +67,31 @@ def test_direct_channel_resolution_rejects_search_terms():
         _parse_channel_input("some channel name")
 
 
-def test_brand_niche_short_topic_classification_is_skipped(monkeypatch):
-    class Connection:
-        def execute(self, *_args, **_kwargs):
-            class Result:
-                @staticmethod
-                def fetchone():
-                    return ("brand",)
-            return Result()
+def test_brand_niche_short_topic_classification_is_not_skipped(monkeypatch):
+    monkeypatch.setattr(niche_outliers, "_topic_overrides", lambda _niche_id: {})
+    class Completions:
+        @staticmethod
+        def create(**_kwargs):
+            message = type("Message", (), {"content": '{"in_category": false}'})()
+            choice = type("Choice", (), {"message": message})()
+            usage = type("Usage", (), {"prompt_tokens": 10, "completion_tokens": 2})()
+            return type("Response", (), {"choices": [choice], "usage": usage})()
 
-        def close(self):
-            pass
-
-    monkeypatch.setattr(niche_outliers, "get_db_readonly", Connection)
-    monkeypatch.setattr(niche_outliers, "table_columns", lambda *_args: {"owner_type"})
-    result = {"niche_id": 9, "rows": [{"video_id": "abc", "title": "Anything"}]}
-    usage = niche_outliers.classify_niche_outlier_topics(result, client=None)
-    assert usage["classification_skipped"] is True
-    assert result["rows"][0]["in_category"] is True
+    client = type("Client", (), {
+        "chat": type("Chat", (), {"completions": Completions()})(),
+    })()
+    result = {
+        "niche_id": 9,
+        "definition": {
+            "name": "Brand niche", "description": "Defined niche",
+            "core_topics": ["topic"], "adjacent_topics": [],
+            "excluded_topics": [], "definition_version": 1,
+        },
+        "rows": [{"video_id": "abc", "title": "Anything"}],
+    }
+    usage = niche_outliers.classify_niche_outlier_topics(result, client=client)
+    assert "classification_skipped" not in usage
+    assert result["rows"][0]["in_category"] is False
 
 
 def test_connected_channel_is_inserted_as_system_without_using_peer_slot(monkeypatch):
