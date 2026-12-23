@@ -861,6 +861,17 @@ def list_niche_cohorts(conn, niche_id: Any) -> list[str]:
     return [str(row[0]) for row in rows]
 
 
+def _resolved_in_category(
+    row: dict[str, Any], *, brand_owned: bool, has_versioned_identity: bool,
+) -> bool:
+    override = str(row.get("topic_override") or "")
+    if brand_owned and not has_versioned_identity:
+        return True
+    if override in {"on_topic", "off_topic"}:
+        return override == "on_topic"
+    return row.get("llm_in_category") is True
+
+
 def load_latest_niche_outliers(
     conn, niche_id: Any, *, cohort_start: str = "", signal_type: str = "weekly"
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -936,19 +947,22 @@ def load_latest_niche_outliers(
     columns = [str(item[0]) for item in (result.description or [])]
     rows = [dict(zip(columns, row)) for row in result.fetchall()]
     brand_owned = False
+    has_versioned_identity = False
     if "owner_type" in table_columns(conn, "niches"):
         ownership = conn.execute(
             "SELECT COALESCE(owner_type,'minti') FROM niches WHERE id=?", [niche_id]
         ).fetchone()
         brand_owned = bool(ownership and str(ownership[0]) == "brand")
+    if table_columns(conn, "niche_identity"):
+        identity_row = conn.execute(
+            "SELECT 1 FROM niche_identity WHERE niche_id=? LIMIT 1", [niche_id]
+        ).fetchone()
+        has_versioned_identity = bool(identity_row)
     for row in rows:
-        override = str(row.get("topic_override") or "")
-        if brand_owned:
-            in_category = True
-        elif override in {"on_topic", "off_topic"}:
-            in_category = override == "on_topic"
-        else:
-            in_category = row.get("llm_in_category") is True
+        in_category = _resolved_in_category(
+            row, brand_owned=brand_owned,
+            has_versioned_identity=has_versioned_identity,
+        )
         row["in_category"] = in_category
         row["on_topic"] = in_category
         row["topic_status"] = "on_topic" if in_category else "off_topic"

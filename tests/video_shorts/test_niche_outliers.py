@@ -871,6 +871,16 @@ def test_topic_selection_uses_full_on_topic_pool_for_fallback():
     }
 
 
+def test_versioned_brand_niche_does_not_force_off_topic_row_on_topic():
+    row = {"llm_in_category": False, "topic_override": None}
+    assert niche_outliers._resolved_in_category(
+        row, brand_owned=True, has_versioned_identity=True,
+    ) is False
+    assert niche_outliers._resolved_in_category(
+        row, brand_owned=True, has_versioned_identity=False,
+    ) is True
+
+
 def test_whole_percentile_interpolates():
     durations = [33, 39, 58, 80, 95, 134]
 
