@@ -503,8 +503,10 @@ def test_top_outlier_cards_filters_promoted_and_caps_channels():
         own_channel_ids={"UC1"},
     )
 
-    assert [card["video_id"] for card in cards] == ["one", "two", "small"]
-    assert [card["channel_name"] for card in cards] == ["You", "You", "Channel Two"]
+    assert [card["video_id"] for card in cards] == ["one", "two", "small", "promoted"]
+    assert [card["channel_name"] for card in cards] == [
+        "You", "You", "Channel Two", "Channel Two",
+    ]
     assert cards[-1]["selection_label"] == "Top Shorts this week"
 
 

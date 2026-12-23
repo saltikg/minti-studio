@@ -509,9 +509,11 @@ def test_fallback_prefers_multiplier_then_views_and_labels_fillers():
 
     assert [row["video_id"] for row in selected] == [
         "standout-1", "standout-2", "multiplier-1", "multiplier-2", "views-1",
+        "views-2",
     ]
     assert [row["selection_label"] for row in selected] == [
         "", "", "Top Shorts this week", "Top Shorts this week", "Top Shorts this week",
+        "Top Shorts this week",
     ]
 
 
@@ -526,12 +528,12 @@ def test_early_fallback_uses_speed_multiplier():
         rows, score_key="speed_ratio", views_floor=1_000,
     )
 
-    assert len(selected) == 5
+    assert len(selected) == 6
     assert [row["video_id"] for row in selected[:3]] == ["0", "1", "2"]
     assert all(row["selection_label"] == "Top Shorts this week" for row in selected)
 
 
-def test_views_phase_does_not_exceed_five_after_multiplier_fill():
+def test_views_phase_fills_six_after_multiplier_fill():
     rows = [
         {"youtube_channel_id": str(index), "video_id": str(index), "views": 10_000 - index,
          "speed_ratio": ratio, "in_category": True}
@@ -542,8 +544,28 @@ def test_views_phase_does_not_exceed_five_after_multiplier_fill():
         rows, score_key="speed_ratio", views_floor=1_000,
     )
 
-    assert len(selected) == 5
-    assert [row["video_id"] for row in selected] == ["0", "1", "2", "3", "4"]
+    assert len(selected) == 6
+    assert [row["video_id"] for row in selected] == ["0", "1", "2", "3", "4", "5"]
+
+
+def test_four_standouts_still_fill_to_six_from_full_on_topic_pool():
+    rows = [
+        {
+            "youtube_channel_id": str(index), "video_id": str(index),
+            "views": 10_000 - index, "outlier_ratio": ratio,
+            "in_category": True,
+            "engagement": 0.001 if index == 5 else 0.03,
+            "baseline_engagement": 0.03,
+        }
+        for index, ratio in enumerate((6.0, 5.0, 4.0, 3.0, 1.8, 1.0))
+    ]
+
+    selected = niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000)
+
+    assert [row["video_id"] for row in selected] == ["0", "1", "2", "3", "4", "5"]
+    assert [row["selection_label"] for row in selected] == [
+        "", "", "", "", "Top Shorts this week", "Top Shorts this week",
+    ]
 
 
 def test_pattern_without_repeated_theme_or_two_stories_only_shows_duration(monkeypatch):
@@ -794,8 +816,8 @@ def test_refresh_classifies_full_pool_before_caps_and_fallback(monkeypatch):
     assert classified_ids == [row["video_id"] for row in rows]
     assert len(persisted) == len(rows)
     assert all(type(row["in_category"]) is bool for row in persisted)
-    assert result["selected_count"] == 5
-    assert result["outlier_count"] == 5
+    assert result["selected_count"] == 6
+    assert result["outlier_count"] == 6
 
 
 def test_topic_selection_uses_full_on_topic_pool_for_fallback():
@@ -818,10 +840,10 @@ def test_topic_selection_uses_full_on_topic_pool_for_fallback():
 
     selected = niche_outliers.customer_visible_outlier_rows(rows, views_floor=3_000)
 
-    assert len(selected) == 5
+    assert len(selected) == 6
     assert "off" not in {row["video_id"] for row in selected}
     assert {row["video_id"] for row in selected} == {
-        "on-0", "on-1", "on-2", "on-3", "on-4",
+        "on-0", "on-1", "on-2", "on-3", "on-4", "on-5",
     }
 
 

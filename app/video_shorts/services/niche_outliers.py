@@ -1035,29 +1035,26 @@ def select_niche_short_rows(
     ]
     output: list[dict[str, Any]] = []
     _append_with_channel_cap(output, standouts, limit=6)
-    if len(output) >= 3:
-        selected = output
-    else:
-        multiplier_fallback = [
-            row for row in by_score
-            if int(row.get("views") or 0) >= 500
-            and _short_score(row, score_key) >= 1.5
-        ]
-        _append_with_channel_cap(output, multiplier_fallback, limit=5)
-        by_views = sorted(
-            quality,
-            key=lambda row: (
-                -int(row.get("views") or 0), -_short_score(row, score_key),
-                str(row.get("video_id") or ""),
-            ),
-        )
-        _append_with_channel_cap(output, by_views, limit=5)
-        if not output:
-            _append_with_channel_cap(output, eligible, limit=5)
-        selected = output
+    selected_standout_ids = {str(row.get("video_id") or "") for row in output}
+    multiplier_fallback = [
+        row for row in by_score
+        if int(row.get("views") or 0) >= 500
+        and _short_score(row, score_key) >= 1.5
+    ]
+    _append_with_channel_cap(output, multiplier_fallback, limit=6)
+    by_views = sorted(
+        eligible,
+        key=lambda row: (
+            -int(row.get("views") or 0), -_short_score(row, score_key),
+            str(row.get("video_id") or ""),
+        ),
+    )
+    _append_with_channel_cap(output, by_views, limit=6)
+    selected = output
     for row in selected:
-        row["selection_label"] = short_selection_label(
-            row, score_key=score_key, views_floor=views_floor,
+        row["selection_label"] = (
+            "" if str(row.get("video_id") or "") in selected_standout_ids
+            else "Top Shorts this week"
         )
     return selected
 
