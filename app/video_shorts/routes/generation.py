@@ -10943,12 +10943,18 @@ def ready_new_count(conn):
         SELECT l.id, l.creator_email, l.user_id, l.brand_id, l.first_video_id, d.category
         FROM autopilot_leads l
         LEFT JOIN discovery_leads d ON CAST(d.autopilot_lead_id AS VARCHAR)=CAST(l.id AS VARCHAR)
-        WHERE {APPROVED_OUTREACH_SQL}
+        WHERE (({APPROVED_OUTREACH_SQL}) OR EXISTS (
+            SELECT 1 FROM short_share_links sl JOIN outreach_scheduled_emails e ON e.share_link_id=sl.id
+            WHERE sl.autopilot_lead_id=l.id AND e.stage='first'
+              AND e.status IN ('paused','scheduled') AND e.sent_at IS NULL
+        ))
+          AND l.converted_at IS NULL
+          AND l.first_video_id IS NOT NULL
           AND NOT EXISTS (
             SELECT 1 FROM short_share_links sl
             LEFT JOIN outreach_scheduled_emails e ON e.share_link_id=sl.id
             WHERE sl.autopilot_lead_id=l.id
-              AND (sl.emailed_at IS NOT NULL OR e.status IN ('sent','processing','scheduled'))
+              AND (sl.emailed_at IS NOT NULL OR e.status IN ('sent','processing'))
           )
     """).fetchall()
     ready = set()

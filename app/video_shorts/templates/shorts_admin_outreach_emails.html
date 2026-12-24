@@ -272,7 +272,7 @@
       <p>Ready new emails: {{ ready }} · {% if capacity %}≈ {{ (ready / capacity)|round(1) }} send days at current new caps{% else %}No enabled new capacity{% endif %}</p>
       <form id="mail-settings">
         <div class="table-responsive"><table class="table">
-          <thead><tr><th>Mailbox</th><th>Enabled</th><th>New used / cap</th><th>FU used / cap</th><th>FU due</th><th>FU scheduled (next 7d)</th><th>Days to clear</th></tr></thead>
+          <thead><tr><th>Mailbox</th><th>Enabled</th><th>New used / cap</th><th>FU used / cap</th><th>FU pending</th><th>Next FU date</th><th>Days to clear</th></tr></thead>
           <tbody>
           {% for address, caps in limits.items() %}
             <tr><td>{{ address }}</td>

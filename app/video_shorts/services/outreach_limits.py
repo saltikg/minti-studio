@@ -102,30 +102,22 @@ def followup_links(addresses):
 
 
 def followup_counts(conn, limits, now=None):
-    from app.video_shorts.services.outreach_email_send import eligible_bucket
-
-    counts = {address: [0, 0, None] for address in limits}
+    counts = {address: [0, None, 0] for address in limits}
     if not limits:
         return counts
-    start = now or datetime.now(PT)
     rows = conn.execute(f"""
-        SELECT lower(trim(l.outreach_sending_mailbox)), e.scheduled_at <= ?,
-               e.share_link_id, e.recipient_email_override
+        SELECT lower(trim(l.outreach_sending_mailbox)), count(*), min(e.scheduled_at)
         FROM outreach_scheduled_emails e JOIN short_share_links l ON l.id=e.share_link_id
-        WHERE e.status='scheduled' AND e.scheduled_at <= ?
+        WHERE e.status IN ('scheduled','paused') AND e.sent_at IS NULL
           AND COALESCE(e.sequence_number, CASE WHEN e.stage='first' THEN 1 ELSE 2 END)>=2
           AND e.share_link_id IN ({followup_links(limits)})
-    """, [start, start + timedelta(days=7), *limits]).fetchall()
-    for address, due, link, recipient in rows:
-        job = dict(share_link_id=link, recipient_email_override=recipient)
-        if eligible_bucket(conn, job)[1]:
-            counts[address][0 if due else 1] += 1
-    for address, (enabled, _, cap) in limits.items():
-        due = counts[address][0]
-        if not due:
-            counts[address][2] = 0
-        elif enabled and cap:
-            counts[address][2] = (due + cap - 1) // cap
+        GROUP BY 1
+    """, list(limits)).fetchall()
+    for address, pending, earliest in rows:
+        enabled, _, cap = limits[address]
+        days = (pending + cap - 1) // cap if enabled and cap else None
+        next_date = datetime.fromisoformat(str(earliest)).astimezone(PT).date() if earliest else None
+        counts[address] = [pending, next_date, days]
     return counts
 
 
