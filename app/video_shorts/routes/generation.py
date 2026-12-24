@@ -10926,6 +10926,43 @@ def _create_or_get_lead_watch_page(conn, *, lead: Dict[str, Any], acting_admin_i
     }
 
 
+APPROVED_OUTREACH_SQL = """
+    l.converted_at IS NULL
+    AND l.user_id IS NOT NULL
+    AND l.brand_id IS NOT NULL
+    AND l.first_video_id IS NOT NULL
+    AND COALESCE(l.pipeline_state, 'new') = 'approved'
+"""
+
+
+def ready_new_count(conn):
+    from app.video_shorts.services.outreach_email_send import is_recipient_declined
+
+    blocked = load_blocked_outreach_categories(conn)
+    rows = conn.execute(f"""
+        SELECT l.id, l.creator_email, l.user_id, l.brand_id, l.first_video_id, d.category
+        FROM autopilot_leads l
+        LEFT JOIN discovery_leads d ON CAST(d.autopilot_lead_id AS VARCHAR)=CAST(l.id AS VARCHAR)
+        WHERE {APPROVED_OUTREACH_SQL}
+          AND NOT EXISTS (
+            SELECT 1 FROM short_share_links sl
+            LEFT JOIN outreach_scheduled_emails e ON e.share_link_id=sl.id
+            WHERE sl.autopilot_lead_id=l.id
+              AND (sl.emailed_at IS NOT NULL OR e.status IN ('sent','processing','scheduled'))
+          )
+    """).fetchall()
+    ready = set()
+    for lead_id, email, owner, brand, video, category in rows:
+        email = str(email or "").strip().lower()
+        if "@" not in email or category_is_blocked(category, blocked) or is_recipient_declined(conn, email):
+            continue
+        lead = dict(id=str(lead_id), owner_user_id=str(owner), brand_id=str(brand), first_video_id=video)
+        existing = _load_existing_lead_watch_page(conn, str(lead_id))
+        if (existing and existing.get("share_token")) or _load_lead_watch_page_entry_short(conn, lead=lead):
+            ready.add(lead_id)
+    return len(ready)
+
+
 def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime] = None) -> bool:
     conn = get_db()
     processed_any = False
@@ -10981,11 +11018,7 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
                 {discovery_promote_shorts_sql} AS shorts_15d_at_promote
             FROM autopilot_leads l
             {discovery_join_sql}
-            WHERE l.converted_at IS NULL
-              AND l.user_id IS NOT NULL
-              AND l.brand_id IS NOT NULL
-              AND l.first_video_id IS NOT NULL
-              AND COALESCE(l.pipeline_state, 'new') = 'approved'
+            WHERE {APPROVED_OUTREACH_SQL}
             ORDER BY
                 CASE WHEN {discovery_s1_template_sql} = 'shorts_poster' THEN 0 WHEN {discovery_shorts_sql} >= 9 THEN 1 ELSE 0 END ASC,
                 CASE WHEN COALESCE(l.subscriber_count, 0) BETWEEN 1000 AND 20000 THEN 0 ELSE 1 END ASC,
@@ -26522,6 +26555,9 @@ def admin_outreach_emails():
         )
         limits = outreach_limits.settings(conn)
         usage = outreach_limits.history(conn)
+        ready = ready_new_count(conn) if limits else 0
+        queues = outreach_limits.followup_counts(conn, limits)
+        capacity = outreach_limits.new_capacity(conn, 0)
         total_pages = max(1, (total_items + per_page - 1) // per_page)
     finally:
         conn.close()
@@ -26529,6 +26565,7 @@ def admin_outreach_emails():
     return render_template(
         "shorts_admin_outreach_emails.html",
         limits=limits, usage=usage, from_mailbox=from_mailbox,
+        ready=ready, queues=queues, capacity=capacity,
         admin_title="Outreach Emails",
         emails=emails,
         summary_counts=summary_counts,

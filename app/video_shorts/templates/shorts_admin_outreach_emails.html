@@ -269,9 +269,10 @@
     {% if limits %}
     <section class="card p-3 mb-3">
       <h3>Mailbox limits</h3>
+      <p>Ready new emails: {{ ready }} · {% if capacity %}≈ {{ (ready / capacity)|round(1) }} send days at current new caps{% else %}No enabled new capacity{% endif %}</p>
       <form id="mail-settings">
         <div class="table-responsive"><table class="table">
-          <thead><tr><th>Mailbox</th><th>Enabled</th><th>New used / cap</th><th>FU used / cap</th></tr></thead>
+          <thead><tr><th>Mailbox</th><th>Enabled</th><th>New used / cap</th><th>FU used / cap</th><th>FU due</th><th>FU scheduled (next 7d)</th><th>Days to clear</th></tr></thead>
           <tbody>
           {% for address, caps in limits.items() %}
             <tr><td>{{ address }}</td>
@@ -280,6 +281,7 @@
                 <td>{{ (usage.values()|first)[address][loop.index0] }} /
                   <input type="number" min="0" max="999999999" required style="width:6em" aria-label="{{ address }} {{ suffix }}" name="{{ address }}{{ suffix }}" value="{{ caps[loop.index] }}"></td>
               {% endfor %}
+              {% for count in queues[address] %}<td>{{ count if count is not none else '—' }}</td>{% endfor %}
             </tr>
           {% endfor %}
           </tbody>

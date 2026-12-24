@@ -37,7 +37,16 @@ def test_followup_full_does_not_switch_mailboxes(monkeypatch):
         address: (True, 0, 1), other: (True, 0, 1), disabled: (False, 1, 1)})
     monkeypatch.setattr(m, "history", lambda *a, **kw: {"today": {
         address: [0,1,0], other: [0,0,0], disabled: [0,0,0]}})
+    from datetime import datetime, timezone
+    monkeypatch.setattr(sender, "is_share_link_recipient_declined", lambda c, link, **kw: link == 1)
+    monkeypatch.setattr(sender, "load_current_outreach_bucket", lambda c, link: "converted" if link == 2 else "sent_no_visit")
+    now = datetime.now(timezone.utc)
+    queues = m.followup_counts(conn, m.settings(conn), now)
+    assert queues[address] == queues[disabled] == [0, 0, 0]
+    assert queues[other] == [1, 0, 1]
     job = sender.claim_due_scheduled_outreach_email(conn)
+    assert sender.eligible_bucket(conn, job)[1]
+    assert m.followup_counts(conn, m.settings(conn), now)[other] == [0, 0, 0]
     assert job["share_link_id"] == 3
     assert conn.execute("SELECT sender_address FROM outreach_scheduled_emails WHERE id=?", [job["id"]]).fetchone()[0] == other
     assert conn.execute("SELECT count(*) FROM outreach_scheduled_emails WHERE status='scheduled'").fetchone()[0] == 2

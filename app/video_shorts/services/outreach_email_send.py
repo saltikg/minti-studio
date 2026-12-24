@@ -1512,10 +1512,9 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
     """
     stage_filter_params = [first_capacity_available, poster_available, followup_capacity_available]
     if limits:
-        placeholders = ','.join('?' for _ in fu_boxes) or 'NULL'
         stage_filter_sql += f"""
             AND (stage='first' OR share_link_id IN (
-                SELECT id FROM short_share_links WHERE lower(trim(outreach_sending_mailbox)) IN ({placeholders})
+                {outreach_limits.followup_links(fu_boxes)}
             ))
         """
         stage_filter_params.extend(fu_boxes)
@@ -1928,6 +1927,20 @@ def process_daily_outreach_seed_emails(conn, *, now: datetime | None = None) -> 
     return processed_any
 
 
+def outreach_skip_bucket(conn, job):
+    if is_share_link_recipient_declined(
+        conn, int(job["share_link_id"]),
+        recipient_email_override=str(job.get("recipient_email_override") or ""),
+    ):
+        return "declined"
+    return load_current_outreach_bucket(conn, int(job["share_link_id"]))
+
+
+def eligible_bucket(conn, job):
+    bucket = outreach_skip_bucket(conn, job)
+    return bucket, bucket not in ("declined", "converted", "failed")
+
+
 def process_due_scheduled_outreach_email() -> bool:
     conn = get_db()
     try:
@@ -1936,11 +1949,8 @@ def process_due_scheduled_outreach_email() -> bool:
         if not job:
             return seed_processed
         try:
-            if is_share_link_recipient_declined(
-                conn,
-                int(job["share_link_id"]),
-                recipient_email_override=str(job.get("recipient_email_override") or ""),
-            ):
+            current_bucket, eligible = eligible_bucket(conn, job)
+            if current_bucket == "declined":
                 mark_scheduled_outreach_skipped(
                     conn,
                     job=job,
@@ -1949,7 +1959,6 @@ def process_due_scheduled_outreach_email() -> bool:
                 )
                 conn.commit()
                 return True
-            current_bucket = load_current_outreach_bucket(conn, int(job["share_link_id"]))
             if current_bucket == "converted":
                 mark_scheduled_outreach_skipped(
                     conn,
@@ -1959,7 +1968,7 @@ def process_due_scheduled_outreach_email() -> bool:
                 )
                 conn.commit()
                 return True
-            if current_bucket == "failed":
+            if not eligible:
                 mark_scheduled_outreach_skipped(
                     conn,
                     job=job,
