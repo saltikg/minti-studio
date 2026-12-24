@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from app.video_shorts.services import outreach_limits
 import smtplib
 import ssl
 from datetime import date, datetime, timedelta, timezone
@@ -1193,6 +1194,27 @@ def send_share_link_outreach_email(
     forced_mailbox = str(sending_mailbox_override or "").strip().lower()
     effective_mailer = mailer
     selected_gmail_account: dict[str, Any] | None = None
+    limits = outreach_limits.settings(conn)
+    if limits:
+        outreach_limits.lock(conn)
+        limits = outreach_limits.settings(conn)
+        usage = next(iter(outreach_limits.history(conn, reserve=True).values()))
+        followup = normalized_stage == "followup"
+        if schedule_id:
+            forced_mailbox = conn.execute(
+                "SELECT sender_address FROM outreach_scheduled_emails WHERE id=?", [schedule_id]
+            ).fetchone()[0]
+            if forced_mailbox in usage:
+                usage[forced_mailbox][int(followup)] -= 1
+        choices = outreach_limits.available(limits, usage, followup)
+        if followup:
+            forced_mailbox = persisted_mailbox
+        elif not forced_mailbox and choices:
+            forced_mailbox = min(choices, key=lambda a: usage[a][0] / limits[a][1])
+        if forced_mailbox not in choices:
+            return {"ok": False, "error": "mailbox_full"}
+    if limits and not outreach_sending_enabled():
+        return {"ok": False, "error": "outreach_sending_paused"}
     if normalized_stage == "followup" and persisted_mailbox:
         if persisted_mailbox == OUTREACH_ZOHO_FROM_EMAIL:
             effective_mailer = "zoho"
@@ -1252,6 +1274,8 @@ def send_share_link_outreach_email(
         )
     else:
         raise RuntimeError(f"Unsupported OUTREACH_MAILER: {effective_mailer}")
+    if limits and not schedule_id:
+        conn.execute("INSERT INTO outreach_manual_usage (sender_address, stage) VALUES (?,?)", [selected_mailbox, normalized_stage])
     provider_message_id = str(send_result.get("request_id") or "").strip()
     if override_to_email:
         return {
@@ -1456,16 +1480,25 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
     now_utc = datetime.now(timezone.utc)
     if not is_outreach_send_day(now_utc.astimezone(OUTREACH_PACIFIC_ZONE)):
         return None
-    counts = load_outreach_daily_send_counts(conn, now=now_utc)
-    new_cap = outreach_daily_new_cap()
-    total_cap = outreach_daily_total_cap()
-    first_capacity_available, followup_capacity_available = outreach_send_capacity(
-        first_sent=counts["first"],
-        total_sent=counts["total"],
-        reserved_first=0,
-        new_cap=new_cap,
-        total_cap=total_cap,
-    )
+    limits = outreach_limits.settings(conn)
+    if limits:
+        outreach_limits.lock(conn)
+        limits = outreach_limits.settings(conn)
+        usage = next(iter(outreach_limits.history(conn, now_utc, reserve=True).values()))
+        new_boxes = outreach_limits.available(limits, usage, False)
+        fu_boxes = outreach_limits.available(limits, usage, True)
+        if not new_boxes and not fu_boxes:
+            return None
+        first_capacity_available = bool(new_boxes)
+        followup_capacity_available = bool(fu_boxes)
+        poster_available = True
+    else:
+        counts = load_outreach_daily_send_counts(conn, now=now_utc)
+        first_capacity_available, followup_capacity_available = outreach_send_capacity(
+            first_sent=counts["first"], total_sent=counts["total"], reserved_first=0,
+            new_cap=outreach_daily_new_cap(), total_cap=outreach_daily_total_cap(),
+        )
+        poster_available = counts["shorts_poster_first"] < 5
     if not first_capacity_available and not followup_capacity_available:
         return None
     stage_filter_sql = """
@@ -1477,7 +1510,15 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
         (COALESCE(sequence_number, CASE WHEN stage = 'first' THEN 1 ELSE 2 END) >= 2 AND ?)
       )
     """
-    stage_filter_params = [first_capacity_available, counts["shorts_poster_first"] < 5, followup_capacity_available]
+    stage_filter_params = [first_capacity_available, poster_available, followup_capacity_available]
+    if limits:
+        placeholders = ','.join('?' for _ in fu_boxes) or 'NULL'
+        stage_filter_sql += f"""
+            AND (stage='first' OR share_link_id IN (
+                SELECT id FROM short_share_links WHERE lower(trim(outreach_sending_mailbox)) IN ({placeholders})
+            ))
+        """
+        stage_filter_params.extend(fu_boxes)
     if getattr(conn, "backend_name", "") == "postgres":
         row = conn.execute(
             f"""
@@ -1536,6 +1577,12 @@ def claim_due_scheduled_outreach_email(conn) -> dict[str, Any] | None:
             )
     if not row:
         return None
+    if limits:
+        if row[2] == 'first':
+            address = min(new_boxes, key=lambda a: usage[a][0] / limits[a][1])
+        else:
+            address = conn.execute("SELECT lower(trim(outreach_sending_mailbox)) FROM short_share_links WHERE id=?", [row[1]]).fetchone()[0]
+        conn.execute("UPDATE outreach_scheduled_emails SET sender_address=? WHERE id=?", [address, row[0]])
     conn.commit()
     return {
         "id": int(row[0]),
@@ -1774,6 +1821,9 @@ def process_daily_outreach_seed_emails(conn, *, now: datetime | None = None) -> 
         (str(account["email"]), account) for account in outreach_gmail_accounts()
     ]
     mailbox_entries.append((OUTREACH_ZOHO_FROM_EMAIL, None))
+    limits = outreach_limits.settings(conn)
+    if limits:
+        mailbox_entries = [entry for entry in mailbox_entries if limits.get(entry[0], (False,))[0]]
     processed_any = False
     for mailbox, gmail_account in mailbox_entries:
         for recipient in recipients:
@@ -1930,6 +1980,10 @@ def process_due_scheduled_outreach_email() -> bool:
                 schedule_id=int(job["id"]),
             )
             if not result.get("ok"):
+                if result.get("error") in ("mailbox_full", "outreach_sending_paused"):
+                    conn.execute("UPDATE outreach_scheduled_emails SET status='scheduled', sender_address=NULL WHERE id=?", [job["id"]])
+                    conn.commit()
+                    return False
                 if result.get("error") == "recently_sent":
                     mark_scheduled_outreach_failed(conn, job=job, error="recently_sent_guard_prevented_duplicate")
                     conn.commit()

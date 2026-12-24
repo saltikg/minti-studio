@@ -9706,6 +9706,7 @@ def _next_business_day_pacific(day: datetime) -> datetime:
 
 def allocate_next_outreach_slot(
     *,
+    mailbox_capacity=None,
     now: datetime,
     scheduled_datetimes: List[datetime],
     s1_template: str = "standard",
@@ -9747,10 +9748,10 @@ def allocate_next_outreach_slot(
             continue
         day_key = day_cursor.date().isoformat()
         existing = sorted(scheduled_by_date.get(day_key, []))
-        if len(existing) >= outreach_daily_new_cap():
+        if len(existing) >= (mailbox_capacity if mailbox_capacity is not None else outreach_daily_new_cap()):
             day_cursor = _next_business_day_pacific(day_cursor + timedelta(days=1))
             continue
-        if normalize_s1_template(s1_template) == "shorts_poster" and len(shorts_poster_by_date.get(day_key, [])) >= 5:
+        if mailbox_capacity is None and normalize_s1_template(s1_template) == "shorts_poster" and len(shorts_poster_by_date.get(day_key, [])) >= 5:
             day_cursor = _next_business_day_pacific(day_cursor + timedelta(days=1))
             continue
         window_start = day_cursor.replace(
@@ -11084,6 +11085,7 @@ def process_approved_lead_autoschedule(*, limit: int = 1, now: Optional[datetime
             active_scheduled = _load_active_outreach_schedule_datetimes(conn_lead)
             active_shorts_poster = _load_active_shorts_poster_schedule_datetimes(conn_lead)
             scheduled_at = allocate_next_outreach_slot(
+                mailbox_capacity=outreach_limits.new_capacity(conn_lead, outreach_daily_new_cap()),
                 now=now_utc,
                 scheduled_datetimes=active_scheduled,
                 s1_template=lead["s1_template"],
@@ -19150,6 +19152,7 @@ def admin_release_held_outreach_email(schedule_id: int):
         ]
         active_shorts_poster = _load_active_shorts_poster_schedule_datetimes(conn)
         scheduled_at = allocate_next_outreach_slot(
+            mailbox_capacity=outreach_limits.new_capacity(conn, outreach_daily_new_cap()),
             now=datetime.now(timezone.utc),
             scheduled_datetimes=active,
             s1_template=str(held[1] or "standard"),
@@ -23250,6 +23253,7 @@ def _load_outreach_sent_chart_series(conn, *, history_days: int = 7) -> dict[str
 def _load_admin_outreach_emails(
     conn,
     *,
+    from_mailbox: str = "",
     status_filter: str = "all",
     bucket_filter: str = "all",
     visited_filter: str = "all",
@@ -23768,6 +23772,12 @@ def _load_admin_outreach_emails(
 
     filter_parts: list[str] = []
     filter_params: list[Any] = []
+    mailbox_sql = "NULL"
+    if "outreach_sending_mailbox" in share_link_columns:
+        mailbox_sql = "(SELECT lower(trim(l.outreach_sending_mailbox)) FROM short_share_links l WHERE l.id=scored_rows.share_link_id)"
+    if from_mailbox:
+        filter_parts.append(mailbox_sql + " = ?")
+        filter_params.append(from_mailbox)
     if normalized_status == "all":
         filter_parts.append("effective_status != 'cancelled'")
     else:
@@ -23844,7 +23854,7 @@ def _load_admin_outreach_emails(
         f"""
         {base_cte_sql}
         {scored_cte_sql}
-        SELECT *
+        SELECT scored_rows.*, {mailbox_sql} AS from_address
         FROM scored_rows
         {filter_sql}
         ORDER BY {order_sql}
@@ -23919,6 +23929,7 @@ def _load_admin_outreach_emails(
                 "share_url": _share_public_url(str(row[2] or "").strip()) if str(row[2] or "").strip() else "",
                 "recipient_name": str(row[3] or "—").strip() or "—",
                 "recipient_email": recipient_email or "—",
+                "from_address": row[-1] or "—",
                 "autopilot_lead_id": str(row[5] or "").strip(),
                 "generated_video_id": str(row[6] or "").strip(),
                 "converted": converted,
@@ -26429,9 +26440,26 @@ def admin_share_links():
     )
 
 
-@video_shorts_bp.route("/admin/outreach-emails", methods=["GET"])
+from app.video_shorts.services import outreach_limits
+
+
+@video_shorts_bp.route("/admin/outreach-emails", methods=["GET", "POST"])
 @require_admin
 def admin_outreach_emails():
+    if request.method == "POST":
+        if request.headers.get("X-Mailbox-Settings") != "1":
+            return "Invalid settings request", 400
+        conn = get_db()
+        try:
+            outreach_limits.save(conn, request.form)
+            conn.commit()
+            return "", 204
+        except ValueError as exc:
+            conn.rollback()
+            return str(exc), 400
+        finally:
+            conn.close()
+    from_mailbox = request.args.get("from_mailbox", "").strip().lower()
     status_filter = (request.args.get("status") or "all").strip().lower()
     bucket_values = request.args.getlist("bucket")
     bucket_filter = bucket_values if bucket_values else (request.args.get("bucket") or "all").strip().lower()
@@ -26476,6 +26504,7 @@ def admin_outreach_emails():
             normalized_sort_dir,
         ) = _load_admin_outreach_emails(
             conn,
+            from_mailbox=from_mailbox,
             status_filter=status_filter,
             bucket_filter=bucket_filter,
             visited_filter=visited_filter,
@@ -26491,12 +26520,15 @@ def admin_outreach_emails():
             offset=(page - 1) * per_page,
             chart_days=chart_days,
         )
+        limits = outreach_limits.settings(conn)
+        usage = outreach_limits.history(conn)
         total_pages = max(1, (total_items + per_page - 1) // per_page)
     finally:
         conn.close()
 
     return render_template(
         "shorts_admin_outreach_emails.html",
+        limits=limits, usage=usage, from_mailbox=from_mailbox,
         admin_title="Outreach Emails",
         emails=emails,
         summary_counts=summary_counts,

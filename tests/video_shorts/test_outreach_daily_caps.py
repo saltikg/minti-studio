@@ -65,6 +65,8 @@ def test_due_followups_use_total_capacity_before_first_touch():
 
 
 def test_due_claim_prefers_oldest_followup_over_first_touch(monkeypatch):
+    monkeypatch.setattr(outreach_email_send, "outreach_sending_enabled", lambda: True)
+    monkeypatch.setattr(outreach_email_send, "is_outreach_send_day", lambda _value: True)
     monkeypatch.setenv("OUTREACH_DAILY_NEW_CAP", "20")
     monkeypatch.setenv("OUTREACH_DAILY_TOTAL_CAP", "40")
     conn = sqlite3.connect(":memory:")
@@ -87,6 +89,7 @@ def test_due_claim_prefers_oldest_followup_over_first_touch(monkeypatch):
 
 
 def test_due_claim_skips_sixth_shorts_poster_but_allows_standard(monkeypatch):
+    monkeypatch.setattr(outreach_email_send, "outreach_sending_enabled", lambda: True)
     monkeypatch.setattr(outreach_email_send, "is_outreach_send_day", lambda _value: True)
     monkeypatch.setenv("OUTREACH_DAILY_NEW_CAP", "20")
     monkeypatch.setenv("OUTREACH_DAILY_TOTAL_CAP", "40")

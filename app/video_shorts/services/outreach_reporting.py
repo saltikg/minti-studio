@@ -499,6 +499,8 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
             """
         ).fetchone()
         first_email_queue = int((first_queue_row[0] if first_queue_row else 0) or 0)
+        from app.video_shorts.services.outreach_limits import history, settings
+        boxes = next(iter(history(conn, now_utc).values())) if settings(conn) else {}
         hunter_usage = hunter_usage_status(conn, now=now_utc)
     finally:
         conn.close()
@@ -546,6 +548,7 @@ def collect_outreach_report(*, now: Optional[datetime] = None) -> Dict[str, Any]
     return {
         "generated_at": now_utc.isoformat(),
         "today_pt": today.isoformat(),
+        "boxes": boxes,
         "dates": [day.isoformat() for day in days],
         "rows": [
             {
@@ -696,9 +699,13 @@ def render_outreach_report(report: Dict[str, Any]) -> Dict[str, str]:
             + "".join(f"<li>{html.escape(reason)}</li>" for reason in warnings)
             + "</ul></div>"
         )
+    lines = [f"{address} · {new} new / {fu} FU / {failed} failed"
+             for address, (new, fu, failed) in report.get("boxes", {}).items()]
+    text_lines.extend(lines)
     html_body = f"""
     <div style="font-family:Arial,sans-serif;color:#17211f;line-height:1.45;max-width:760px;margin:0 auto">
       <h2 style="margin:0 0 14px">Minti Outreach — {html.escape(report['today_pt'])}</h2>
+      {'<br>'.join(html.escape(line) for line in lines)}
       {warning_html}
       <div style="overflow-x:auto;-webkit-overflow-scrolling:touch">
         <table role="presentation" style="border-collapse:collapse;width:100%;min-width:720px">
